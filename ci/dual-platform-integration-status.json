@@ -1,0 +1,25 @@
+{
+  "schema": "game.dual-ci-adoption/v1",
+  "repository": "Ullmann27/device-ai",
+  "status": "publication-enforced-acceptance-blocked",
+  "source_of_record": "github",
+  "independent_provider": "gitlab",
+  "gitlab_projects": [
+    88344346,
+    88341387
+  ],
+  "publication_entrypoints": [
+    "scripts/continuum-code50-github-signer.sh",
+    "scripts/continuum-code52-github-signer.sh"
+  ],
+  "blockers": [
+    "An independently established Android toolchain binary/version binding and full required-check policy are still required before ci/dual-platform-policy.json can authorize release.",
+    "Both complete provider proof archives for the same exact Android source commit have not been produced and verified.",
+    "Unsigned APKs must be checked on both providers; the original protected owner signer may sign only after existing exact-SHA approval. No key or signing secret is transferred to GitLab.",
+    "For a dedicated signer checkout, the reviewed policy must explicitly set release_checkout_mode=separate-signer and final_signed_apk_required=true; the tested product SHA is still mandatory."
+  ],
+  "completed_connections": [
+    "Existing manual owner signer workflows download completed GitHub/GitLab proof archives before the secret-bearing signing step.",
+    "The final original-signed APK is bound to independently tested unsigned bytes before any draft/release write; owner approval and environment protections are preserved."
+  ]
+}

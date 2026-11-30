@@ -18,6 +18,14 @@ on:
         description: "ID des erfolgreichen Code52-QA-Laufs auf exakt diesem Commit"
         required: true
         type: string
+      gitlab_project_id:
+        description: "Reviewed independent GitLab project for this exact source"
+        required: true
+        type: string
+      gitlab_pipeline_id:
+        description: "Successful fresh GitLab pipeline started after the completed GitHub QA"
+        required: true
+        type: string
       owner_approved_sha:
         description: "Ausdrückliche Besitzerfreigabe: derselbe 40-stellige Commit-SHA zur Originalsignierung"
         required: true
@@ -75,6 +83,30 @@ jobs:
         run: |
           set -euo pipefail
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "build-tools;35.0.0"
+      - name: Download original proofs from both completed QA providers
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          GITLAB_TOKEN: ${{ secrets.GITLAB_TOKEN }}
+          SOURCE_SHA: ${{ inputs.source_sha }}
+          QA_RUN_ID: ${{ inputs.qa_run_id }}
+          GITLAB_PROJECT_ID: ${{ inputs.gitlab_project_id }}
+          GITLAB_PIPELINE_ID: ${{ inputs.gitlab_pipeline_id }}
+          PYTHONDONTWRITEBYTECODE: "1"
+        run: |
+          set -euo pipefail
+          python3 tools/complete_dual_platform_release.py --prepare-only \
+            --source-commit "$SOURCE_SHA" --github-run-id "$QA_RUN_ID" \
+            --gitlab-project-id "$GITLAB_PROJECT_ID" --gitlab-pipeline-id "$GITLAB_PIPELINE_ID" \
+            --output-directory "$RUNNER_TEMP/continuum-dual-provider-proof"
+          python3 - <<'PY'
+          import json, os
+          from pathlib import Path
+          paths = json.loads((Path(os.environ["RUNNER_TEMP"]) / "continuum-dual-provider-proof/release-inputs.json").read_text())
+          with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as output:
+              output.write("DUAL_PLATFORM_GITHUB_EVIDENCE=" + paths["github"] + "\n")
+              output.write("DUAL_PLATFORM_GITLAB_EVIDENCE=" + paths["gitlab"] + "\n")
+          PY
       - name: Verify exact-source QA, sign with original key and create unpublished verified draft
         shell: bash
         env:
@@ -82,6 +114,8 @@ jobs:
           SOURCE_SHA: ${{ inputs.source_sha }}
           QA_RUN_ID: ${{ inputs.qa_run_id }}
           OWNER_APPROVED_SHA: ${{ inputs.owner_approved_sha }}
+          GITHUB_TOKEN: ${{ github.token }}
+          GITLAB_TOKEN: ${{ secrets.GITLAB_TOKEN }}
           ORIGINAL_P12: ${{ secrets.CONTINUUM_LOCAL_SIGNING_P12_BASE64 }}
           ORIGINAL_PASSWORD: ${{ secrets.CONTINUUM_LOCAL_SIGNING_PASSWORD }}
         run: |

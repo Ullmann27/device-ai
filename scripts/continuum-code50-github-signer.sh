@@ -580,6 +580,10 @@ elif [[ "$code" == 60 ]]; then
 fi
 echo CHECKPOINT=SIGNED_APK_CERTIFICATE_PACKAGE_AND_HASH_VERIFIED
 
+# Both independent QA proofs must bind this exact original-signed APK before upload.
+APKSIGNER="$tools/apksigner" python3 tools/require_dual_platform_release.py \
+  --source-commit "$source_sha" --repository "$repo" --artifact "$tmp/$name" || fail DUAL_PLATFORM_RELEASE_BLOCKED
+
 # 7. Entwurf anlegen, Readback prüfen, erst dann veröffentlichen.
 cat > "$tmp/notes.txt" <<EOF
 Continuum Lokal Code $code / $name_version (versionCode $code). Originalsigniert.

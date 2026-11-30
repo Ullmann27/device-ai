@@ -82,3 +82,20 @@ Dieser Standard verlangt die technische Verankerung und die reale doppelte Produ
 - Für Continuum gelten die tatsächlichen Android-/Kotlin-/Node-Werkzeuge und deren gepinnte Versionen. Die gemeinsame Qualitätspolitik führt keine Godot-Abhängigkeit oder PC-Pflicht in das Androidprodukt ein.
 - Die neue ausdrückliche Plattformvorgabe vom 30.11.2026 aktualisiert frühere pauschale Kanalhinweise für zukünftige Prüfungen. SHA-spezifische Besitzerfreigaben, Originalsignierung, Tenant-/ToolGate-/CCC1-Regeln, Geheimnisschutz und Installationsgrenzen bleiben unberührt. Der Standard allein ist keine Freigabe zur Signierung eines neuen Commits.
 - Zielbranch dieses Zusatzes ist die vorhandene gemeinsame Android-Integrationslinie `integrate/continuum-command03-android-20261115`. Produkt- und Releasequellen werden nicht verändert.
+
+
+## Technische Durchsetzung ab 30. November 2026
+
+`tools/require_dual_platform_release.py` wird vor dem ersten Release-Schreibzugriff des angeschlossenen Publishers ausgeführt. Es ruft `tools/verify_dual_platform_provenance.py verify` erneut auf und prüft die tatsächlichen APK-/PCK-Bytes gegen die frisch verifizierten Artefakte. Eine vorhandene lokale PASS-Datei genügt nicht. Die ursprünglichen Besitzer-, Signatur-, Versions- und Laufzeitprüfungen bleiben zusätzliche Voraussetzungen.
+
+Die Belegpfade müssen als `DUAL_PLATFORM_GITHUB_EVIDENCE` und `DUAL_PLATFORM_GITLAB_EVIDENCE` auf die beiden heruntergeladenen `provenance.json` zeigen. Der zentrale Verifikator liest die tatsächlichen Provider-Läufe erneut, lädt die ursprünglichen Proof-ZIP-Dateien aus genau diesen Läufen und vergleicht deren Inhalte. Er prüft Quelle, Tree, Dateiinventar, Ressourcen, Abhängigkeiten, vollständigen Prüfplan und tatsächliche APK-/PCK-Bytes. Infrastruktur- oder Berechtigungsfehler sperren die Veröffentlichung.
+
+Die neue Workflowdatei `.github/workflows/dual-platform-release-guard.yml` testet ausschließlich diese Sperrlogik mit ausdrücklich synthetischen Fixtures. Ihr Erfolg ist keine Produktabnahme. Sie ersetzt keinen der beiden vollständigen Produktläufe. Der Kern stammt aus dem geprüften Governance-Commit `Ullmann27/lumo-godot@49d500acdaf05142217b469821408772bca1cc96`; die lokale Erweiterung bindet die Dateien unmittelbar an den Veröffentlichungszugriff.
+
+Der aktuelle Anschlussstatus und konkret fehlende Nachweise stehen in `ci/dual-platform-integration-status.json`. Fehlt die verbindliche Policy oder einer der Provider-Nachweise, bleibt der Publisher gesperrt. Fehlende Engine- oder Signiererprüfsummen dürfen nicht durch angenommene Werte ersetzt werden.
+
+## Anschluss der geschützten Originalsignierung
+
+Die vorhandenen manuellen Code50/51/55/59/60- und Code52-Ownerworkflows erhalten die IDs der zusätzlichen GitLab-Prüfung. Vor dem Schritt mit dem Originalschlüssel lädt ein eigener Schritt die ursprünglichen Proofarchive beider abgeschlossenen Provider-Läufe. Nach der Originalsignaturprüfung bindet der gemeinsame Gate das final signierte APK an die auf beiden Plattformen geprüften unsigned APK-Inhalte. Das Originalzertifikat bleibt `6354e91dc0ca8df9173885f32402fd817f46e798f369206d4fd710ff3d03ee23`.
+
+Die bestehenden exakten Besitzer-SHA-Freigaben, Environment-Reviewer, Branch-Beschränkungen, Code-spezifischen Zusatzprüfungen und Draft-/Publish-Grenzen bleiben unverändert. GitLab erhält keinen Signierschlüssel. Ein fehlender oder eingeschränkt zugreifbarer GitLab-Nachweis sperrt den Ablauf. Die Android-Toolchainbindung und vollständige ausführbare projektspezifische Policy müssen aus tatsächlichen Nachweisen ergänzt werden; ein angenommener SHA-Wert wird nicht hinterlegt.
