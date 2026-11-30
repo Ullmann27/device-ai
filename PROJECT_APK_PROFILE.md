@@ -14,7 +14,7 @@ Stand: 30.11.2026. Zusammen mit dem [gemeinsamen APK-Produktions- und Auslieferu
 
 Der vorhandene [Workflow `continuum-einfach-apk.yml`](https://github.com/Ullmann27/device-ai/blob/bb3870a1373931c007389d41a5365265c56b31c4/.github/workflows/continuum-einfach-apk.yml) enthält den tatsächlichen Android-/Gradle-Bau, Quellbindung, ARM64- und Paketprüfung, gesonderte Originalsignierung, Signaturprüfung und Release-Ausgabe. Vor einem späteren Build seine aktuelle Fassung und alle zugehörigen Pflichtprüfungen lesen; diese Dokumentation löst ihn nicht aus.
 
-Paketkennung: `at.heinz.deviceai.continuumlocal`. Der Originalsignierer bleibt im bestehenden geschützten Environment bzw. autorisierten Originalhost. Zertifikat-SHA-256: `6354e91dc0ca8df9173885f32402fd817f46e798f369206d4fd710ff3d03ee23`. Schlüssel, Passwörter oder Secretwerte niemals ausgeben, kopieren oder im Repository speichern. Eine neue Downloadplattform benötigt keine neue APK-Signatur.
+Paketkennung: `at.heinz.deviceai.continuumlocal`. Der Originalsignierer bleibt im bestehenden geschützten Environment bzw. autorisierten Originalhost. Zertifikat-SHA-256: `6354e91dc0ca8df9173885f32402fd817f46e798f369206d4fd710ff3d03ee23`. Schlüssel, Passwörter oder Secretwerte niemals öffentlich ausgeben, in Protokolle schreiben oder im Repository speichern. Autorisierte verschlüsselte Sicherungen bleiben erlaubt. Eine neue Downloadplattform benötigt keine neue APK-Signatur.
 
 Ein künstlicher neuer manueller Schlüssel-/Freigabeworteingabeschritt wird nicht als Routine eingeführt. Tatsächlicher Environment-/Branchschutz und die maßgeblichen Qualitäts- und Signaturgates bleiben bestehen.
 
