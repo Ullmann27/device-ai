@@ -16,3 +16,19 @@ Owner's product specification: NOT a JARVIS mockup. Build real **Continuum Lokal
 
 Never overwrite working user data/weights, claim an experiment was executed when not, put signing P12/password on GitHub, or auto-merge research into main. Commit real proof and report open blockers with exact links.
 > **CODE 51: EXPLICIT OWNER CHANNEL APPROVAL (09.11.2026).** The owner approved the GitHub QA/signing channel for #663 on `copilot/code51-master-integrator-20261108`. Reuse the registered `continuum-code50-*` workflow paths, but bind this branch's runs/artifacts to Code 51. Required owner review and exact-SHA signing approval remain mandatory. No main merge, installation, secret disclosure or downgrade. See `AGENTS.md` and the Code51 master handoff.
+
+## APK-Produktion und direkte Auslieferung – 30.11.2026
+
+Vor APK-, Download- oder Sicherungsaufgaben den [gemeinsamen Produktions- und
+Auslieferungsstandard](docs/APK_PRODUCTION_AND_DELIVERY.md) und das
+[konkrete Projektprofil](PROJECT_APK_PROFILE.md) lesen. Der dort dokumentierte
+Ablauf gehört zur Projektgrundlage: vorhandenen geeigneten Bauweg und Signierer
+verwenden, unveränderte Originalbytes prüfen, den direkten APK-Download vollständig
+zurücklesen und Herkunft sowie unabhängige Sicherung nachvollziehbar festhalten.
+
+Bauanbieter, Downloadanbieter, Archivierung und Geräte-/Produktabnahme getrennt
+nachweisen. Eine Dateibereitstellung erklärt offene Entwicklungs- oder
+Qualitätsaufträge nicht für abgeschlossen. Alle bisherigen Quell-, Ressourcen-,
+Daten-, Signatur-, Kosten- und Branchschutzregeln bleiben erhalten. Dieser
+Dokumentationszusatz startet keinen Build, ändert keine Kandidatenpins und
+bewirkt keinen automatischen Merge oder eine automatische Handyinstallation.
