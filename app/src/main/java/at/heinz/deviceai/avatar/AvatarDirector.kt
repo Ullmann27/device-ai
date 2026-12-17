@@ -341,8 +341,13 @@ class AvatarDirector(private var sink: AvatarSink = NoOpAvatarSink, private val 
         return true
     }
 
-    /** Android TTS text range; the optional audio frame orders callbacks, not phonemes. */
-    @Synchronized fun wordRange(utteranceId: String, start: Int, end: Int, audioFrame: Int? = null): Boolean {
+    /**
+     * Android TTS text range; the optional audio frame orders callbacks, not phonemes. [spokenMs] is how long the
+     * voice itself needs for this word, where the engine reports it (ElevenLabs character timing): the mouth shapes
+     * are then spread over that measured time instead of the fixed estimate. The shapes stay an approximation.
+     */
+    @Synchronized fun wordRange(utteranceId: String, start: Int, end: Int, audioFrame: Int? = null,
+                                spokenMs: Long? = null): Boolean {
         if (utteranceId != utterance || start < 0 || end <= start || end > text.length) return false
         if (paceActive) {
             // The engine does report ranges after all: the paced cursor is an estimate, never a reason to reject them.
@@ -365,7 +370,8 @@ class AvatarDirector(private var sink: AvatarSink = NoOpAvatarSink, private val 
             sentenceEnd?.let { emit(AvatarEvent.SentenceEnd(utteranceId, it, clock())) }
             return true
         }
-        val per = (WORD_MS / visemes.size).coerceAtLeast(MIN_VISEME_MS)
+        val span = spokenMs?.takeIf { it > 0 }?.coerceIn(MIN_SPOKEN_WORD_MS, MAX_SPOKEN_WORD_MS) ?: WORD_MS
+        val per = (span / visemes.size).coerceAtLeast(MIN_VISEME_MS)
         val at = clock()
         lastRangeAt = at
         val wordCues = visemes.mapIndexed { i, v ->
@@ -503,6 +509,9 @@ class AvatarDirector(private var sink: AvatarSink = NoOpAvatarSink, private val 
         const val MAX_RETIRED_UTTERANCES = 128
         const val MAX_REATTACHED_CUES = 64
         const val WORD_MS = 320L
+        /** Bounds for a word duration the voice reports: one mouth shape at least, no shape held for seconds. */
+        const val MIN_SPOKEN_WORD_MS = 80L
+        const val MAX_SPOKEN_WORD_MS = 1_600L
         const val MIN_VISEME_MS = 40L
         const val FALLBACK_MS = 500L
         /** Text pace: wait this long for a first real range (Google TTS reports it within ~100 ms of onStart). */

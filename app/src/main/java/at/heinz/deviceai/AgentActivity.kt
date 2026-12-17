@@ -12039,14 +12039,8 @@ class AgentActivity : Activity() {
             override fun onAudioAvailable(utteranceId: String?, audio: ByteArray?) {
                 if(utteranceId != null && utteranceId == voiceUtteranceId && audio != null) voiceSignal.append(utteranceId,audio)
             }
-            override fun onRangeStart(utteranceId: String?, start: Int, end: Int, frame: Int) {
-                runOnUiThread {
-                    if(utteranceId == null || utteranceId != voiceUtteranceId || !foregroundLearningActive) return@runOnUiThread
-                    if (avatarDirector.wordRange(utteranceId, start, end, audioFrame = frame)) {
-                        voiceSignal.anchor(utteranceId,frame, android.os.SystemClock.elapsedRealtime())
-                    }
-                }
-            }
+            override fun onRangeStart(utteranceId: String?, start: Int, end: Int, frame: Int) =
+                voiceRangeStarted(utteranceId, start, end, frame, spokenMs = null)
             override fun onDone(utteranceId: String?) = finish(utteranceId)
             @Deprecated("Required for older TTS engines")
             override fun onError(utteranceId: String?) = finish(utteranceId, failed = true)
@@ -12075,6 +12069,16 @@ class AgentActivity : Activity() {
             }
         }
         voiceEngine?.setOnUtteranceProgressListener(voiceProgressListener)
+    }
+
+    /** A spoken word begins. [spokenMs]: the word's real duration where the voice reports it (Maya), else null. */
+    private fun voiceRangeStarted(utteranceId: String?, start: Int, end: Int, frame: Int, spokenMs: Long?) {
+        runOnUiThread {
+            if(utteranceId == null || utteranceId != voiceUtteranceId || !foregroundLearningActive) return@runOnUiThread
+            if (avatarDirector.wordRange(utteranceId, start, end, audioFrame = frame, spokenMs = spokenMs)) {
+                voiceSignal.anchor(utteranceId,frame, android.os.SystemClock.elapsedRealtime())
+            }
+        }
     }
 
     private fun speakBootstrap(message: String) = speakReply(message, allowMaya = true)
@@ -12160,8 +12164,10 @@ class AgentActivity : Activity() {
                         }
                         voiceProgressListener?.onStart(id)
                     }
-                    override fun range(id: String, start: Int, end: Int, frame: Int) {
-                        voiceProgressListener?.onRangeStart(id, start, end, frame)
+                    override fun timedRange(id: String, start: Int, end: Int, frame: Int, endFrame: Int) {
+                        // Maya's own timing says how long this word is spoken; the mouth follows that instead of an estimate.
+                        if (voiceProgressListener != null) voiceRangeStarted(id, start, end, frame,
+                            spokenMs = ((endFrame - frame) * 1000L / MayaSpeech.SAMPLE_RATE).takeIf { it > 0 })
                     }
                     override fun finished(id: String) { voiceProgressListener?.onDone(id) }
                     override fun failed(id: String) = onMayaPieceFailed(id)
