@@ -72,6 +72,10 @@ interface LocalModelRuntime {
     val contextTokens: Int? get() = null
     /** Owner-facing sentence when the last load did not start on the requested backend; null otherwise. */
     val backendNotice: String? get() = null
+    /** Whether the loaded engine writes with its drafter (speculative decoding, MTP); null when not loaded. */
+    val speculativeDecodingActive: Boolean? get() = null
+    /** What the loaded model file reports about a drafter; null when unknown or not loaded. */
+    val speculativeDecodingInModel: Boolean? get() = null
     /** Transport limit, not an exact tokenizer budget. */
     val maxPromptUtf8Bytes: Int? get() = null
     /** Prompt bytes that fit the loaded engine's window after its measured preface; null when unknown. */
@@ -115,7 +119,11 @@ class LiteRtLmLocalModelRuntime(
     /** Read-only load-time capacity choice; the conservative 4K remains the default. */
     private val contextCapacitySelector: (Int) -> Int = LocalNativePromptBudget::contextCapacity,
     /** Owner switch CPU | GPU (experimental, native GPU start NOT_RUN on a device); null keeps CPU only. */
-    private val acceleration: LocalModelAccelerationController? = null
+    private val acceleration: LocalModelAccelerationController? = null,
+    /** Owner switch „Schneller schreiben“ (speculative decoding) with its crash-loop guard; null keeps it off. */
+    private val speculativeDecoding: LocalSpeculativeDecodingController? = null,
+    /** Asks the model file for a drafter; a failure counts as "none". */
+    private val drafterInspector: (File) -> Boolean = { NativeLiteRtModelInspector.hasSpeculativeDecodingSupport(it) }
 ) : LocalModelRuntime {
     private val background = Executors.newSingleThreadExecutor { runnable ->
         Thread(runnable, "device-ai-local-model").apply { isDaemon = true }
@@ -143,6 +151,14 @@ class LiteRtLmLocalModelRuntime(
 
     @Volatile
     override var backendNotice: String? = null
+        private set
+
+    @Volatile
+    override var speculativeDecodingActive: Boolean? = null
+        private set
+
+    @Volatile
+    override var speculativeDecodingInModel: Boolean? = null
         private set
 
     override val contextTokens: Int? get() = configuredContextTokens.takeIf { it > 0 && loadedModel != null }
@@ -224,12 +240,24 @@ class LiteRtLmLocalModelRuntime(
                 // The owner's accelerator switch decides here; without it (tests, other hosts) this is CPU only.
                 // A failed GPU attempt that could not release its handles keeps them owned (see startEngine)
                 // and must not be followed by a second multi-GB engine.
+                val drafter = speculativeDecoding?.let { runCatching { drafterInspector(file) }.getOrNull() }
+                val handlesFree = { synchronized(lock) { engine == null && conversation == null } }
+                // „Schneller schreiben“ decides inside each backend attempt: a start with the drafter that throws
+                // is repeated once without it, under the same rule as the GPU fallback.
                 val attempt = { target: LocalModelBackend ->
-                    startEngine(model, file, if (target == LocalModelBackend.GPU) Backend.GPU()
-                        else Backend.CPU(threadCount = threads), contextCapacity)
+                    val backend = if (target == LocalModelBackend.GPU) Backend.GPU()
+                        else Backend.CPU(threadCount = threads)
+                    val speculated = speculativeDecoding?.start(drafter, fallbackAllowed = handlesFree) { speculate ->
+                        startEngine(model, file, backend, contextCapacity, speculate)
+                    } ?: LocalSpeculativeDecoding.Started(
+                        startEngine(model, file, backend, contextCapacity, false), false, null)
+                    speculated.value.also {
+                        it.speculativeDecoding = speculated.active
+                        it.speculativeNotice = speculated.ownerNotice()
+                    }
                 }
                 val started = acceleration?.load(capabilities.supportedBackends,
-                    fallbackAllowed = { synchronized(lock) { engine == null && conversation == null } },
+                    fallbackAllowed = handlesFree,
                     attempt = attempt)
                     ?: LocalModelAcceleration.Loaded(attempt(LocalModelBackend.CPU), LocalModelBackend.CPU, null)
                 synchronized(lock) {
@@ -241,7 +269,10 @@ class LiteRtLmLocalModelRuntime(
                     activeBackend = started.backend
                     // The CPU thread budget is not applied to a GPU engine.
                     computeThreads = threads.takeIf { started.backend == LocalModelBackend.CPU }
-                    backendNotice = started.ownerNotice()
+                    backendNotice = listOfNotNull(started.ownerNotice(), started.value.speculativeNotice)
+                        .joinToString("\n").ifEmpty { null }
+                    speculativeDecodingActive = started.value.speculativeDecoding
+                    speculativeDecodingInModel = drafter
                     configuredContextTokens = contextCapacity
                     prefaceTokenCount = started.value.prefaceTokens
                     state = LocalModelState.READY
@@ -255,14 +286,21 @@ class LiteRtLmLocalModelRuntime(
         }
     }
 
-    private class StartedEngine(val engine: Engine, val conversation: Conversation, val prefaceTokens: Int)
+    private class StartedEngine(val engine: Engine, val conversation: Conversation, val prefaceTokens: Int) {
+        var speculativeDecoding = false
+        var speculativeNotice: String? = null
+    }
+
+    /** `true` asks LiteRT-LM for the drafter; `null` keeps the engine default (off), exactly as before the switch. */
+    private fun speculationFlag(speculate: Boolean): Boolean? = if (speculate) true else null
 
     /**
      * One initialized engine on [backend] with its measured preface and a pristine chat conversation.
      * A failure releases what this attempt created; if that release fails, the handles stay owned by the
      * runtime (FAILED until an explicit unload) exactly as before the accelerator switch existed.
      */
-    private fun startEngine(model: ImportedLocalModel, file: File, backend: Backend, contextCapacity: Int): StartedEngine {
+    private fun startEngine(model: ImportedLocalModel, file: File, backend: Backend, contextCapacity: Int,
+                            speculate: Boolean): StartedEngine {
         val newEngine = Engine(
             EngineConfig(
                 modelPath = file.absolutePath,
@@ -280,7 +318,8 @@ class LiteRtLmLocalModelRuntime(
                     tools = ToolRegistry.onDeviceModel().map(::registeredToolProvider),
                     automaticToolCalling = false,
                     prefillPrefaceOnInit = true,
-                    maxOutputToken = LocalModelGenerationPolicy.maxOutputTokens(model.id)
+                    maxOutputToken = LocalModelGenerationPolicy.maxOutputTokens(model.id),
+                    enableSpeculativeDecoding = speculationFlag(speculate)
                 )
             )
             createdConversation = prefixConversation
@@ -292,7 +331,8 @@ class LiteRtLmLocalModelRuntime(
                 systemInstruction = Contents.of(systemPrompt),
                 tools = ToolRegistry.onDeviceModel().map(::registeredToolProvider),
                 automaticToolCalling = false,
-                maxOutputToken = LocalModelGenerationPolicy.maxOutputTokens(model.id)
+                maxOutputToken = LocalModelGenerationPolicy.maxOutputTokens(model.id),
+                enableSpeculativeDecoding = speculationFlag(speculate)
             ))
             return StartedEngine(newEngine, newConversation, prefixTokens)
         } catch (failure: Throwable) {
@@ -487,7 +527,8 @@ class LiteRtLmLocalModelRuntime(
                         automaticToolCalling = false,
                         maxOutputToken = if (textOnlyDialogue)
                             LocalModelGenerationPolicy.maxTextOnlyOutputTokens(loadedModel?.id, configuredContextTokens)
-                        else LocalModelGenerationPolicy.maxOutputTokens(loadedModel?.id)
+                        else LocalModelGenerationPolicy.maxOutputTokens(loadedModel?.id),
+                        enableSpeculativeDecoding = speculationFlag(speculativeDecodingActive == true)
                     )
                 )
                 }
@@ -510,7 +551,8 @@ class LiteRtLmLocalModelRuntime(
                                 systemInstruction = Contents.of(systemPrompt),
                                 tools = ToolRegistry.onDeviceModel().map(::registeredToolProvider),
                                 automaticToolCalling = false,
-                                maxOutputToken = LocalModelGenerationPolicy.maxOutputTokens(loadedModel?.id)
+                                maxOutputToken = LocalModelGenerationPolicy.maxOutputTokens(loadedModel?.id),
+                                enableSpeculativeDecoding = speculationFlag(speculativeDecodingActive == true)
                             ))
                         }
                     }, close = {
@@ -877,6 +919,8 @@ class LiteRtLmLocalModelRuntime(
                 computeThreads = null
                 activeBackend = null
                 backendNotice = null
+                speculativeDecodingActive = null
+                speculativeDecodingInModel = null
                 configuredContextTokens = 0
                 prefaceTokenCount = null
             }

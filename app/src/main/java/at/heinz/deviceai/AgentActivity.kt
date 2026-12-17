@@ -10841,6 +10841,26 @@ class AgentActivity : Activity() {
                 .show()
         }
         box.addView(acceleratorAction, matchWidth(top = 6))
+        // Drafter / multi-token prediction of the loaded model file: on by owner mandate, never measured on a device.
+        box.addView(cockpit.section(this, "SCHNELLER SCHREIBEN · ENTWURFSMODELL (MTP)"), matchWidth(top = 11))
+        val speculativeStatus = textView(speculativeDecodingStatusText(), 12f, MUTED).apply {
+            background = rounded(Color.rgb(11, 27, 51), 15, Color.rgb(63, 104, 164))
+            setPadding(dp(13), dp(12), dp(13), dp(12))
+        }
+        box.addView(speculativeStatus, matchWidth(top = 8))
+        lateinit var speculativeAction: android.widget.TextView
+        speculativeAction = cockpit.action(this, at.heinz.deviceai.localmodel.LocalSpeculativeDecoding.actionLabel(
+            at.heinz.deviceai.localmodel.LocalSpeculativeDecodingHost.controller(this).enabled)) {
+            val speculative = at.heinz.deviceai.localmodel.LocalSpeculativeDecodingHost.controller(this)
+            val saved = runCatching { speculative.set(!speculative.enabled) }.isSuccess
+            speculativeStatus.text = speculativeDecodingStatusText()
+            speculativeAction.text = at.heinz.deviceai.localmodel.LocalSpeculativeDecoding.actionLabel(speculative.enabled)
+            Toast.makeText(this, if (!saved) "Die Einstellung konnte nicht gespeichert werden."
+                else if (localRuntime.loadedModel != null)
+                    "Gespeichert. Wirkt beim nächsten Laden des Modells (Modell entladen und neu laden)."
+                else "Gespeichert. Wirkt beim nächsten Laden des Modells.", Toast.LENGTH_LONG).show()
+        }
+        box.addView(speculativeAction, matchWidth(top = 6))
         // Keeps the native conversation of plain text dialogue turns: off by default, never run on a device.
         box.addView(cockpit.section(this, "GESPRÄCH IM MODELL BEHALTEN · EXPERIMENTELL"), matchWidth(top = 11))
         val dialogueReuseStatus = textView(dialogueReuseStatusText(), 12f, MUTED).apply {
@@ -11530,6 +11550,16 @@ class AgentActivity : Activity() {
             active = localRuntime.activeBackend,
             loadedModelBackends = localRuntime.loadedModel?.capabilities?.supportedBackends,
             notice = accelerator.notice)
+    }
+
+    /** Switch position, what the loaded engine really does and the last guard notice. */
+    private fun speculativeDecodingStatusText(): String {
+        val speculative = at.heinz.deviceai.localmodel.LocalSpeculativeDecodingHost.controller(this)
+        return at.heinz.deviceai.localmodel.LocalSpeculativeDecoding.statusText(
+            enabled = speculative.enabled,
+            active = localRuntime.speculativeDecodingActive,
+            modelSupports = localRuntime.speculativeDecodingInModel,
+            notice = speculative.notice)
     }
 
     /** Switch position, where it applies and the last decisions of this window. */

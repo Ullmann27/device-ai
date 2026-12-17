@@ -65,6 +65,14 @@ fun interface LocalModelInspector {
 }
 
 class NativeLiteRtModelInspector : LocalModelInspector {
+    companion object {
+        /** Whether the model file carries a drafter for speculative decoding (MTP). Reads metadata only. */
+        fun hasSpeculativeDecodingSupport(modelFile: File): Boolean =
+            ModelInfo.from(modelFile.absolutePath).use { info ->
+                info is ModelInfo.Llm && info.hasSpeculativeDecodingSupport()
+            }
+    }
+
     override fun inspect(modelFile: File): LocalModelCapabilities =
         ModelInfo.from(modelFile.absolutePath).use { info ->
             require(info is ModelInfo.Llm) { "Only LiteRT-LM language models are supported." }
