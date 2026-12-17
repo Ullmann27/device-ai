@@ -29,6 +29,8 @@ internal class SelectableModelRuntime(
     override val activeBackend: LocalModelBackend? get() = active.activeBackend
     override val contextTokens: Int? get() = active.contextTokens
     override val backendNotice: String? get() = active.backendNotice
+    override val speculativeDecodingActive: Boolean? get() = active.speculativeDecodingActive
+    override val speculativeDecodingInModel: Boolean? get() = active.speculativeDecodingInModel
 
     override fun load(id: String, version: String, callback: (Result<ImportedLocalModel>) -> Unit) =
         if (claudeSelected()) callback(Result.failure(IllegalStateException(ClaudeModelRuntime.BRAIN_ACTIVE)))

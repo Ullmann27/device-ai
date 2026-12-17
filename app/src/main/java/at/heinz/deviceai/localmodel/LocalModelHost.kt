@@ -43,17 +43,20 @@ object LocalModelHost {
             val power = app.getSystemService(Context.POWER_SERVICE) as? PowerManager
             // Owner switch CPU | GPU (experimental, off by default) with its crash-loop guard.
             val acceleration = LocalModelAccelerationHost.controller(app)
+            // Owner switch „Schneller schreiben“ (drafter / MTP, on by owner mandate) with its crash-loop guard.
+            val speculative = LocalSpeculativeDecodingHost.controller(app)
             val runtime = LiteRtLmLocalModelRuntime(catalog, File(app.cacheDir, "litertlm"),
                 cpuThreadCount = { inferenceThreads(app, power) },
                 contextCapacitySelector = { modelLimit ->
                     LocalModelContextWindow.choose(modelLimit, app.localModelResourceSnapshot(),
                         runCatching { power?.isPowerSaveMode }.getOrNull())
-                }, acceleration = acceleration)
+                }, acceleration = acceleration, speculativeDecoding = speculative)
             // The owner's "Gehirn" setting decides per call; the thermal and memory guards wrap only the
             // on-device runtime, because Claude computes nothing on the device. STOP reaches both.
             val brain = brain(app)
             val selectable = SelectableModelRuntime(
-                thermallyGuarded(app, LocalModelAccelerationGuard.wrap(runtime, acceleration), power), brain.runtime) {
+                thermallyGuarded(app, LocalSpeculativeDecodingGuard.wrap(
+                    LocalModelAccelerationGuard.wrap(runtime, acceleration), speculative), power), brain.runtime) {
                 brain.claudeSelected
             }
             brain.onBrainChanged = { selectable.cancel() }
