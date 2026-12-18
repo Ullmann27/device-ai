@@ -134,6 +134,20 @@ class WorldQuestionsTest {
             assertNull(text, parse(text))
     }
 
+    /** Review of wave 3: everyday questions about the phone's own functions are no search in the map. */
+    @Test fun `the phone's own functions and the sky are no places`() {
+        for (text in listOf("Wo finde ich das Update", "Wo finde ich die Updates", "Wo ist die Taschenlampe", "Wo ist das Mikrofon",
+            "Wo ist der Download", "Wo finde ich meine Downloads", "Wo finde ich den Verlauf", "Wo ist die Lautstärke",
+            "Wo ist Bluetooth", "Wo finde ich den Hotspot", "Wo sind die Benachrichtigungen", "Wo ist der Wecker", "Wo ist der Timer",
+            "Wo ist der Screenshot", "Wo ist der Papierkorb", "Wo ist das Ladegerät", "Wo ist die Galerie", "Wo ist die Sonne",
+            "Wo ist der Mond", "Wo steht der Mond"))
+            assertNull(text, parse(text))
+        // Real places with these words stay places.
+        assertEquals(WorldQuestion.WhereIs("Neue Galerie", "Graz", wantsStreet = false), parse("Wo ist die Neue Galerie in Graz"))
+        assertEquals(WorldQuestion.WhereIs("Gasthof zur Sonne", null, wantsStreet = false), parse("Wo ist der Gasthof zur Sonne"))
+        assertEquals(WorldQuestion.WhereIs("Mondsee", null, wantsStreet = false), parse("Wo liegt Mondsee"))
+    }
+
     /**
      * Sentences of the neighbouring areas (board entry 029: no two recognisers may accept the same sentence). A wish for
      * media, the home, the phone, documents, a case, code, the car, the way, the voice or the avatar is never a
