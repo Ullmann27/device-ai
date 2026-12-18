@@ -13,7 +13,8 @@
  *
  * Wärme: Die Karte zeichnet nur, wenn sich etwas ändert. Die Kamera gleitet nur mit Freigabe der Bühne
  * (data-native-effects full/balanced) und höchstens mit der Bildrate, die die Bühne gerade erlaubt (data-frame-limit);
- * sonst springt sie ohne Zwischenbilder. Kein eigener Zeitgeber; die Auflösung der Karte ist begrenzt.
+ * sonst springt sie ohne Zwischenbilder. Ein laufendes Kamerabild nur auf der vollen Stufe (full). Kein eigener
+ * Zeitgeber; die Auflösung der Karte ist begrenzt.
  */
 (() => {
   'use strict';
@@ -444,11 +445,14 @@
     }
     overlay.append(glow, core);
   }
+  /** A running camera picture is a loop without end: only on the full stage (heat contract), never in balanced. */
+  const cameraAllowed = () => document.body.dataset.nativeEffects === 'full' && document.body.dataset.nativeLightMotion !== 'off';
   /**
-   * The camera behind the drive. Only while the stage releases motion (it is a running picture), at most 24 pictures
-   * a second, nothing recorded or sent: the stream stays in this page and is stopped when the view ends. Android
-   * allows it only during a drive that asked for the camera and only with the owner's camera permission.
-   * [report] hears 'loading', 'on', 'tap' (the picture waits for a touch), 'rest', 'denied', 'none'.
+   * The camera behind the drive. Only while the stage runs at its full level (it is a running picture), at most 24
+   * pictures a second, nothing recorded or sent: the stream stays in this page and is stopped when the view ends.
+   * Android allows it only during a drive that asked for the camera and only with the owner's camera permission.
+   * [report] hears 'loading', 'on', 'tap' (the picture waits for a touch), 'rest', 'denied', 'none', 'lost' (the system
+   * ended the picture, e.g. with the app in the background). Refused, missing or lost stays so for this view.
    */
   function camera(host, report) {
     const video = document.createElement('video');
@@ -465,17 +469,22 @@
       stream = null; video.srcObject = null;
     }
     function play() {video.play().then(() => set('on')).catch(() => set('tap'));}
+    const final = () => state === 'denied' || state === 'none' || state === 'lost';
     function open() {
-      // Refused or missing stays so for this view: no new question on every position.
-      if (stream || pending || dead || state === 'denied' || state === 'none') return;
+      // Refused, missing or lost stays so for this view: no new question on every position.
+      if (stream || pending || dead || final()) return;
       const media = navigator.mediaDevices;
       if (!media || typeof media.getUserMedia !== 'function') {set('none'); return;}
       pending = true; set('loading');
       media.getUserMedia({audio: false, video: {facingMode: {ideal: 'environment'}, width: {ideal: 1280}, height: {ideal: 720},
         frameRate: {ideal: Math.min(24, frameLimit()), max: 24}}}).then(opened => {
         pending = false;
-        if (dead || !motionAllowed()) {for (const track of opened.getTracks()) track.stop(); set('rest'); return;}
-        stream = opened; video.srcObject = opened; play();
+        if (dead || !cameraAllowed()) {for (const track of opened.getTracks()) track.stop(); set('rest'); return;}
+        stream = opened; video.srcObject = opened;
+        // The system may end the picture (app in the background, another app takes the camera): no frozen picture.
+        for (const track of opened.getVideoTracks())
+          track.addEventListener('ended', () => {if (stream === opened && !dead) {close(); set('lost');}}, {once: true});
+        play();
       }).catch(error => {
         pending = false;
         set(error && (error.name === 'NotAllowedError' || error.name === 'SecurityError') ? 'denied' : 'none');
@@ -484,7 +493,7 @@
     return {
       update(display) {
         if (dead) return;
-        if (motionAllowed()) open(); else if (state !== 'denied' && state !== 'none') {close(); set('rest');}
+        if (cameraAllowed()) open(); else if (!final()) {close(); set('rest');}
         const key = display.maneuver + ':' + (display.distance === null ? '' : Math.round(display.distance / 10));
         if (key !== guideKey) {guideKey = key; guide(overlay, display);}
       },

@@ -599,9 +599,12 @@
     loading: 'Kamera wird geöffnet …',
     on: 'Kamera-Ansicht · Pfeile nach der Route, keine erkannte Fahrspur',
     tap: 'Kamera bereit – zum Starten antippen.',
-    rest: 'Kamera ruht, solange die Bühne ihre Bewegung zurücknimmt (Wärme oder Rechnen).',
+    rest: 'Kamera ruht: Ein laufendes Kamerabild gibt es nur auf der vollen Stufe der Bühne (nicht bei Wärme oder Rechnen).',
     denied: 'Kamera nicht freigegeben – die Karte bleibt.',
-    none: 'Keine Kamera verfügbar – die Karte bleibt.'};
+    none: 'Keine Kamera verfügbar – die Karte bleibt.',
+    lost: 'Kamera-Bild abgebrochen (vom System beendet) – die Karte bleibt.'};
+  /** The camera cannot show a picture: the map takes its place again. */
+  const NAV_CAMERA_GIVES_WAY = ['denied', 'none', 'rest', 'lost'];
   let mapCode = null;
   /** holo-map.js (and through it MapLibre) is loaded only when a drive asks for the live map or the camera. */
   function loadMapCode() {
@@ -682,7 +685,7 @@
       }
       setNote();
     }
-    // When the camera cannot show a picture (refused, missing, resting) the map takes its place again.
+    // When the camera cannot show a picture (refused, missing, resting, lost) the map takes its place again.
     function reportCamera(state) {if (!dead) {cameraState = state; setNote(); if (last) update(last);}}
     start.addEventListener('click', event => {event.preventDefault(); camera?.play();});
 
@@ -723,12 +726,12 @@
       const nextRoad = JSON.stringify([display.maneuver, display.lanes]);
       if (nextRoad !== roadKey) {roadKey = nextRoad; road.replaceChildren(roadOf(display, 'xMidYMax meet'));}
     }
-    // The camera view stands in for the map: never both at once (heat). Refused, missing or resting, the map returns.
-    // Before the drive (entry phase) a route from Android is shown whole on the same map ("Wie komme ich nach …?").
+    // The camera view stands in for the map: never both at once (heat). Refused, missing, resting or lost, the map
+    // returns. Before the drive (entry phase) a route from Android is shown whole on the same map ("Wie komme ich nach …?").
     const cameraWanted = display => display.phase === 'fahrt' && display.camera;
     const previewWanted = display => display.phase === 'eingabe' && (display.map?.route.length ?? 0) >= 2;
     const mapWanted = display => display.phase === 'fahrt' ? !!display.map &&
-      (!cameraWanted(display) || ['denied', 'none', 'rest'].includes(cameraState)) : previewWanted(display);
+      (!cameraWanted(display) || NAV_CAMERA_GIVES_WAY.includes(cameraState)) : previewWanted(display);
     const mapView = display => display.phase === 'fahrt' ? display.map : {...display.map, overview: true};
     function update(display) {
       if (dead) return;
