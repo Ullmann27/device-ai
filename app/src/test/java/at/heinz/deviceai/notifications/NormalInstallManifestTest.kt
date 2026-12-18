@@ -50,6 +50,8 @@ class NormalInstallManifestTest {
             "android.permission.MANAGE_EXTERNAL_STORAGE",
             // Added deliberately for the daily briefing (19.11.2026), see readCalendarIsTheOnlyPermissionAddedForTheBriefing.
             "android.permission.READ_CALENDAR",
+            // Added deliberately for Continuum Navigation (18.12.2026), see locationIsAddedOnlyForTheNavigationInFront.
+            "android.permission.ACCESS_FINE_LOCATION", "android.permission.ACCESS_COARSE_LOCATION",
             "com.termux.permission.RUN_COMMAND"))
     }
 
@@ -58,16 +60,18 @@ class NormalInstallManifestTest {
      * tomorrow morning's appointments come from the device calendar. READ_CALENDAR is the one permission added for
      * the briefing lane: a runtime permission Android asks the owner for, after a plain explanation, the first time
      * he asks for appointments. It is not in Play Protect's blocking rule (SMS, notification listener). The app can
-     * only read: no calendar write, no call, no location and no SMS permission comes with it – „Ruf Anna an“ opens
-     * the dialer (ACTION_DIAL) and the weather uses a place the owner names. Whether Play Protect accepts a normally
-     * installed build with this declaration is NOT verified by this test – only the device can show that.
+     * only read: no calendar write, no call and no SMS permission comes with it – „Ruf Anna an“ opens the dialer
+     * (ACTION_DIAL) and the weather uses a place the owner names. (The location permissions that exist since
+     * 18.12.2026 belong to the navigation, see locationIsAddedOnlyForTheNavigationInFront.) Whether Play Protect
+     * accepts a normally installed build with this declaration is NOT verified by this test – only the device can
+     * show that.
      */
     @Test fun readCalendarIsTheOnlyPermissionAddedForTheBriefing() {
         val manifest = source("src/main/AndroidManifest.xml").replace(Regex("<!--[\\s\\S]*?-->"), "")
         val declared = Regex("<uses-permission\\s+android:name=\"([^\"]+)\"").findAll(manifest).map { it.groupValues[1] }.toList()
         assertTrue(declared.count { it == "android.permission.READ_CALENDAR" } == 1)
-        listOf("WRITE_CALENDAR", "CALL_PHONE", "READ_CALL_LOG", "READ_PHONE_STATE", "ACCESS_FINE_LOCATION",
-            "ACCESS_COARSE_LOCATION", "ACCESS_BACKGROUND_LOCATION", "SEND_SMS", "READ_SMS", "RECEIVE_SMS",
+        listOf("WRITE_CALENDAR", "CALL_PHONE", "READ_CALL_LOG", "READ_PHONE_STATE",
+            "ACCESS_BACKGROUND_LOCATION", "SEND_SMS", "READ_SMS", "RECEIVE_SMS",
             "SCHEDULE_EXACT_ALARM", "USE_EXACT_ALARM", "SYSTEM_ALERT_WINDOW").forEach {
             assertFalse(it, declared.contains("android.permission.$it"))
         }
@@ -78,6 +82,32 @@ class NormalInstallManifestTest {
         listOf("ACTION_CALL", ".insert(", ".update(", ".delete(", "CalendarContract.Events.CONTENT_URI", "WRITE_CALENDAR").forEach {
             assertFalse(it, boundary.contains(it))
         }
+    }
+
+    /**
+     * Continuum Navigation („Navigiere nach Graz“, owner goal 18.12.2026) follows the car with the GPS of Android's
+     * LocationManager. ACCESS_FINE_LOCATION (with ACCESS_COARSE_LOCATION, which Android 12+ asks for together) is the
+     * one pair added for it: runtime permissions the lane asks for the first time the owner wants a route. No
+     * background location and no location foreground service come with it – the guidance runs while Continuum is on
+     * the screen, and the updates stop with the navigation. Whether Play Protect accepts a normally installed build
+     * with this declaration is NOT verified by this test – only the device can show that.
+     */
+    @Test fun locationIsAddedOnlyForTheNavigationInFront() {
+        val manifest = source("src/main/AndroidManifest.xml").replace(Regex("<!--[\\s\\S]*?-->"), "")
+        val declared = Regex("<uses-permission\\s+android:name=\"([^\"]+)\"").findAll(manifest).map { it.groupValues[1] }.toList()
+        assertTrue(declared.count { it == "android.permission.ACCESS_FINE_LOCATION" } == 1)
+        assertTrue(declared.count { it == "android.permission.ACCESS_COARSE_LOCATION" } == 1)
+        listOf("ACCESS_BACKGROUND_LOCATION", "FOREGROUND_SERVICE_LOCATION", "ACCESS_LOCATION_EXTRA_COMMANDS",
+            "ACCESS_MOCK_LOCATION").forEach {
+            assertFalse(it, declared.contains("android.permission.$it"))
+        }
+        assertFalse(manifest.contains("foregroundServiceType=\"location\""))
+        val device = source("src/main/java/at/heinz/deviceai/navigation/NavDevice.kt")
+        assertTrue(device.contains("LocationManager.GPS_PROVIDER"))
+        assertTrue(device.contains("removeUpdates"))
+        assertFalse(device.contains("FusedLocationProviderClient"))
+        val lane = source("src/main/java/at/heinz/deviceai/navigation/OwnerNavigationLane.kt")
+        assertTrue(lane.contains("host.requestPermissions(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION"))
     }
 
     /**

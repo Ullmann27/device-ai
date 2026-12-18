@@ -36,6 +36,13 @@
          chosen PDF read-only (see OwnerDeviceLibrary and NormalInstallManifestTest). -->
     <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE"
         tools:ignore="ScopedStorage" />
+    <!-- Continuum Navigation („Navigiere nach Graz“): the live position for turn-by-turn guidance, from the GPS of
+         Android's LocationManager. Asked at runtime the first time the owner asks for a route; only while a navigation
+         runs and Continuum is on the screen. No background location and no location foreground service are declared
+         (see NormalInstallManifestTest). The position leaves the device only as the start of a route request the
+         owner allowed (FOSSGIS Valhalla). -->
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
 
     <uses-permission android:name="com.termux.permission.RUN_COMMAND" />
 
