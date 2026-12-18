@@ -29,9 +29,15 @@ interface CinemaSurface {
     /** New text and state for the screen of the running showing. */
     fun update(view: CinemaScreen.View)
 
-    /** Asks the player to pause / to play on (the IFrame API's pauseVideo / playVideo). */
+    /** Asks the player to pause (the IFrame API's pauseVideo). */
     fun pause()
-    fun play()
+
+    /**
+     * Asks the player to play on (the IFrame API's playVideo). @return false when no player stands visibly on the
+     * screen (the room is closed or set aside, the app is not in front, the player is not placed yet): then nothing
+     * is started – no sound without its picture.
+     */
+    fun play(): Boolean
 
     /** Ends the showing: the player is removed and the stage leaves its cinema state. */
     fun close()

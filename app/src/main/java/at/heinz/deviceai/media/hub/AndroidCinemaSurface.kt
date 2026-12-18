@@ -64,8 +64,11 @@ internal class AndroidCinemaSurface(
         player?.evaluateJavascript("window.cinemaPause && cinemaPause();", null)
     }
 
-    override fun play() {
-        player?.evaluateJavascript("window.cinemaPlay && cinemaPlay();", null)
+    override fun play(): Boolean {
+        // No sound without its picture: a hidden player (room closed or set aside, app not in front) is not started.
+        val view = player?.takeIf { it.isShown } ?: return false
+        view.evaluateJavascript("window.cinemaPlay && cinemaPlay();", null)
+        return true
     }
 
     override fun close() {
