@@ -190,6 +190,14 @@ internal class OwnerWorkTools(
     }
 
     /**
+     * What „das“ means for an order of another lane on the result right now – the document studio's „Mach daraus
+     * ein schönes PDF“: the same choice as for „Speichere das als PDF“. [unpointed]: said without a pointing word
+     * („Mach mir eine Präsentation“). Call before the owner's sentence is shown.
+     */
+    fun subjectFor(unpointed: Boolean): OwnerDeliverable? =
+        subjectOf(aboutNews = false, subject = deliverable != null && subjectThrough == host.ownerTurn, unpointed = unpointed)
+
+    /**
      * [handle] for a step of a sequence that works on exactly [result] – the result object of the step it depends on,
      * handed over by the sequence itself. Whatever the chat showed in between is not looked at.
      */

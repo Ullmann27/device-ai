@@ -13209,6 +13209,8 @@ class AgentActivity : Activity() {
         override fun <T> runJob(request: String, label: String, work: () -> T, done: (Result<T>) -> Unit) =
             briefing.runJob(request, label, work, done)
 
+        override fun documentStudio(): at.heinz.deviceai.documents.studio.StudioDevice = ownerDocumentStudio
+
         override fun stage(key: String, payload: org.json.JSONObject?) {
             if (key.isBlank() || key.length > 40) return
             if (payload == null) ownerAreaStage.remove(key) else ownerAreaStage[key] = payload
@@ -13654,6 +13656,49 @@ class AgentActivity : Activity() {
             ownerWorkTools.adopt(result, file, offerToOpen = offerToOpen())
         override fun exportAgain(request: String, format: at.heinz.deviceai.cognitive.OwnerExportCommand.Format): Boolean =
             ownerWorkTools.exportAgain(request, format)
+    }
+
+    // ── Document studio (area dokumente) – logic in documents/studio/OwnerDocumentLane.kt ──
+    private val ownerDocumentStudio by lazy { OwnerDocumentStudioAdapter() }
+
+    /** The studio's device side: the work tools' result, the desk's model path, the holo deck and the print dialog. */
+    private inner class OwnerDocumentStudioAdapter : at.heinz.deviceai.documents.studio.StudioDevice {
+        private val work = OwnerWorkToolsAdapter()
+        private val printer by lazy { at.heinz.deviceai.documents.studio.AndroidStudioPrinter(this@AgentActivity) }
+
+        override fun subject(unpointed: Boolean): at.heinz.deviceai.cognitive.OwnerDeliverable? = ownerWorkTools.subjectFor(unpointed)
+        override fun adopt(result: at.heinz.deviceai.cognitive.OwnerDeliverable) = ownerWorkTools.adoptDeliverable(result)
+        override fun modelReady(): Boolean = work.modelReady()
+        override fun promptBudgetBytes(): Int = work.promptBudgetBytes()
+
+        override fun write(request: String, prompt: String, done: (at.heinz.deviceai.documents.studio.StudioWriting) -> Unit) =
+            OwnerDocumentDeskAdapter().runJob(request, { job ->
+                job.step("studio-write", "Text schreiben", at.heinz.deviceai.cockpit.StepState.ACTIVE,
+                    at.heinz.deviceai.cockpit.CockpitAction.THINK)
+                job.generate(prompt) {}.also { generated ->
+                    job.step("studio-write", "Text schreiben", if (generated.failure == null)
+                        at.heinz.deviceai.cockpit.StepState.DONE else at.heinz.deviceai.cockpit.StepState.FAILED, null)
+                }
+            }) { result, end ->
+                val ended = when (end) {
+                    OwnerDeskJobEnd.FINISHED -> at.heinz.deviceai.documents.studio.StudioWriting.End.FINISHED
+                    OwnerDeskJobEnd.STOPPED -> at.heinz.deviceai.documents.studio.StudioWriting.End.STOPPED
+                    OwnerDeskJobEnd.SESSION_CHANGED -> at.heinz.deviceai.documents.studio.StudioWriting.End.SESSION_CHANGED
+                }
+                val generated = result.getOrElse { error -> OwnerWorkGeneration("", error.message ?: error.javaClass.simpleName, false) }
+                done(at.heinz.deviceai.documents.studio.StudioWriting(generated.text, generated.failure, generated.complete, ended))
+            }
+
+        override fun show(request: String, text: String) {
+            val script = at.heinz.deviceai.ui.Command03HoloScript.parse(text.take(8_000), command03Holo.standingIds(sessionId))
+            presentHoloAnswer(request, script.text, script.cues)
+            addNonModelReply(request, script.text, at.heinz.deviceai.cognitive.NonModelReplyKind.READ_ONLY_TOOL)
+            settleHoloAnswer()
+            scheduleCommand03HtmlState()
+        }
+
+        override fun print(job: at.heinz.deviceai.documents.studio.StudioPrintJob,
+                           done: (at.heinz.deviceai.documents.studio.StudioPrintOutcome) -> Unit) = printer.print(job, done)
     }
 
     // ── Owner send lane (WhatsApp / Gmail on the standing owner grant) – logic in sending/OwnerSendDirector.kt ──
