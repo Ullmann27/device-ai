@@ -658,7 +658,7 @@ class CodingPlanLoopTest {
             "\"action\":\"what changes\",\"check\":\"how it is verified\"}]}\n" +
             "Rules: 1 to 12 steps. Each step names one expert and 1 to 3 of that expert's files from the packages; no other files. " +
             "Every file of the packages appears in a step. `action` says what changes, `check` says how the result is verified; " +
-            "both are one line of at most 300 characters and differ."
+            "both are one line of at most 300 characters and differ. Write them in the language of the owner's goal."
         assertEquals(expected, CodingPlanPrompt.render(goal, split))
         assertTrue(LocalChatPromptBudget.acceptsCompleteTask(expected))
 

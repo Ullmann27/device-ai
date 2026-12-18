@@ -328,7 +328,8 @@ internal object CodingPlanPrompt {
             append("Rules: 1 to ").append(CodingPlanCodec.MAX_STEPS).append(" steps. Each step names one expert and 1 to ")
                 .append(CodingPlanCodec.MAX_STEP_FILES).append(" of that expert's files from the packages; no other files. ")
             append("Every file of the packages appears in a step. `action` says what changes, `check` says how the result is ")
-                .append("verified; both are one line of at most ").append(CodingPlanCodec.MAX_TEXT_CHARS).append(" characters and differ.")
+                .append("verified; both are one line of at most ").append(CodingPlanCodec.MAX_TEXT_CHARS).append(" characters and differ. ")
+            append("Write them in the language of the owner's goal.")
         }
         val earlier = refinement?.last()?.takeIf { it.round > 0 && !it.status.finished }?.feedback
         val text = if (earlier == null) base else "$base\nResult of the last round: $earlier"
