@@ -13757,6 +13757,7 @@ class AgentActivity : Activity() {
             turn.acknowledge()?.let { cockpitTriggers.commandAcknowledged(turn.turnId, request) }
             activeLocalRequest = true
             setBusy(true)
+            val laneLease = busyLease
             val job = object : OwnerWorkFileJob {
                 override fun step(key: String, label: String, state: at.heinz.deviceai.cockpit.StepState,
                     action: at.heinz.deviceai.cockpit.CockpitAction?) = cockpitTriggers.workStep(turn.turnId, key, label, state, action)
@@ -13765,13 +13766,15 @@ class AgentActivity : Activity() {
                 val result = runCatching { work(job) }
                 runOnUiThread {
                     if (isFinishing || isDestroyed) return@runOnUiThread
-                    activeLocalRequest = false
+                    // As in the plain job: after a STOP a newer turn may hold the lane; only this job's lane is released.
+                    val ours = holdsLane(laneLease)
+                    if (ours || !busy) activeLocalRequest = false
                     if (turn.deliver()) cockpitTriggers.turnEnded(turn.turnId, delivered = result.isSuccess,
                         outcomeVerified = result.isSuccess)
                     // A written file exists whichever chat is open now; the result is reported where it was ordered.
                     if (this@AgentActivity.sessionId == owner) done(result)
                     else addToolActivity("EXPORT · Sitzung gewechselt · " + if (result.isSuccess) "Datei wurde gespeichert" else "nicht gespeichert")
-                    setBusy(false)
+                    if (ours) setBusy(false)
                     refreshLocalModelUi()
                 }
             }
@@ -15097,6 +15100,7 @@ class AgentActivity : Activity() {
             turn.acknowledge()?.let { cockpitTriggers.commandAcknowledged(turn.turnId, request) }
             activeLocalRequest = true
             setBusy(true)
+            val laneLease = busyLease
             localAgentExecutor.execute {
                 cockpitTriggers.workStep(turn.turnId, "read", label, at.heinz.deviceai.cockpit.StepState.ACTIVE, null)
                 val result = runCatching { work() }
@@ -15104,10 +15108,13 @@ class AgentActivity : Activity() {
                     at.heinz.deviceai.cockpit.StepState.DONE else at.heinz.deviceai.cockpit.StepState.FAILED, null)
                 runOnUiThread {
                     if (isFinishing || isDestroyed) return@runOnUiThread
-                    activeLocalRequest = false
+                    // STOP frees the lane at once, this work cannot be interrupted: a newer turn may hold the lane
+                    // now. Only the lane this job took is released; a request flag only while nobody holds the lane.
+                    val ours = holdsLane(laneLease)
+                    if (ours || !busy) activeLocalRequest = false
                     if (turn.deliver()) cockpitTriggers.turnEnded(turn.turnId, delivered = result.isSuccess,
                         outcomeVerified = result.isSuccess)
-                    setBusy(false)
+                    if (ours) setBusy(false)
                     refreshLocalModelUi()
                     done(if (this@AgentActivity.sessionId == owner) result
                         else Result.failure(java.util.concurrent.CancellationException("Sitzung gewechselt")))
@@ -19468,6 +19475,8 @@ class AgentActivity : Activity() {
     }
 
     private fun clearConversationPresentation() {
+        // Another conversation: the area lanes drop their open question and pending work (OwnerAreaLane.reset).
+        runCatching { ownerAreaLanes.reset() }
         // A finished computer task can retain a review feed after its worker is gone. Close its
         // existing capture/grant owner before showing another conversation's presentation.
         computerController?.stop()
@@ -19856,9 +19865,19 @@ class AgentActivity : Activity() {
         }
     }
 
+    /** Counts up each time the single assistant lane is taken (setBusy(true) on a free lane). */
+    private var busyLease = 0L
+
+    /**
+     * Whether the lane taken with [lease] is still held. STOP frees the lane at once although some work cannot be
+     * interrupted; when that work returns, a newer turn may hold the lane, and only its own job may release it.
+     */
+    private fun holdsLane(lease: Long): Boolean = busy && busyLease == lease
+
     private fun setBusy(value: Boolean) {
         val starting = value && !busy
         if(value && !busy) {
+            busyLease++
             workStarted = android.os.SystemClock.elapsedRealtime()
             workElapsed = 0L; workOutcome = null; workTool = null
         } else if(!value && busy) {
