@@ -128,7 +128,8 @@ internal data class PanelAlternative(val layer: RouteLayer, val label: String, v
 
 /**
  * The stage's navigation display (kind "navigation" of holo-deck.js) and its map part for the area navigation-bild:
- * `map{position, bearing, accuracyMeters, route, alternatives, zoom, pitch}`. Pure.
+ * `map{position, bearing, accuracyMeters, route, alternatives, zoom, pitch}`, the drive's `camera` wish and, in the
+ * internet mode "Fragen", `mapGrant` (see [drive]). Pure.
  */
 internal object NavPanel {
     const val MAX_ROUTE_POINTS = 400
@@ -143,9 +144,12 @@ internal object NavPanel {
             status?.let { panel.put("status", WorldText.plain(it, 60)) }
         }
 
-    /** The route before the drive ("Wie komme ich nach …?"): entry phase with the whole route on the map. */
+    /**
+     * The route before the drive ("Wie komme ich nach …?"): entry phase with the whole route on the map. [mapGrant] as
+     * in [drive]: the owner's yes to this route in the mode "Fragen" covers the preview's live map too.
+     */
     fun preview(layer: RouteLayer, destination: String, position: GeoPoint, accuracy: Double,
-                alternatives: List<PanelAlternative>): JSONObject = entry(destination)
+                alternatives: List<PanelAlternative>, mapGrant: Boolean = false): JSONObject = entry(destination)
         .put("map", JSONObject()
             .put("position", pair(position))
             .put("bearing", 0)
@@ -155,9 +159,17 @@ internal object NavPanel {
             .put("zoom", 11)
             .put("pitch", 0)
             .put("attribution", ValhallaRoutes.CREDIT))
+        .also { if (mapGrant) it.put("mapGrant", true) }
 
+    /**
+     * The display of the drive. [camera]: the owner asked for the camera view – the page shows the rear camera's
+     * picture with the route's arrows where the stage allows it, otherwise the map. [mapGrant]: in the internet mode
+     * "Fragen" the owner's yes to this route also named the live map of this drive (OpenFreeMap); AgentActivity hands it
+     * to the map channel, which drops it when the drive ends. Not sent in the other modes.
+     */
     fun drive(route: PlannedRoute, layer: RouteLayer, view: GuidanceView, destination: String, eta: String?,
-              alternatives: List<PanelAlternative>, traffic: JSONObject?, status: String?): JSONObject {
+              alternatives: List<PanelAlternative>, traffic: JSONObject?, status: String?,
+              camera: Boolean = false, mapGrant: Boolean = false): JSONObject {
         val step = route.steps.getOrNull(view.nextStep)
         val arrived = view.phase == GuidancePhase.ARRIVED
         val panel = JSONObject()
@@ -183,6 +195,8 @@ internal object NavPanel {
         }
         panel.put("lanes", lanes)
         traffic?.let { panel.put("traffic", it) }
+        panel.put("camera", camera)
+        if (mapGrant) panel.put("mapGrant", true)
         val speed = view.fix.speedKmh
         panel.put("map", JSONObject()
             .put("position", pair(view.shown))

@@ -11,6 +11,9 @@ import at.heinz.deviceai.cognitive.ResearchMode
 import at.heinz.deviceai.cognitive.WebToolRequest
 import at.heinz.deviceai.lanes.OwnerAreaHost
 import at.heinz.deviceai.lanes.OwnerAreaLanes
+import at.heinz.deviceai.navigation.bild.MapAccess
+import at.heinz.deviceai.navigation.bild.MapTileChannel
+import at.heinz.deviceai.understanding.OwnerClarityDialogue
 import at.heinz.deviceai.understanding.OwnerIntentLane
 import at.heinz.deviceai.worldview.GeoPoint
 import at.heinz.deviceai.worldview.MapEndpoint
@@ -55,6 +58,10 @@ class OwnerNavigationLaneTest {
         val fetched = ArrayList<Pair<String, String>>()
         val waited = ArrayList<Long>()
         var confirms = 0
+        /** What each web question showed: the label of the request and the explanation above it. */
+        val asked = ArrayList<Pair<String, String?>>()
+        /** The stage's map channel, fed the way AgentActivity's OwnerAreaAdapter.panel() feeds it (null: not wired). */
+        var tiles: MapTileChannel? = null
         /** Like the app's consent dialog in the mode "Fragen": the answer does not come at once. */
         var holdConsent = false
         private var heldConsent: ((ApprovedWebResearchSession?) -> Unit)? = null
@@ -112,6 +119,7 @@ class OwnerNavigationLaneTest {
         override fun confirmWeb(call: WebToolRequest, explanation: String?, notGranted: String?,
                                 completed: (ApprovedWebResearchSession?) -> Unit) {
             confirms++
+            asked += call.question to explanation
             if (refuseWeb || mode == InternetAccessMode.OFF) { completed(null); return }
             if (holdConsent) { heldConsent = completed; return }
             completed(grant(call))
@@ -138,7 +146,16 @@ class OwnerNavigationLaneTest {
             schedule(0) { done(runCatching(work)) }
 
         override fun stage(key: String, payload: JSONObject?) { stages += key to payload }
-        override fun panel(display: JSONObject?) { panels += now to display }
+        override fun panel(display: JSONObject?) {
+            panels += now to display
+            // The same map-channel steps as AgentActivity's OwnerAreaAdapter.panel() (checked there by NavStageWiringTest).
+            tiles?.let { channel ->
+                val drive = display?.optString("kind") == "navigation"
+                channel.navigation(drive && display?.optJSONObject("map") != null)
+                if (drive && display?.optJSONObject("map") != null && display?.optBoolean("mapGrant", false) == true)
+                    channel.grantForDrive()
+            }
+        }
         override fun launch(intent: Intent) = false
 
         override fun requestPermissions(permissions: Array<String>, done: (Boolean) -> Unit) {
@@ -615,6 +632,7 @@ class OwnerNavigationLaneTest {
         assertNull(lanes.winner("Wo ist Graz?"))
         assertNull(lanes.winner("Ruf Anna an"))
         assertNull(lanes.winner("Wie lange noch?"))
+        assertNull(lanes.winner("Kamera an"))
     }
 
     @Test fun theLaneIsRegisteredOnceAndItsGrantIsAllowed() {
@@ -623,9 +641,315 @@ class OwnerNavigationLaneTest {
         assertFalse(NetworkTurnConstraint.forbidsExternalResearch(OwnerNavigationLane.GRANT_LABEL))
     }
 
+    // ---- the camera view by voice (only during a drive) -----------------------------------------------------------
+
+    @Test fun theCameraViewByVoiceWithThePermissionAlreadyGiven() {
+        host.granted += CAMERA
+        startDriving()
+        host.advance(1_000)
+        assertFalse(host.panel!!.optBoolean("camera"))
+        assertTrue(lane.accepts("Kamera an"))
+        assertTrue(lane.handle("Kamera an"))
+        assertTrue(host.replies.last(), host.replies.last().startsWith("Kamera-Ansicht an"))
+        // Honest about what it is: arrows after the route, no recognised lane, nothing kept, only on the full stage.
+        assertTrue(host.replies.last().contains("keine erkannte Fahrspur"))
+        assertTrue(host.replies.last().contains("nichts wird gespeichert"))
+        assertTrue(host.replies.last().contains("vollen Bühnenstufe"))
+        assertTrue(host.permissionRequests.none { CAMERA in it })
+        host.advance(1_000)
+        assertTrue(host.panel!!.getBoolean("camera"))
+        assertEquals("fahrt", host.panel!!.getString("phase"))
+        // The map stays in the display: the page falls back to it when the picture rests or is taken away.
+        assertTrue(host.panel!!.has("map"))
+        driveTo(300.0, 0.0)
+        assertTrue(host.panel!!.getBoolean("camera"))
+
+        assertTrue(lane.handle("Zurück zur Karte"))
+        assertTrue(host.replies.last(), host.replies.last().startsWith("Kamera-Ansicht aus"))
+        host.advance(1_000)
+        assertFalse(host.panel!!.getBoolean("camera"))
+        assertTrue(lane.handle("Kamera aus"))
+        assertTrue(host.replies.last(), host.replies.last().startsWith("Die Kamera-Ansicht ist nicht an"))
+        assertTrue(lane.handle("Kamera statt Karte"))
+        host.advance(1_000)
+        assertTrue(host.panel!!.getBoolean("camera"))
+        assertTrue(lane.handle("Karte statt Kamera"))
+        host.advance(1_000)
+        assertFalse(host.panel!!.getBoolean("camera"))
+    }
+
+    @Test fun theCameraViewAsksAndroidForTheCameraFirst() {
+        startDriving()
+        assertTrue(lane.handle("Kameraansicht einschalten"))
+        assertEquals(listOf(CAMERA), host.permissionRequests.last())
+        assertTrue(host.replies.last(), host.replies.last().contains("Kamera-Freigabe"))
+        // The owner allowed it: only now the view switches on, and the lane says so.
+        assertTrue(host.said.last(), host.said.last().startsWith("Kamera-Ansicht an"))
+        host.advance(1_000)
+        assertTrue(host.panel!!.getBoolean("camera"))
+        // Asked once: the next wish needs no new question.
+        val asked = host.permissionRequests.size
+        assertTrue(lane.handle("Kamera aus"))
+        assertTrue(lane.handle("Zeig die Straße mit der Kamera"))
+        assertEquals(asked, host.permissionRequests.size)
+        host.advance(1_000)
+        assertTrue(host.panel!!.getBoolean("camera"))
+    }
+
+    @Test fun aRefusedCameraKeepsTheMap() {
+        startDriving()
+        host.grantPermissions = false
+        assertTrue(lane.handle("Kamera an"))
+        assertEquals(listOf(CAMERA), host.permissionRequests.last())
+        assertTrue(host.said.last(), host.said.last().startsWith("Ohne Kamera-Freigabe bleibt die Karte"))
+        host.advance(1_000)
+        assertFalse(host.panel!!.optBoolean("camera"))
+        assertTrue(host.panel!!.has("map"))
+        assertTrue(lane.guiding)
+    }
+
+    @Test fun withoutADriveTheCameraIsNotNavigations() {
+        for (text in listOf("Kamera an", "Kamera-Ansicht", "Kamera statt Karte", "Zurück zur Karte", "Kamera aus")) {
+            assertFalse(text, lane.accepts(text))
+            assertFalse(text, lane.handle(text))
+        }
+        // The route before the drive is no drive either.
+        assertTrue(lane.handle("Wie komme ich nach Testdorf?"))
+        positions.push(fixAt(0.0))
+        host.advance(1_000)
+        assertFalse(lane.guiding)
+        assertFalse(lane.accepts("Kamera an"))
+        assertTrue(host.permissionRequests.none { CAMERA in it })
+        assertTrue(host.replies.none { it.contains("Kamera") })
+        assertFalse(host.panel!!.optBoolean("camera"))
+        // Other areas' camera sentences stay theirs during a drive.
+        lane.answer("Ja")
+        assertTrue(lane.guiding)
+        for (text in listOf("Zeig mir die Kamera am Stephansplatz", "Öffne die Kamera", "Mach ein Foto",
+            "Hat das Auto eine Kamera?", "Kamera nicht an", "Zeig mir eine öffentliche Webcam")) {
+            assertFalse(text, lane.accepts(text))
+        }
+    }
+
+    @Test fun theCameraWishEndsWithTheDrive() {
+        host.granted += CAMERA
+        startDriving()
+        assertTrue(lane.handle("Kamera an"))
+        host.advance(1_000)
+        assertTrue(host.panel!!.getBoolean("camera"))
+        assertTrue(lane.handle("Navigation beenden"))
+        assertNull(host.panel)
+        // A new drive starts with the map.
+        startDriving()
+        host.advance(1_000)
+        assertFalse(host.panel!!.optBoolean("camera"))
+        assertTrue(lane.handle("Kamera an"))
+        host.advance(1_000)
+        assertTrue(host.panel!!.getBoolean("camera"))
+        // The destination reached: the camera gives way, a late wish gets the honest answer.
+        driveTo(track.length, 0.0)
+        assertEquals("ziel", host.panel!!.getString("maneuver"))
+        assertFalse(host.panel!!.optBoolean("camera"))
+        assertTrue(lane.handle("Kamera an"))
+        assertTrue(host.replies.last(), host.replies.last().contains("am Ziel"))
+        host.advance(15_000)
+        assertNull(host.panel)
+        assertFalse(lane.accepts("Kamera an"))
+    }
+
+    @Test fun aRunningDriveKeepsTheCameraOrderFromTheQuestionBack() {
+        // AgentActivity.serveOwnerClarity reads an answer to the question back of "verstehen" only when no area lane
+        // takes the sentence (ownerAreaLanes.winner). "Kamera an" would answer "Wie funktioniert ein Handy?" (the camera
+        // is a part of a phone) – during a drive it is the navigation's order.
+        val lanes = OwnerAreaLanes(listOf(lane))
+        val clarity = OwnerClarityDialogue()
+        assertTrue(clarity.beforeModel("Wie funktioniert ein Handy?", "chat", 1L, mayAsk = true) is OwnerClarityDialogue.Step.Ask)
+        assertNotNull(clarity.answer("Kamera an", "chat", 1L, otherLaneTakes = { lanes.winner(it) != null }))
+        startDriving()
+        assertTrue(clarity.beforeModel("Wie funktioniert ein Handy?", "chat", 2L, mayAsk = true) is OwnerClarityDialogue.Step.Ask)
+        assertNull(clarity.answer("Kamera an", "chat", 2L, otherLaneTakes = { lanes.winner(it) != null }))
+        assertEquals(OwnerIntentLane.NAVIGATION, lanes.winner("Kamera an"))
+    }
+
+    @Test fun theDrivesOwnOrdersAreNoAnswerToWhereTo() {
+        // "Navigation" during a drive asks "Wohin soll es stattdessen gehen?". "Kamera an" right after it is the camera
+        // order of this drive – not a new destination called "Kamera an" (no place search, no new route). As in
+        // AgentActivity: first the open question (serve), then the switch (handle).
+        host.granted += CAMERA
+        val lanes = OwnerAreaLanes(listOf(lane))
+        fun owner(text: String) = lanes.serve(text) || lanes.handle(text)
+        startDriving()
+        host.advance(1_000)
+        val reads = host.fetched.size
+        assertTrue(owner("Navigation"))
+        assertTrue(host.replies.last(), host.replies.last().contains("Wohin soll es stattdessen gehen?"))
+        assertTrue(owner("Kamera an"))
+        assertTrue(host.replies.last(), host.replies.last().startsWith("Kamera-Ansicht an"))
+        assertFalse(lane.awaitingAnswer())
+        host.advance(1_000)
+        assertEquals(host.fetched.toString(), reads, host.fetched.size)
+        assertTrue(host.panel!!.getBoolean("camera"))
+        assertTrue(owner("Starte die Navigation"))
+        assertTrue(owner("Zurück zur Karte"))
+        assertTrue(host.replies.last(), host.replies.last().startsWith("Kamera-Ansicht aus"))
+        host.advance(1_000)
+        assertEquals(host.fetched.toString(), reads, host.fetched.size)
+        assertFalse(host.panel!!.getBoolean("camera"))
+        // The same for the drive's other orders.
+        assertTrue(owner("Navigation"))
+        assertTrue(owner("Wiederhole die Ansage"))
+        assertFalse(host.replies.last(), host.replies.last().startsWith("Ich suche"))
+        assertEquals(host.fetched.toString(), reads, host.fetched.size)
+        // A destination still is one.
+        assertTrue(owner("Navigation"))
+        assertTrue(owner("Nach Testdorf"))
+        positions.push(fixAt(14.0))
+        host.advance(1_000)
+        assertTrue(host.fetched.size > reads)
+        assertTrue(lane.guiding)
+    }
+
+    // ---- the live map with the internet on "Fragen" ---------------------------------------------------------------
+
+    @Test fun theGrantNamesTheLiveMapAndItsService() {
+        for (text in listOf(OwnerNavigationLane.GRANT_LABEL, OwnerNavigationLane.WEB_EXPLANATION))
+            assertTrue(text, text.contains("OpenFreeMap"))
+        val explanation = OwnerNavigationLane.WEB_EXPLANATION
+        assertTrue(explanation.contains("IP-Adresse"))
+        assertTrue(explanation.contains("Kartenausschnitt"))
+        assertTrue(explanation.contains("endet mit der Fahrt"))
+        // The app puts its own sentence right behind the explanation ("Gilt nur für diese Anfrage …").
+        assertTrue(explanation.endsWith(". "))
+        assertTrue(OwnerNavigationLane.WEB_ASK_HINT.contains("Live-Karte"))
+    }
+
+    @Test fun inTheModeAskTheRouteGrantAlsoCoversTheLiveMapOfThisDriveOnly() {
+        host.mode = InternetAccessMode.ASK
+        val tiles = MapTileChannel(mode = { host.mode }, fetch = { null }, now = { host.now })
+        host.tiles = tiles
+        // The route before the drive: the question names the live map, and its yes covers the preview's map.
+        assertTrue(lane.handle("Wie komme ich nach Testdorf?"))
+        positions.push(fixAt(0.0))
+        host.advance(1_000)
+        val (label, explanation) = host.asked.single()
+        assertTrue(label, label.contains("Live-Karte") && label.contains("OpenFreeMap"))
+        assertTrue(explanation.orEmpty(), explanation.orEmpty().contains("OpenFreeMap"))
+        assertEquals("eingabe", host.panel!!.getString("phase"))
+        assertTrue(host.panel!!.getBoolean("mapGrant"))
+        assertEquals(MapAccess.ON, tiles.access())
+        // "Ja": the drive keeps the grant.
+        assertTrue(lane.answer("Ja"))
+        host.advance(1_000)
+        assertEquals("fahrt", host.panel!!.getString("phase"))
+        assertTrue(host.panel!!.getBoolean("mapGrant"))
+        assertEquals(MapAccess.ON, tiles.access())
+        driveTo(300.0, 0.0)
+        assertTrue(host.panel!!.getBoolean("mapGrant"))
+        // The end of the drive ends the map grant.
+        assertTrue(lane.handle("Navigation beenden"))
+        assertEquals(MapAccess.IDLE, tiles.access())
+
+        // A new drive without a new grant gets no map: in "Immer" nothing is asked and no grant is marked …
+        host.mode = InternetAccessMode.ALWAYS_ON
+        startDriving()
+        host.advance(1_000)
+        assertFalse(host.panel!!.has("mapGrant"))
+        assertEquals(MapAccess.ON, tiles.access())
+        // … and switched to "Fragen" during that drive, the grant of the drive before does not come back.
+        host.mode = InternetAccessMode.ASK
+        assertEquals(MapAccess.ASK, tiles.access())
+        assertTrue(lane.handle("Navigation beenden"))
+
+        // In "Fragen" each drive asks anew; refused, there is no route and no map.
+        host.refuseWeb = true
+        val asked = host.asked.size
+        assertTrue(lane.handle("Navigiere nach Testdorf"))
+        positions.push(fixAt(0.0))
+        host.advance(1_000)
+        assertEquals(asked + 1, host.asked.size)
+        assertFalse(lane.guiding)
+        assertNull(host.panel)
+        assertEquals(MapAccess.IDLE, tiles.access())
+        // Granted, the new drive has its own grant.
+        host.refuseWeb = false
+        startDriving()
+        host.advance(1_000)
+        assertTrue(host.panel!!.getBoolean("mapGrant"))
+        assertEquals(MapAccess.ON, tiles.access())
+    }
+
+    @Test fun theDistanceAloneAsksForNoMap() {
+        host.mode = InternetAccessMode.ASK
+        val tiles = MapTileChannel(mode = { host.mode }, fetch = { null }, now = { host.now })
+        host.tiles = tiles
+        assertTrue(lane.handle("Wie weit ist es nach Testdorf?"))
+        positions.push(fixAt(0.0))
+        host.advance(1_000)
+        val (label, explanation) = host.asked.single()
+        assertFalse(label, label.contains("OpenFreeMap"))
+        assertFalse(explanation.orEmpty(), explanation.orEmpty().contains("OpenFreeMap"))
+        assertTrue(explanation.orEmpty().contains("Bereich um deinen Standort"))
+        assertNull(host.panel)
+        assertEquals(MapAccess.IDLE, tiles.access())
+    }
+
+    @Test fun inTheModeAlwaysNothingChanges() {
+        val tiles = MapTileChannel(mode = { host.mode }, fetch = { null }, now = { host.now })
+        host.tiles = tiles
+        startDriving()
+        host.advance(1_000)
+        assertTrue(host.said.none { it == OwnerNavigationLane.WEB_ASK_HINT })
+        assertFalse(host.panel!!.has("mapGrant"))
+        assertEquals(MapAccess.ON, tiles.access())
+    }
+
+    @Test fun inTheModeAskARecalculationAsksForTheRouteAloneAndKeepsMapAndCamera() {
+        host.mode = InternetAccessMode.ASK
+        val tiles = MapTileChannel(mode = { host.mode }, fetch = { null }, now = { host.now })
+        host.tiles = tiles
+        startDriving()
+        assertTrue(lane.handle("Kamera an"))
+        driveTo(500.0, 0.0)
+        val asked = host.asked.size
+        for (i in 1..5) {
+            positions.push(fixAt(500.0 + i * 14, northMeters = 200.0))
+            host.advance(1_000)
+        }
+        assertTrue(host.said.toString(), host.said.any { it.startsWith("Neue Route: ") })
+        // The live map of this drive is granted already: the new question is about the route alone …
+        val (label, explanation) = host.asked.drop(asked).single()
+        assertEquals(OwnerNavigationLane.ROUTE_GRANT_LABEL, label)
+        assertEquals(OwnerNavigationLane.ROUTE_EXPLANATION, explanation)
+        assertTrue(host.said.contains(OwnerNavigationLane.ROUTE_ASK_HINT))
+        // … and the drive keeps its map and its camera view.
+        host.advance(1_000)
+        assertTrue(host.panel!!.getBoolean("mapGrant"))
+        assertTrue(host.panel!!.getBoolean("camera"))
+        assertEquals(MapAccess.ON, tiles.access())
+    }
+
+    @Test fun aNewDestinationDuringTheDriveKeepsCameraAndMap() {
+        host.mode = InternetAccessMode.ASK
+        val tiles = MapTileChannel(mode = { host.mode }, fetch = { null }, now = { host.now })
+        host.tiles = tiles
+        startDriving()
+        assertTrue(lane.handle("Kamera an"))
+        host.advance(1_000)
+        assertTrue(host.panel!!.getBoolean("camera"))
+        assertTrue(lane.handle("Navigiere nach Testdorf"))
+        positions.push(fixAt(14.0))
+        host.advance(1_000)
+        assertTrue(lane.guiding)
+        assertEquals("fahrt", host.panel!!.getString("phase"))
+        assertTrue(host.panel!!.getBoolean("camera"))
+        assertTrue(host.panel!!.getBoolean("mapGrant"))
+        assertEquals(MapAccess.ON, tiles.access())
+    }
+
     companion object {
         /** 18.12.2026, 10:00 UTC. */
         const val WALL = 1_797_588_000_000L
+        const val CAMERA = "android.permission.CAMERA"
         const val REGISTRY = "src/main/java/at/heinz/deviceai/lanes/OwnerAreaRegistry.kt"
     }
 }
