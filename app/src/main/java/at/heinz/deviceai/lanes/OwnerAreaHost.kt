@@ -33,6 +33,14 @@ internal interface OwnerAreaHost {
     /** A reply to the owner's turn that did not come from the model: shown and spoken. */
     fun reply(request: String, text: String)
 
+    /**
+     * A reply that repeats the owner's private device data or other people's words (call log, SMS): shown in the chat
+     * but not kept in its history, spoken only with the device voice, and never part of the model's context (only the
+     * owner's sentence with a fixed label is); the cloud brain refuses a later request that carries it. The default
+     * exists for test hosts only; the Activity overrides it.
+     */
+    fun replyPrivate(request: String, text: String) = reply(request, text)
+
     /** A later report of the lane (shown and spoken), e.g. when a background read is done. */
     fun say(text: String)
 

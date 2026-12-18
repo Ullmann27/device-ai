@@ -13137,6 +13137,16 @@ class AgentActivity : Activity() {
         override fun reply(request: String, text: String) =
             addNonModelReply(request, text.take(8_000), at.heinz.deviceai.cognitive.NonModelReplyKind.READ_ONLY_TOOL)
 
+        // Call log and SMS (area handy): the owner's sentence enters the context with a fixed label only; the text is
+        // foreign content – not persisted, device voice only, refused by the cloud brain if it comes back in a request.
+        override fun replyPrivate(request: String, text: String) {
+            val keep = at.heinz.deviceai.cognitive.LocalContextRetentionPolicy.apply(localConversationContext, sessionId,
+                request, at.heinz.deviceai.cognitive.NonModelReplyKind.READ_ONLY_TOOL)
+            at.heinz.deviceai.localmodel.DeviceLocalOnlyText.remember(text)
+            addAssistantMessage(text.take(8_000), preserveLocalContext = keep, keepCockpit = stay(), allowMaya = false,
+                kind = at.heinz.deviceai.cognitive.OwnerChatLine.Kind.FOREIGN, persist = false)
+        }
+
         override fun say(text: String) =
             addAssistantMessage(text.take(8_000), preserveLocalContext = true, keepCockpit = stay())
 
