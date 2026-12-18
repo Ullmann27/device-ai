@@ -967,6 +967,8 @@ class AgentActivity : Activity() {
             }, 2_500L)
         }
         val nativeStageVisible = nativeStagePresentationActive()
+        // Heat/F1: a stage whose renderer ended in the background is built again now that the owner looks at it.
+        command03StageRebuildRoot?.let(::rebuildCommand03Stage)
         command03MainStage?.onResume()
         scheduleCommand03HtmlState()
         airbusCockpitOrchestrator?.setForeground(nativeStageVisible)
@@ -2851,6 +2853,76 @@ class AgentActivity : Activity() {
         command03MainStage = null
     }
 
+    /** Heat/F1: whether a stage whose renderer ended is built again (at most twice a minute, then it stays off). */
+    private val command03StageRecovery = at.heinz.deviceai.heat.StageRendererRecovery()
+    /** The window root a rebuild waits for while the activity is not in front; null = nothing waits. */
+    private var command03StageRebuildRoot: android.widget.FrameLayout? = null
+    private var command03StageNotice: View? = null
+
+    /**
+     * Heat/F1: the stage page's renderer process ended – it crashed, or Android reclaimed its memory next to the
+     * local model. The stage already told Android it handled it (the app lives on); the dead view goes away here and
+     * a new one is built, in front only. After two rebuilds within a minute the stage stays off: the native view
+     * returns with a plain notice and a button, so a page that keeps dying never rebuilds itself in a loop.
+     */
+    private fun onCommand03RendererGone(stage: at.heinz.deviceai.ui.ContinuumCommand03OriginalStage, crashed: Boolean) {
+        if (command03MainStage !== stage) {
+            (stage.parent as? android.view.ViewGroup)?.removeView(stage)
+            stage.destroy()
+            return
+        }
+        val root = stage.parent as? android.widget.FrameLayout
+        closeCommand03HtmlStage()
+        val action = command03StageRecovery.gone(android.os.SystemClock.elapsedRealtime(), crashed)
+        addToolActivity(if (crashed) "BÜHNE · Zeichen-Prozess abgestürzt" else "BÜHNE · vom System beendet (Speicher)")
+        if (isFinishing || isDestroyed || root == null) return
+        when (action) {
+            at.heinz.deviceai.heat.StageRendererRecovery.Action.REBUILD ->
+                if (foregroundLearningActive) mainHandler.post { rebuildCommand03Stage(root) }
+                else command03StageRebuildRoot = root
+            at.heinz.deviceai.heat.StageRendererRecovery.Action.STAY_OFF -> showCommand03StageNotice(root)
+        }
+    }
+
+    private fun rebuildCommand03Stage(root: android.widget.FrameLayout) {
+        command03StageRebuildRoot = null
+        if (isFinishing || isDestroyed || command03MainStage != null || root !== uiWindowRoot || !root.isAttachedToWindow) return
+        attachCommand03MainStage(root)
+        scheduleCommand03HtmlState()
+    }
+
+    /** The stage stays off: the native view is usable again, with one line saying why and a way back. */
+    private fun showCommand03StageNotice(root: android.widget.FrameLayout) {
+        command03StageNotice?.let { (it.parent as? android.view.ViewGroup)?.removeView(it) }
+        for (index in 0 until root.childCount) root.getChildAt(index).visibility = View.VISIBLE
+        val cause = if (command03StageRecovery.lastCause == at.heinz.deviceai.heat.StageRendererRecovery.Cause.CRASHED)
+            "ist abgestürzt" else "wurde vom System beendet"
+        val notice = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = android.view.Gravity.CENTER_VERTICAL
+            background = rounded(Color.rgb(12, 20, 40), 10, Color.rgb(84, 112, 160))
+            setPadding(dp(12), dp(8), dp(8), dp(8))
+            elevation = dp(6).toFloat()
+            addView(textView("Die Bühne $cause, mehrmals innerhalb einer Minute, und bleibt deshalb aus. Die App läuft weiter.",
+                13f, Color.rgb(224, 232, 246)), LinearLayout.LayoutParams(0,
+                LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+            addView(actionButton("Bühne neu laden", accent = true, compact = true).apply {
+                setOnClickListener {
+                    command03StageRecovery.ownerReload()
+                    command03StageNotice?.let { (it.parent as? android.view.ViewGroup)?.removeView(it) }
+                    command03StageNotice = null
+                    rebuildCommand03Stage(root)
+                }
+            })
+        }
+        command03StageNotice = notice
+        root.addView(notice, android.widget.FrameLayout.LayoutParams(
+            android.widget.FrameLayout.LayoutParams.MATCH_PARENT,
+            android.widget.FrameLayout.LayoutParams.WRAP_CONTENT, android.view.Gravity.TOP).apply {
+            setMargins(dp(8), dp(8), dp(8), 0)
+        })
+    }
+
     /** Reversible single-window switch; no second WebGL surface or transcript store. */
     private fun switchCommand03MainDesign(enabled: Boolean) {
         if (isFinishing || isDestroyed) return
@@ -2940,6 +3012,11 @@ class AgentActivity : Activity() {
             closeCommand03HtmlStage()
             return
         }
+        // Heat/F1: after repeated renderer ends a rebuilt layout keeps the stage off until the owner asks for it.
+        if (command03MainStage == null && command03StageRecovery.stayingOff) {
+            showCommand03StageNotice(root)
+            return
+        }
         // A Fold/width reflow replaces the native layout, not the local page. Keep its document,
         // scroll state and request receipts; only the explicit native-view switch destroys it.
         pauseCommand03Media()
@@ -2960,7 +3037,8 @@ class AgentActivity : Activity() {
                 if (command03ComputerProjection.hidden(ack)) computerController?.stop()
             },
             onPresentationLost = { command03ComputerProjection.suspend() },
-            canFocusComposer = { foregroundLearningActive && !isFinishing && !isDestroyed })
+            canFocusComposer = { foregroundLearningActive && !isFinishing && !isDestroyed },
+            onRendererGone = ::onCommand03RendererGone)
         command03MainStage = web
         command03Binding()
         web.tag = "continuum-command03-main-stage"
