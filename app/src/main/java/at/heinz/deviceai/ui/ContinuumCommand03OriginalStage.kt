@@ -35,7 +35,9 @@ internal class ContinuumCommand03OriginalStage(
     private val onComputerFrameDrawn: (Command03FrameAck) -> Unit = {},
     private val onComputerFrameHidden: (Command03FrameAck) -> Unit = {},
     private val onPresentationLost: () -> Unit = {},
-    private val canFocusComposer: () -> Boolean = { true }
+    private val canFocusComposer: () -> Boolean = { true },
+    /** Holo-Deck: the cinema screen's place in CSS pixels (left, top, width, height), null when it is closed. */
+    private val onHoloScreen: (IntArray?) -> Unit = {}
 ) : WebView(context) {
     companion object {
         const val LOCAL_HOST = "appassets.androidplatform.net"
@@ -49,7 +51,11 @@ internal class ContinuumCommand03OriginalStage(
             "research", "agents", "memory", "device", "settings", "settings-voice", "settings-model",
             "settings-internet", "settings-appearance", "voice-input", "voice-input-long-press", "stop",
             // Code73: the work scene's storage action opens the native panel „Speicher & Bereinigung“.
-            "storage-clean")
+            "storage-clean",
+            // Holo-Deck: the owner's switch for the room (four displays, board, caption).
+            "holo-on", "holo-off")
+        /** Where the room's cinema screen is on the page: "left,top,width,height" in CSS pixels, or empty when closed. */
+        private val HOLO_SCREEN = Regex("(?:[0-9]{1,5},){3}[0-9]{1,5}")
         private fun denied(): WebResourceResponse = WebResourceResponse(
             "text/plain", "UTF-8", 403, "Forbidden", emptyMap(),
             ByteArrayInputStream(ByteArray(0))
@@ -321,6 +327,18 @@ internal class ContinuumCommand03OriginalStage(
         return true
     }
 
+    /**
+     * Holo-Deck light cue: which display is meant right now and the sentence being spoken. Ephemeral like a
+     * mouth pose – never queued, never replayed after a page load.
+     */
+    fun presentHolo(scope: Command03Binding, cue: JSONObject) {
+        if (disposed || scope != binding || !pageReady) return
+        val data = envelope(scope).put("revision", cue.optLong("revision", -1))
+            .put("focus", cue.opt("focus") ?: JSONObject.NULL)
+            .put("caption", Command03BridgeContract.messageText(cue.optString("caption")))
+        evaluateJavascript("window.ContinuumNative?.holo($data);", null)
+    }
+
     fun presentSources(sources: JSONObject) {
         if (disposed || !current(sources)) return
         if (!pageReady) {
@@ -494,6 +512,10 @@ internal class ContinuumCommand03OriginalStage(
                         }
                     } else if (command == "draft") {
                         readDraft(uri, "value")?.let(onNativeDraft)
+                    } else if (command == "holo-screen") {
+                        // Geometry only: four bounded numbers of this page, or nothing.
+                        if (value.isEmpty()) onHoloScreen(null)
+                        else if (HOLO_SCREEN.matches(value)) onHoloScreen(value.split(',').map(String::toInt).toIntArray())
                     }
                     return true
                 }

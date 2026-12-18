@@ -2484,6 +2484,47 @@ class AgentActivity : Activity() {
     /** The briefing board's revision this activity last showed; only what is published during its life is taken over. */
     private var command03BoardRevision = at.heinz.deviceai.briefing.ContinuumBriefingBoard.revision()
     private var command03BoardPrimed = false
+    /**
+     * Holo-Deck: the room's four displays, board and caption (schema in ui/Command03HoloDeck.kt), and the voice's
+     * place in the answer being spoken. The owner's switch is kept; the room is on until he leaves it.
+     */
+    private val command03Holo by lazy {
+        at.heinz.deviceai.ui.Command03HoloDeck(
+            getSharedPreferences("continuum-command03", MODE_PRIVATE).getBoolean("holo_deck", true))
+    }
+    private val command03HoloSpeech = at.heinz.deviceai.ui.Command03HoloSpeech()
+
+    /**
+     * Holo-Deck: the displays of a model answer – its own directives, otherwise what its structure gives (a
+     * numbered list, labelled figures, a table). They appear as the voice reaches them; what a running draft
+     * already showed stays, and the voice then only moves the beam.
+     */
+    private fun presentHoloAnswer(question: String, answer: String,
+                                  directives: List<at.heinz.deviceai.ui.Command03HoloScript.Cue>) {
+        val cues = directives.ifEmpty { at.heinz.deviceai.ui.Command03HoloScript.auto(answer) }
+        command03Holo.present(sessionId, question, cues, staged = !command03Holo.hasCues)
+        command03HoloSpeech.arm(if (cues.isEmpty()) null else at.heinz.deviceai.cognitive.ChatReplyFormatter.plain(answer))
+    }
+
+    /** Holo-Deck: the answer is on screen. Without a voice speaking it, nothing waits for one. */
+    private fun settleHoloAnswer() {
+        command03HoloSpeech.arm(null)
+        if (!command03HoloSpeech.boundToAnswer && command03Holo.revealAll()) scheduleCommand03HtmlState()
+    }
+
+    /**
+     * Holo-Deck: what the voice just reported. New displays need a snapshot; a moved beam or the next sentence
+     * only the light cue.
+     */
+    private fun holoSpeech(update: at.heinz.deviceai.ui.Command03HoloSpeech.Update?) {
+        update ?: return
+        val change = update.progress?.let(command03Holo::advance) ?: at.heinz.deviceai.ui.Command03HoloDeck.Change.NONE
+        val sentence = command03Holo.caption(update.caption)
+        if (change == at.heinz.deviceai.ui.Command03HoloDeck.Change.SHOWN) { scheduleCommand03HtmlState(); return }
+        if (change == at.heinz.deviceai.ui.Command03HoloDeck.Change.NONE && !sentence) return
+        // The view that is bound right now; a light cue never binds a view itself.
+        command03MainStage?.let { stage -> stage.binding?.let { scope -> stage.presentHolo(scope, command03Holo.live()) } }
+    }
 
     /**
      * Hands the stage what the briefing lane really measured: the system check of this moment and the info cards.
@@ -2586,6 +2627,8 @@ class AgentActivity : Activity() {
                 internetConsent.mode.name, currentThermalStatusOrNull(), system?.batteryPercent, system?.charging))
             .put("systemCheck", command03Board.systemCheck())
             .put("briefingCards", command03Board.briefingCards())
+            // Holo-Deck: the room's displays, board and caption for this conversation.
+            .put("holo", command03Holo.snapshot(scope.sessionId))
             // What the approved computer task really did (tap target, text, scroll, confirmed or not) for the monitor.
             .put("computerWork", command03ComputerWork.snapshot(scope.sessionId, homeView?.state?.computer,
                 computerController?.awaitingConsent == true) ?: org.json.JSONObject.NULL)
@@ -2835,6 +2878,13 @@ class AgentActivity : Activity() {
 
     private fun routeCommand03HtmlAction(route: String, value: String?) {
         if (isFinishing || isDestroyed) return
+        if (route == "holo-on" || route == "holo-off") {
+            // The owner's switch for the room: it changes no view, ends no session and closes no document.
+            val open = route == "holo-on"
+            getSharedPreferences("continuum-command03", MODE_PRIVATE).edit().putBoolean("holo_deck", open).apply()
+            if (command03Holo.setOpen(open)) scheduleCommand03HtmlState()
+            return
+        }
         val stage = command03MainStage
         stage?.cancelComposerFocus()
         if (route == "device" && stage != null && command03ComputerVisible() && computerController?.active == true) {
@@ -12031,6 +12081,8 @@ class AgentActivity : Activity() {
         speechTurnId?.let { resumableSpeech.ended(it, interrupted) }
         speechTurnId?.let { speechChunks.stop(it) }
         speechTurnId = null
+        // Holo-Deck: nothing is spoken any more – the caption ends and what was still waiting for the voice shows.
+        holoSpeech(command03HoloSpeech.end())
         speechChunkId = null
         if (ownerFaceGreetingUtteranceId == voiceUtteranceId) ownerFaceGreetingUtteranceId = null
         voiceUtteranceId?.let { avatarDirector.speechEnded(it, interrupted = interrupted) }
@@ -12047,6 +12099,11 @@ class AgentActivity : Activity() {
             override fun onStart(utteranceId: String?) {
                 runOnUiThread {
                     if(utteranceId == null || utteranceId != voiceUtteranceId || !foregroundLearningActive) return@runOnUiThread
+                    // Holo-Deck: the piece that is audible now.
+                    val holoTurn = speechTurnId; val holoChunk = speechChunkId
+                    if (holoTurn != null && holoChunk != null)
+                        at.heinz.deviceai.voice.ResumableReplySpeech.pieceIndex(holoTurn, holoChunk)
+                            ?.let { holoSpeech(command03HoloSpeech.piece(holoTurn, it)) }
                     if (!avatarDirector.speechStarted(utteranceId, voiceAvatarText)) return@runOnUiThread
                     voiceSignal.anchor(utteranceId,0, android.os.SystemClock.elapsedRealtime())
                     if (utteranceId == readinessVoiceSampleId && readinessDialog?.isShowing == true) {
@@ -12105,6 +12162,7 @@ class AgentActivity : Activity() {
     private fun voiceRangeStarted(utteranceId: String?, start: Int, end: Int, frame: Int, spokenMs: Long?) {
         runOnUiThread {
             if(utteranceId == null || utteranceId != voiceUtteranceId || !foregroundLearningActive) return@runOnUiThread
+            if (speechTurnId != null) holoSpeech(command03HoloSpeech.range(start))
             if (avatarDirector.wordRange(utteranceId, start, end, audioFrame = frame, spokenMs = spokenMs)) {
                 voiceSignal.anchor(utteranceId,frame, android.os.SystemClock.elapsedRealtime())
             }
@@ -12148,6 +12206,8 @@ class AgentActivity : Activity() {
         speechChunks.markLastChunkSubmitted(turn)
         speechTurnId = turn
         resumableSpeech.begin(turn, sessionId, pieces)
+        // Holo-Deck: caption and displays follow this reply's pieces as they become audible.
+        command03HoloSpeech.begin(turn, message, pieces)
         mainHandler.removeCallbacks(conversationLatencyCue)
         // Outside the hands-free conversation no spoken turn set a tone: use the neutral one.
         if (!continuousConversation.active)
@@ -13842,6 +13902,11 @@ class AgentActivity : Activity() {
             entries = { at.heinz.deviceai.cognitive.OwnerSharedWorkRecord(workStore).entries() },
             level = { initiative.level }, titlesAllowed = { names.cloudNames })
         brain.ownerStyle = { OwnerTalk.cloudBlock(store, { memory.facts() }, conversation) { store.nameToCloud || brain.settings.shareLocalMemory } }
+        // Holo-Deck: while the owner keeps the room on, the cloud brain is told how to put figures on its displays.
+        val stageSwitches = applicationContext.getSharedPreferences("continuum-command03", MODE_PRIVATE)
+        brain.stageDisplays = {
+            if (stageSwitches.getBoolean("holo_deck", true)) at.heinz.deviceai.ui.Command03HoloScript.INSTRUCTION else null
+        }
         // The cloud's own web search stays inside the app's internet consent (localmodel/ClaudeServerTools.kt).
         brain.webTurn.internetMode = { internetConsent.mode }
     }
@@ -15992,6 +16057,10 @@ class AgentActivity : Activity() {
                             else "Coding-Entwurf verworfen · keine gültige aktuelle Modellantwort")
                         return@onSuccess
                     }
+                    // Holo-Deck: display directives leave the answer here, once, before it is shown, spoken or recorded.
+                    val holoScript = at.heinz.deviceai.ui.Command03HoloScript.parse(run.response)
+                    @Suppress("NAME_SHADOWING") val run =
+                        if (holoScript.text == run.response) run else run.copy(response = holoScript.text)
                     if (at.heinz.deviceai.cognitive.TurnScopedInternetMode.discardAfterConsentChange(
                             internetConsent.revision() != internetRevisionAtTurnStart,
                             modelWebCalls, modelWebSessions.isNotEmpty(),
@@ -16104,10 +16173,16 @@ class AgentActivity : Activity() {
                         if (successful) run.response else "") else null
                     val draftAllowsMaya = allowMaya && (draftTurn?.allowMaya ?: true)
                     // While the continuation runs nothing is shown or spoken: the joined answer follows as one message.
-                    if (resumeContinuation == null) addAssistantMessage(visibleAnswer, preserveLocalContext = keepOwnerSession,
-                        keepCockpit = draftWindow != null, allowMaya = draftAllowsMaya,
-                        speakNow = draftWindow == null, kind = if (successful && !ephemeralScreenRun.get())
-                            at.heinz.deviceai.cognitive.OwnerChatLine.Kind.MODEL_ANSWER else at.heinz.deviceai.cognitive.OwnerChatLine.Kind.SYSTEM)
+                    if (resumeContinuation == null) {
+                        // Holo-Deck: only the owner's own conversation answer lights the displays.
+                        val holoAnswer = successful && botTask == null && draftWindow == null && keepOwnerSession
+                        if (holoAnswer) presentHoloAnswer(text, visibleAnswer, holoScript.cues)
+                        addAssistantMessage(visibleAnswer, preserveLocalContext = keepOwnerSession,
+                            keepCockpit = draftWindow != null, allowMaya = draftAllowsMaya,
+                            speakNow = draftWindow == null, kind = if (successful && !ephemeralScreenRun.get())
+                                at.heinz.deviceai.cognitive.OwnerChatLine.Kind.MODEL_ANSWER else at.heinz.deviceai.cognitive.OwnerChatLine.Kind.SYSTEM)
+                        if (holoAnswer) settleHoloAnswer()
+                    }
                     presentCloudToolOutcome(successful)
                     if (draftWindow != null && draftTurn != null) {
                         val scope = if (draftTurn.prompt.complete) "Dein Entwurf steht bereit."
@@ -17267,6 +17342,11 @@ class AgentActivity : Activity() {
             activeChatCancellation !== cancellation) return
         try { cancellation?.throwIfCancelled() }
         catch (_: java.util.concurrent.CancellationException) { return }
+        // Holo-Deck: directives are no part of the visible draft; the finished ones already light their displays.
+        val holoDraft = at.heinz.deviceai.ui.Command03HoloScript.parse(draft)
+        @Suppress("NAME_SHADOWING") val draft = at.heinz.deviceai.ui.Command03HoloScript.strip(draft)
+        if (holoDraft.cues.isNotEmpty() && selectedBot == null &&
+            command03Holo.present(sessionId, "", holoDraft.cues, staged = false)) scheduleCommand03HtmlState()
         val text = localStreamPreviewText ?: textView("", 14.5f, TEXT).also { preview ->
             preview.setPadding(dp(13), dp(10), dp(13), dp(10))
             // The draft is replaced with a selectable, verified answer later.
@@ -18914,6 +18994,8 @@ class AgentActivity : Activity() {
             row,
             matchWidth(top = 8)
         )
+        // Holo-Deck: a new request of the owner makes room; the snapshot below carries it.
+        if (user) command03Holo.beginTurn(sessionId)
         syncCommand03HtmlState()
         command03VisibleMessages.addLast(Command03Line(user, Command03BridgeContract.messageText(value), kind))
         while (command03VisibleMessages.size > 60) command03VisibleMessages.removeFirst()

@@ -372,6 +372,7 @@
   /* ---------- Aufbau ---------- */
   let host = null, root = null, stage = null, parts = null, mounted = false;
   let current = null, ambient = null, override = null, androidOpen = false, zoom = null, liveFocus = undefined, liveCaption = undefined;
+  let typing = false;
   const signatures = new Map(), boardSignatures = [];
   let beamFrame = 0, layoutFrame = 0;
 
@@ -385,9 +386,9 @@
       el('i', 'holo-emitter'));
     const beams = svg('svg', {class: 'holo-beams', 'aria-hidden': 'true'});
     const defs = svg('defs'), fill = svg('linearGradient', {id: 'holo-beam-fill', gradientUnits: 'userSpaceOnUse'});
-    fill.append(svg('stop', {offset: 0, 'stop-color': '#45f3ff', 'stop-opacity': .42}),
-      svg('stop', {offset: .5, 'stop-color': '#5aa2ff', 'stop-opacity': .16}),
-      svg('stop', {offset: 1, 'stop-color': '#a678ff', 'stop-opacity': .07}));
+    fill.append(svg('stop', {offset: 0, 'stop-color': '#7ff7ff', 'stop-opacity': .6}),
+      svg('stop', {offset: .5, 'stop-color': '#5aa2ff', 'stop-opacity': .3}),
+      svg('stop', {offset: 1, 'stop-color': '#a678ff', 'stop-opacity': .16}));
     const stroke = svg('linearGradient', {id: 'holo-beam-stroke', gradientUnits: 'userSpaceOnUse'});
     stroke.append(svg('stop', {offset: 0, 'stop-color': '#bffcff', 'stop-opacity': .9}),
       svg('stop', {offset: 1, 'stop-color': '#a678ff', 'stop-opacity': .55}));
@@ -449,7 +450,7 @@
     stage.insertBefore(root, stage.firstChild);
     parts = {slots, topic, chip, clock, caption, captionText, board, boardTitle, boardCount, boardLines, beam, cone, lineA, lineB, lineC,
       fill, stroke, stop, screen, screenBox, screenNote};
-    tick(); setInterval(tick, 20000);
+    tick();
 
     // The way in, shown in the normal stage next to the room's headline.
     const topline = stage.querySelector('.presence-topline');
@@ -483,7 +484,8 @@
     else if (action === 'mic') host?.send?.('route', 'voice-input');
     else if (action === 'stop') host?.send?.('route', 'stop');
     else if (action === 'keyboard') {
-      setOpen(false, true);
+      // Typing happens in the normal stage. The room is only set aside: it returns by itself once the request runs.
+      typing = true; override = false; setOpen(false, false);
       const field = document.querySelector('#command-input');
       if (field && document.visibilityState === 'visible') field.focus({preventScroll: false});
     }
@@ -502,7 +504,7 @@
   }
   const isOpen = () => document.body.classList.contains('holo-on');
   function setOpen(open, byOwner) {
-    if (byOwner) {override = open; host?.send?.('route', open ? 'holo-on' : 'holo-off');}
+    if (byOwner) {override = open; typing = false; host?.send?.('route', open ? 'holo-on' : 'holo-off');}
     if (isOpen() === open) return;
     document.body.classList.toggle('holo-on', open);
     root?.setAttribute('aria-hidden', String(!open));
@@ -555,11 +557,11 @@
     } else {                 // displays beside the head: the beam lands on the inner edge
       const left = pane.left + pane.width / 2 < cell.left + cell.width / 2;
       ax = bx = (left ? pane.right - 3 : pane.left + 3) - base.left;
-      ay = pane.top + pane.height * .14 - base.top; by = pane.bottom - pane.height * .14 - base.top;
+      ay = pane.top + pane.height * .2 - base.top; by = pane.bottom - pane.height * .2 - base.top;
     }
     // The beam leaves the sphere at its rim, towards the display, so it never crosses the face.
     const midX = (ax + bx) / 2, midY = (ay + by) / 2, dx = midX - centerX, dy = midY - centerY, length = Math.hypot(dx, dy) || 1;
-    const rim = Math.min(orb.width * .2, length * .5);
+    const rim = Math.min(orb.width * (narrow ? .2 : .13), length * .5);
     const originX = centerX + dx / length * rim, originY = centerY + dy / length * rim;
     const round = value => Math.round(value * 10) / 10;
     parts.cone.setAttribute('points', `${round(originX)},${round(originY)} ${round(ax)},${round(ay)} ${round(bx)},${round(by)}`);
@@ -707,7 +709,7 @@
     if (!isOpen() || !stage || typeof event.beta !== 'number' || typeof event.gamma !== 'number') return;
     const effects = document.body.dataset.nativeEffects;
     // Only while the stage's own effects are released; while the device computes the picture stays still.
-    if ((effects !== 'full' && effects !== 'balanced') || document.body.dataset.nativeLightMotion === 'off') {
+    if (effects !== 'full' || document.body.dataset.nativeLightMotion === 'off') {
       if (tiltShown[0] || tiltShown[1]) {tiltShown = [0, 0]; stage.style.removeProperty('--holo-tilt-x'); stage.style.removeProperty('--holo-tilt-y');}
       return;
     }
@@ -722,7 +724,19 @@
     tiltShown = [x, y];
     stage.style.setProperty('--holo-tilt-x', x.toFixed(2)); stage.style.setProperty('--holo-tilt-y', y.toFixed(2));
   }
-  window.addEventListener('deviceorientation', onTilt);
+  let tiltBound = false;
+  /** The motion sensor is only listened to while the room is open and the stage released its full effects. */
+  function syncTilt() {
+    const wanted = isOpen() && document.body.dataset.nativeEffects === 'full' && document.body.dataset.nativeLightMotion !== 'off';
+    if (wanted === tiltBound) return;
+    tiltBound = wanted;
+    if (wanted) window.addEventListener('deviceorientation', onTilt);
+    else {
+      window.removeEventListener('deviceorientation', onTilt);
+      tiltBase = null; tiltShown = [0, 0];
+      stage?.style.removeProperty('--holo-tilt-x'); stage?.style.removeProperty('--holo-tilt-y');
+    }
+  }
 
   /* ---------- Schnittstelle für native-bridge.js ---------- */
   function mount(bridge) {
@@ -740,9 +754,13 @@
     if (next?.revision !== current?.revision) {liveFocus = undefined; liveCaption = undefined;}
     current = next;
     const wanted = next?.open === true;
-    if (wanted !== androidOpen) {androidOpen = wanted; override = null;}
+    if (wanted !== androidOpen) {androidOpen = wanted; override = null; typing = false;}
+    // Set aside for typing: back as soon as the request is running.
+    if (typing && ambient?.busy === true) {typing = false; override = null;}
     setOpen(override ?? androidOpen, false);
+    tick();
     renderScreen(); renderDisplays(); renderBoard(); renderState(); renderFocus();
+    syncTilt();
     scheduleLayout();
   }
   /** A light cue while the answer is spoken: which display is meant right now and the sentence being said. */

@@ -93,12 +93,18 @@ class ClaudeBrain internal constructor(
     @Volatile var ownerStyle: () -> String? = { null }
 
     /**
+     * How to put figures on the stage's displays, as one constant block behind the owner's style (null = the stage
+     * has no displays). It only changes when the owner switches the room on or off.
+     */
+    @Volatile var stageDisplays: () -> String? = { null }
+
+    /**
      * The constant blocks of the owner's chat turn, most stable first: what the app can do, which model answers
      * (for the direct question only), how to talk. None of them changes between two turns.
      */
     val runtime = ClaudeModelRuntime(settings = { current }, apiKey = ::loadedKey, ledger = ledger, endpoint = endpoint,
         ownerFrame = { listOf(ClaudeAbilityCatalogue.text(), ClaudeAbilityCatalogue.runningOn(current.model),
-            runCatching { ownerStyle() }.getOrNull()) },
+            runCatching { ownerStyle() }.getOrNull(), runCatching { stageDisplays() }.getOrNull()) },
         // Last, and written from the plan the request really declares: web search and code execution over the cloud.
         cloudToolsFrame = ClaudeAbilityCatalogue::cloudTools,
         serverTools = { ClaudeServerToolPolicy.decide(current, draftTurn, webTurn::grant) },
