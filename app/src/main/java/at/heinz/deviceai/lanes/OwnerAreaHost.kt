@@ -83,6 +83,12 @@ internal interface OwnerAreaHost {
     fun <T> runJob(request: String, label: String, work: () -> T, done: (Result<T>) -> Unit)
 
     /**
+     * The document studio's device side (area dokumente): the chat's result, the model path of the document desk,
+     * the stage preview and Android's print dialog. Null where it is not connected; the lane then says so.
+     */
+    fun documentStudio(): at.heinz.deviceai.documents.studio.StudioDevice? = null
+
+    /**
      * Puts a named record into the stage snapshot (null removes it). Keys belong to the areas: "figure" (avatar),
      * "rest" (wärme), "worldPins"/"worldMarks" (weltblick), "carReport" (auto). The page reads them; a key the page
      * does not know is ignored there.
