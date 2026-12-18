@@ -13137,8 +13137,28 @@ class AgentActivity : Activity() {
         override fun reply(request: String, text: String) =
             addNonModelReply(request, text.take(8_000), at.heinz.deviceai.cognitive.NonModelReplyKind.READ_ONLY_TOOL)
 
+        // Call log and SMS (area handy): the owner's sentence enters the context with a fixed label only; the text is
+        // foreign content – not persisted, device voice only, refused by the cloud brain if it comes back in a request.
+        override fun replyPrivate(request: String, text: String) {
+            val keep = at.heinz.deviceai.cognitive.LocalContextRetentionPolicy.apply(localConversationContext, sessionId,
+                request, at.heinz.deviceai.cognitive.NonModelReplyKind.READ_ONLY_TOOL)
+            at.heinz.deviceai.localmodel.DeviceLocalOnlyText.remember(text)
+            addAssistantMessage(text.take(8_000), preserveLocalContext = keep, keepCockpit = stay(), allowMaya = false,
+                kind = at.heinz.deviceai.cognitive.OwnerChatLine.Kind.FOREIGN, persist = false)
+        }
+
         override fun say(text: String) =
             addAssistantMessage(text.take(8_000), preserveLocalContext = true, keepCockpit = stay())
+
+        // The same holo path as a model answer: displays staged, bound to the voice, revealed when nothing speaks.
+        override fun replyWithDisplays(request: String, text: String) {
+            val script = at.heinz.deviceai.ui.Command03HoloScript.parse(text.take(8_000), command03Holo.standingIds(this@AgentActivity.sessionId))
+            if (script.cues.isEmpty()) { reply(request, script.text); return }
+            presentHoloAnswer(request, script.text, script.cues)
+            reply(request, script.text)
+            settleHoloAnswer()
+            scheduleCommand03HtmlState()
+        }
 
         override fun activity(line: String) = addToolActivity(line)
         override fun idle(): Boolean = !busy && !botLookupPending && pendingResearchChatApproval == null &&
@@ -13208,6 +13228,124 @@ class AgentActivity : Activity() {
 
         override fun <T> runJob(request: String, label: String, work: () -> T, done: (Result<T>) -> Unit) =
             briefing.runJob(request, label, work, done)
+
+        // Area akte: the private reply with the deck's displays (see replyPrivate and replyWithDisplays).
+        override fun replyPrivateWithDisplays(request: String, text: String) {
+            val script = at.heinz.deviceai.ui.Command03HoloScript.parse(text.take(8_000), command03Holo.standingIds(this@AgentActivity.sessionId))
+            if (script.cues.isEmpty()) { replyPrivate(request, script.text); return }
+            presentHoloAnswer(request, script.text, script.cues)
+            replyPrivate(request, script.text)
+            settleHoloAnswer()
+            scheduleCommand03HtmlState()
+        }
+
+        override fun sessionDocuments(): List<at.heinz.deviceai.lanes.OwnerAreaDocument> =
+            localConversationContext.documents(this@AgentActivity.sessionId).map { reference ->
+                at.heinz.deviceai.lanes.OwnerAreaDocument(reference.name, reference.pageCount, reference.textState,
+                    reference.documentUri) { page -> reference.pageText(page) }
+            }
+
+        override fun deviceModel(): at.heinz.deviceai.lanes.OwnerAreaDeviceModel = when {
+            claudeBrain?.claudeSelected == true -> at.heinz.deviceai.lanes.OwnerAreaDeviceModel.CLOUD_CHOSEN
+            ::localRuntime.isInitialized && localModelReady() -> at.heinz.deviceai.lanes.OwnerAreaDeviceModel.READY
+            else -> at.heinz.deviceai.lanes.OwnerAreaDeviceModel.NOT_LOADED
+        }
+
+        /**
+         * One area job on the single busy lane, like the document desk's: STOP reaches it through the chat turn's
+         * cancellation, and the lane stays busy until the worker really returned. Only the model on the device
+         * answers – every call checks the owner's brain again – and each call runs under a mark of its own, so the
+         * text of the owner's papers never shows up as a draft preview or on the stage.
+         */
+        override fun <T> runDeviceJob(request: String, label: String,
+                                      work: (at.heinz.deviceai.lanes.OwnerAreaDeviceJob) -> T, done: (Result<T>) -> Unit) {
+            if (busy || localAgentExecutor.isShutdown || isFinishing || isDestroyed) {
+                done(Result.failure(IllegalStateException("Ein anderer Auftrag läuft bereits")))
+                return
+            }
+            val owner = this@AgentActivity.sessionId
+            val token = at.heinz.deviceai.cognitive.DeliberationCancellation()
+            val turn = at.heinz.deviceai.chief.TurnLifecycle("area-" + UUID.randomUUID())
+            val stepKey = "area-device-job"
+            val title = label.take(80).ifBlank { "Arbeit" }
+            activeChiefTurn = turn
+            turn.acknowledge()?.let { cockpitTriggers.commandAcknowledged(turn.turnId, request) }
+            activeChatCancellation = token
+            activeLocalRequest = true
+            setBusy(true)
+            fun stopped() = runCatching { token.throwIfCancelled() }.isFailure
+            val files = ownerDeskFilesOverride ?: ownerDeskPhoneFiles
+            cockpitTriggers.workStep(turn.turnId, stepKey, title, at.heinz.deviceai.cockpit.StepState.ACTIVE,
+                at.heinz.deviceai.cockpit.CockpitAction.RESEARCH)
+            val job = object : at.heinz.deviceai.lanes.OwnerAreaDeviceJob {
+                override fun cancelled(): Boolean = stopped()
+
+                override fun step(label: String) = cockpitTriggers.workStep(turn.turnId, stepKey, label.take(80),
+                    at.heinz.deviceai.cockpit.StepState.ACTIVE, at.heinz.deviceai.cockpit.CockpitAction.RESEARCH)
+
+                /** The page from the file itself; what the reader kept only when the file cannot be read again. */
+                override fun readPage(document: at.heinz.deviceai.lanes.OwnerAreaDocument, page: Int): at.heinz.deviceai.lanes.OwnerAreaPage {
+                    val direct = document.uri?.let { uri -> runCatching { files.readPage(uri, page) } }
+                    val read = direct?.getOrNull()
+                    if (read is OwnerDeskPage.Text) return at.heinz.deviceai.lanes.OwnerAreaPage.Text(read.text, fromFile = true)
+                    if (read == OwnerDeskPage.NoText) return at.heinz.deviceai.lanes.OwnerAreaPage.NoText
+                    val kept = document.keptPage(page)
+                    if (!kept.isNullOrBlank()) return at.heinz.deviceai.lanes.OwnerAreaPage.Text(kept, fromFile = false)
+                    return at.heinz.deviceai.lanes.OwnerAreaPage.Unreadable(when (read) {
+                        OwnerDeskPage.NeedsAndroid15 -> "Text lesen braucht Android 15"
+                        is OwnerDeskPage.Missing -> "die Datei hat nur ${read.pageCount} Seiten"
+                        is OwnerDeskPage.Failed -> read.reason.take(120)
+                        else -> if (direct == null) "die Datei ist nicht mehr bekannt" else "die Datei ließ sich nicht mehr lesen"
+                    })
+                }
+
+                override fun promptBudgetBytes(): Int = localRuntime.toolFreePromptUtf8Bytes ?: 6_000
+
+                override fun generate(prompt: String, maxOutputBytes: Int, deadlineMillis: Long): at.heinz.deviceai.lanes.OwnerAreaGeneration {
+                    if (stopped()) throw java.util.concurrent.CancellationException("gestoppt")
+                    if (claudeBrain?.claudeSelected == true)
+                        return at.heinz.deviceai.lanes.OwnerAreaGeneration("", at.heinz.deviceai.lanes.OwnerAreaDeviceJob.CLOUD_REFUSED, false)
+                    if (!localModelReady())
+                        return at.heinz.deviceai.lanes.OwnerAreaGeneration("", at.heinz.deviceai.lanes.OwnerAreaDeviceJob.NOT_LOADED, false)
+                    // A task of its own on the runtime: a kept native dialogue cannot be continued afterwards.
+                    dialogueReuse.invalidate(at.heinz.deviceai.localmodel.LocalDialogueReuseController.Reason.DOCUMENT_DRAFT)
+                    val generation = generateLocal(cancellation = at.heinz.deviceai.cognitive.DeliberationCancellation(),
+                        promptCharacters = prompt.length, hardDeadlineMillis = deadlineMillis.coerceIn(1_000L, 600_000L),
+                        maxOutputBytes = maxOutputBytes.coerceIn(1, 64_000)) { callback ->
+                        // The brain may have changed since the check above: the call itself is refused then.
+                        when {
+                            claudeBrain?.claudeSelected == true ->
+                                callback.onEvent(LocalInferenceEvent.Failed(at.heinz.deviceai.lanes.OwnerAreaDeviceJob.CLOUD_REFUSED))
+                            stopped() -> callback.onEvent(LocalInferenceEvent.Failed("STOPPED"))
+                            else -> localRuntime.streamTextOnly(prompt, callback)
+                        }
+                    }
+                    if (stopped()) throw java.util.concurrent.CancellationException("gestoppt")
+                    return at.heinz.deviceai.lanes.OwnerAreaGeneration(generation.response, generation.failure,
+                        generation.completion == LocalGenerationCompletion.COMPLETE)
+                }
+            }
+            localAgentExecutor.execute {
+                val result = runCatching { work(job) }
+                runOnUiThread {
+                    if (isFinishing || isDestroyed) return@runOnUiThread
+                    val ended = stopped()
+                    val ours = activeChatCancellation === token
+                    if (ours) { activeChatCancellation = null; activeLocalRequest = false }
+                    val current = this@AgentActivity.sessionId == owner
+                    val delivered = result.isSuccess && !ended && current
+                    cockpitTriggers.workStep(turn.turnId, stepKey, title, if (delivered)
+                        at.heinz.deviceai.cockpit.StepState.DONE else at.heinz.deviceai.cockpit.StepState.FAILED, null)
+                    if (turn.deliver()) cockpitTriggers.turnEnded(turn.turnId, delivered = delivered)
+                    if (ours) { setBusy(false); refreshLocalModelUi() }
+                    done(when {
+                        !current -> Result.failure(java.util.concurrent.CancellationException("Gespräch gewechselt"))
+                        ended -> Result.failure(java.util.concurrent.CancellationException("gestoppt"))
+                        else -> result
+                    })
+                }
+            }
+        }
 
         override fun stage(key: String, payload: org.json.JSONObject?) {
             if (key.isBlank() || key.length > 40) return
