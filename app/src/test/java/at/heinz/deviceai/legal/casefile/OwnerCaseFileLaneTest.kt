@@ -470,6 +470,24 @@ class OwnerCaseFileLaneTest {
     }
 
     /**
+     * With the dialogue course (voice/dialog, on by default) the stop word does not reach the classic branch: it ends
+     * the side jobs through stopDialogSideJobs (haltJobs while the dialogue listens on, endConversation when it ends).
+     * The area job on the device ends there as well, after a mission and a desk job, exactly as in the classic branch.
+     */
+    @Test
+    fun theStopWordOfTheDialogueCourseEndsTheJobToo() {
+        val activity = listOf(File("src/main/java/at/heinz/deviceai/AgentActivity.kt"),
+            File("app/src/main/java/at/heinz/deviceai/AgentActivity.kt")).first { it.isFile }.readText()
+        val sideJobs = activity.substringAfter("private fun stopDialogSideJobs(spoken: String) {").substringBefore("\n    }")
+        assertTrue(sideJobs, sideJobs.contains("if (!ownerMission.intercept(spoken.trim()) && " +
+            "!ownerDocumentDesk.stop(spoken.trim())) stopOwnerAreaDeviceJob()"))
+        val halt = activity.substringAfter("override fun haltJobs(spoken: String) {").substringBefore("\n        }")
+        assertTrue(halt, halt.contains("stopDialogSideJobs(spoken)"))
+        val end = activity.substringAfter("override fun endConversation(spoken: String) {").substringBefore("\n        }")
+        assertTrue(end, end.indexOf("stopDialogSideJobs(spoken)") in 0 until end.indexOf("endContinuousConversation("))
+    }
+
+    /**
      * The displays of the lane's answers on the real deck: every directive is taken ([Command03HoloDeck.present]) and,
      * once everything is spoken, stands in the deck's snapshot. The snapshots are written for a look at the page in a
      * browser (build/akte-holo/answers.json); the papers are the invented ones of [CaseFixture].

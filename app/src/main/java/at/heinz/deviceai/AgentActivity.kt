@@ -20444,9 +20444,12 @@ class AgentActivity : Activity() {
         return true
     }
 
-    /** As the classic stop word: a mission takes it first, otherwise a running document-desk job ends. */
+    /**
+     * As the classic stop word: a mission takes it first, otherwise a running document-desk job ends, otherwise an
+     * area job on the device (the case file's build, a quote check) – its lane says what was not done.
+     */
     private fun stopDialogSideJobs(spoken: String) {
-        if (!ownerMission.intercept(spoken.trim())) ownerDocumentDesk.stop(spoken.trim())
+        if (!ownerMission.intercept(spoken.trim()) && !ownerDocumentDesk.stop(spoken.trim())) stopOwnerAreaDeviceJob()
     }
 
     /**
