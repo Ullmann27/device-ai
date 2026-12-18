@@ -10,7 +10,7 @@
   const frameGovernor = (() => {
     const request = typeof window.requestAnimationFrame==='function' ? window.requestAnimationFrame.bind(window) : null;
     if(request===null) return {set() {}, limit:() => null, probe:() => null};
-    let limit = 30, waiting = new Map(), serial = 0, armed = false, last = -Infinity;
+    let limit = 30, waiting = new Map(), serial = 0, armed = false, last = -Infinity, sleeping = 0;
     // Frame counter of the owner's „Wärme- und Zeitmessung“. Off (null) unless Android starts it; it only counts
     // what this governor really hands on and never changes what is drawn. Intervals between delivered frames are
     // kept in 0.5 ms classes up to 150 ms (same layout as the Android report), the rest with its exact maximum.
@@ -53,7 +53,9 @@
       }
     };
     const pump = time => {
-      armed = false;
+      // Held while the callbacks run: one asking for its next frame waits for the decision at the end of this pump,
+      // so that it cannot wake the page on the very next display frame behind the governor's back.
+      armed = true;
       // Without a real frame time (no browser clock) nothing is held back.
       const timed = typeof time==='number' && Number.isFinite(time);
       if(probe!==null && timed) probe.ticks++;
@@ -67,7 +69,16 @@
           catch(error) {if(typeof window.reportError==='function')window.reportError(error);else setTimeout(() => {throw error;});}
         }
       }
-      if(waiting.size && !armed) {armed = true;request(pump);}
+      // Heat (W2): below about 29 frames a second the governor sleeps until shortly before the next frame is due
+      // instead of waking the page on every display frame only to find it is not time yet. A timer is coarser than
+      // the display frame, so it wakes 17 ms early and the display frame decides. A higher limit ends the sleep (set).
+      armed = false;
+      if(waiting.size) {
+        armed = true;
+        const wait = timed && limit!==null ? 1000/limit-2-(time-last) : 0;
+        if(wait>34) sleeping = setTimeout(() => {sleeping = 0;request(pump);}, wait-17);
+        else request(pump);
+      }
     };
     window.requestAnimationFrame = callback => {
       const id = ++serial;
@@ -79,6 +90,8 @@
     return {set(value) {
       if(probe!==null && value!==limit && probe.limitChanges.length<64)
         probe.limitChanges.push([Math.round(probeNow()-probe.startedAt), value]);
+      // Waking from rest must not wait out a sleep that was planned for the lower limit.
+      if(sleeping && value!==null && (limit===null || value>limit)) {clearTimeout(sleeping);sleeping = 0;request(pump);}
       limit = value;
     }, limit:() => limit,
       probe:command => Object.prototype.hasOwnProperty.call(probeCommands, command) ? probeCommands[command]() : null};
@@ -493,10 +506,38 @@
     }
     const busy=key===null ? state.busy===true && state.speaking!==true && state.listening!==true : own(computing,key);
     const tier=quality===null?'FULL':quality;
-    const frames=local?localComputeFrames[tier]:frameLimits[tier][busy?1:0];
+    // Heat (W1): Android's rest level only lowers the limit – the smaller value holds. Without a readable record
+    // everything stays as it was; in "still" the endless loops stand (native-layer.css, native-rest-still).
+    const rest=restOf(state.rest);
+    unrestedFrames=local?localComputeFrames[tier]:frameLimits[tier][busy?1:0];
+    const frames=rest===null?unrestedFrames:Math.min(unrestedFrames,rest.frameCap);
+    document.body.classList.toggle('native-rest-still',rest!==null&&rest.pauseLoops);
+    if(rest===null)delete document.body.dataset.nativeRest;
+    else if(document.body.dataset.nativeRest!==rest.level)document.body.dataset.nativeRest=rest.level;
     if(frameGovernor.limit()!==null && frameGovernor.limit()!==frames)frameGovernor.set(frames);
     if(frameGovernor.limit()!==null && document.body.dataset.frameLimit!==String(frames))
       document.body.dataset.frameLimit=String(frames);
+  }
+  const restLevels = Object.freeze({awake:true,calm:true,still:true});
+  let unrestedFrames = null;
+  /** Android's rest record ({level, frameCap, pauseLoops}), or null when it is missing or not readable. */
+  function restOf(value) {
+    if(value===null || typeof value!=='object' || !own(restLevels,value.level))return null;
+    if(!Number.isSafeInteger(value.frameCap) || value.frameCap<1 || value.frameCap>30)return null;
+    return {level:value.level, frameCap:value.frameCap, pauseLoops:value.pauseLoops===true};
+  }
+  /**
+   * The owner touches or types on the resting stage: it wakes at once, without waiting for Android's snapshot
+   * (Android hears the same touch and confirms "awake" with its next one).
+   */
+  function wakeFromRest() {
+    const rest=document.body.dataset.nativeRest;
+    if(rest!=='calm' && rest!=='still')return;
+    document.body.dataset.nativeRest='awake';
+    document.body.classList.remove('native-rest-still');
+    if(unrestedFrames!==null && frameGovernor.limit()!==null && frameGovernor.limit()<unrestedFrames) {
+      frameGovernor.set(unrestedFrames);document.body.dataset.frameLimit=String(unrestedFrames);
+    }
   }
   function validScope(data) {
     return data && typeof data.sessionId==='string' && typeof data.pageId==='string' &&
@@ -3080,6 +3121,8 @@
   input?.addEventListener('input',()=>{dirtyDraft=true;fitComposer();syncDraft();ownerTyping();});
   input?.addEventListener('blur',()=>{typing=false;});
   for(const event of ['select','keyup','click','blur','change'])input?.addEventListener(event,syncDraft);
+  document.addEventListener('pointerdown',wakeFromRest,{capture:true,passive:true});
+  document.addEventListener('keydown',wakeFromRest,{capture:true,passive:true});
   window.addEventListener('load',stopDemoTelemetry,{once:true});
   window.addEventListener('load',mountSettingsControls,{once:true});
   window.addEventListener('resize',fitComposer);

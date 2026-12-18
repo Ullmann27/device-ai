@@ -47,7 +47,12 @@ internal class ContinuumCommand03OriginalStage(
      */
     private val mapTiles: at.heinz.deviceai.navigation.bild.MapTileChannel? = null,
     /** Navigation – Bild: whether the page may open the rear camera now (drive asked for it, permission, foreground). */
-    private val cameraAllowed: () -> Boolean = { false }
+    private val cameraAllowed: () -> Boolean = { false },
+    /**
+     * Heat/F1: the page's renderer process ended (true = it crashed, false = Android reclaimed it). This view is
+     * unusable from then on; the owner of the stage removes it, destroys it and decides whether to build a new one.
+     */
+    private val onRendererGone: (ContinuumCommand03OriginalStage, Boolean) -> Unit = { _, _ -> }
 ) : WebView(context) {
     companion object {
         const val LOCAL_HOST = "appassets.androidplatform.net"
@@ -614,6 +619,27 @@ internal class ContinuumCommand03OriginalStage(
                 }
             }
 
+            /**
+             * Heat/F1. Without this method Android ends the whole app when the page's renderer crashes, and kills it
+             * when the system reclaimed the renderer's memory (WebViewClient#onRenderProcessGone). Returning true
+             * keeps the app alive; this view can no longer draw or run the page and must be replaced by its owner.
+             */
+            override fun onRenderProcessGone(view: WebView, detail: android.webkit.RenderProcessGoneDetail): Boolean {
+                val stage = this@ContinuumCommand03OriginalStage
+                // Nothing of the dead page is delivered or acknowledged any more.
+                val first = !disposed
+                disposed = true
+                pageReady = false
+                queuedState = null; queuedDocument = null; queuedTranscript = null
+                queuedMessages.clear(); queuedResults.clear(); queuedSources.clear(); queuedSpeech = null
+                queuedComputer = null
+                invalidateComputerPresentation()
+                if (first) {
+                    onPresentationLost()
+                    onRendererGone(stage, detail.didCrash())
+                }
+                return true
+            }
         }
         // Only the rear camera for the drive's camera view, only for this local page and only while Android allows it
         // (the drive asked for it, the owner's camera permission, the app in front). Everything else is refused, and

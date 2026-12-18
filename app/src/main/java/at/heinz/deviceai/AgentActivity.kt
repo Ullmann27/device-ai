@@ -642,7 +642,9 @@ class AgentActivity : Activity() {
             refreshDashboard()
             refreshSendButtonPresentation()
             botRosterDialog?.refreshRuntimeStatus()
-            mainHandler.postDelayed(this, 5_000L)
+            // Heat/W4: a resting stage needs no five-second readouts; waking it re-arms this at once.
+            mainHandler.postDelayed(this,
+                if (stageRest.level == at.heinz.deviceai.heat.StageRestPolicy.Level.AWAKE) 5_000L else 30_000L)
         }
     }
 
@@ -967,6 +969,10 @@ class AgentActivity : Activity() {
             }, 2_500L)
         }
         val nativeStageVisible = nativeStagePresentationActive()
+        // Heat/F1: a stage whose renderer ended in the background is built again now that the owner looks at it.
+        command03StageRebuildRoot?.let(::rebuildCommand03Stage)
+        // Heat/W1: coming back to the app is the owner's action; the snapshot below carries the awake level.
+        stageRest.ownerActed(android.os.SystemClock.elapsedRealtime())
         command03MainStage?.onResume()
         scheduleCommand03HtmlState()
         airbusCockpitOrchestrator?.setForeground(nativeStageVisible)
@@ -1041,6 +1047,7 @@ class AgentActivity : Activity() {
         }
         mainHandler.removeCallbacks(command03HtmlStateTick)
         command03HtmlStateScheduled = false
+        mainHandler.removeCallbacks(stageRestRecheck)
         cancelPendingConversationSelection()
         routineRuntime?.detachChief(routineWake)
         if (!isInMultiWindowMode) computerViewVisible = false
@@ -2300,6 +2307,33 @@ class AgentActivity : Activity() {
 
     /** One local page shares the existing Android input, history and owner-gated tools. */
     private var command03MainStage: at.heinz.deviceai.ui.ContinuumCommand03OriginalStage? = null
+    /**
+     * Heat/W1: the stage's rest level (awake, calm, still) from the time since the owner or the stage last did
+     * something. It only ever lowers the page's frame limit; work, speech and a live computer image never rest.
+     * One timer: the decision names when it changes next (heat/StageRestPolicy).
+     */
+    private val stageRest = at.heinz.deviceai.heat.StageRestTracker()
+    private val stageRestRecheck = Runnable { scheduleCommand03HtmlState() }
+
+    /** Heat/W1: one call per gesture (Android calls it for the touch-down and for keys), cheap. */
+    override fun onUserInteraction() {
+        super.onUserInteraction()
+        if (stageRest.ownerActed(android.os.SystemClock.elapsedRealtime())) stageRestWoke()
+    }
+
+    /** The stage was resting and something happened: a snapshot now, and fresh readouts soon. */
+    private fun stageRestWoke() {
+        scheduleCommand03HtmlState()
+        if (foregroundLearningActive && !isFinishing && !isDestroyed) {
+            mainHandler.removeCallbacks(dashboardRefresh)
+            mainHandler.postDelayed(dashboardRefresh, 1_000L)
+        }
+    }
+
+    /** Something new is on the stage without the owner's doing (a reply, an announcement, an area's record). */
+    private fun stageRestChanged() {
+        if (stageRest.stageChanged(android.os.SystemClock.elapsedRealtime())) stageRestWoke()
+    }
     private var command03ComputerFeed: at.heinz.deviceai.cognitive.LiveMonitorFeed<AndroidLiveFrame>? = null
     private val command03SpeechProjection = at.heinz.deviceai.ui.Command03SpeechProjection { packet ->
         command03MainStage?.presentSpeech(packet)
@@ -2618,6 +2652,8 @@ class AgentActivity : Activity() {
             chats.put(org.json.JSONObject().put("id", item.id)
                 .put("title", item.title.take(96)))
         }
+        val quality = command03Quality()
+        val presence = at.heinz.deviceai.ui.Command03StageSignals.presence(command03RuntimeSignals)
         val data = command03Envelope(scope)
             .put("viewKind", if (selectedBot == null) "CENTRAL" else "BOT")
             .put("viewLabel", selectedBot?.displayName ?: "JARVIS")
@@ -2629,8 +2665,8 @@ class AgentActivity : Activity() {
             .put("listening", voiceListening)
             .put("speaking", voiceSpeaking)
             .put("appearance", at.heinz.deviceai.ui.Command03AppearanceSettings.snapshot(this))
-            .put("presence", at.heinz.deviceai.ui.Command03StageSignals.presence(command03RuntimeSignals))
-            .put("quality", command03Quality())
+            .put("presence", presence)
+            .put("quality", quality)
             // The stage rests its heavy motion only while the ON-DEVICE model computes.
             .put("cloudBrain", claudeBrain?.claudeSelected == true || heatMeasurement.stageFullEffects)
             .put("activity", command03Activity.snapshot() ?: org.json.JSONObject.NULL)
@@ -2677,7 +2713,23 @@ class AgentActivity : Activity() {
         else if (::input.isInitialized) data.put("draft", org.json.JSONObject()
             .put("text", input.text.toString()).put("selectionStart", input.selectionStart.coerceAtLeast(0))
             .put("selectionEnd", input.selectionEnd.coerceAtLeast(0)))
-        // Area lanes: their own records ("figure", "rest", "worldPins", …); a key of the envelope above is never replaced.
+        // Heat/W1: the rest level. Work, speech, a live computer image and a running navigation never rest; waiting
+        // for the owner (open microphone, a consent, an approval) calms but never stands still.
+        val navigating = ownerAreaStage["navigation"]?.optBoolean("active", false) == true
+        val rest = stageRest.decide(
+            at.heinz.deviceai.heat.StageRestPolicy.Signals(
+                working = busy || voiceSpeaking || voiceUtteranceId != null || pendingCommand03Input != null ||
+                    computerFeedbackActive() || (command03ComputerFeed != null && command03ComputerVisible()) || navigating,
+                attentive = voiceListening || continuousConversation.active || presence == "WAITING_FOR_APPROVAL" ||
+                    computerController?.awaitingConsent == true),
+            android.os.SystemClock.elapsedRealtime(),
+            at.heinz.deviceai.heat.StageRestPolicy.Tier.of(quality),
+            at.heinz.deviceai.heat.StageRestPolicy.Profile.of(
+                getSharedPreferences("continuum-command03", MODE_PRIVATE).getString("performance_profile", null)))
+        data.put("rest", rest.wire())
+        mainHandler.removeCallbacks(stageRestRecheck)
+        rest.recheckInMs?.let { mainHandler.postDelayed(stageRestRecheck, it) }
+        // Area lanes: their own records ("figure", "worldPins", …); a key of the envelope above is never replaced.
         ownerAreaStage.forEach { (key, value) -> if (!data.has(key)) data.put(key, value) }
         // Code73: one work scene at a time, from the records above (mailWork too, once the mail lane puts it).
         data.put("scene", visualWorkstation.decide(data, android.os.SystemClock.elapsedRealtime()) ?: org.json.JSONObject.NULL)
@@ -2732,6 +2784,8 @@ class AgentActivity : Activity() {
     private fun receiveCommand03Draft(draft: Command03Draft): Boolean {
         if (isFinishing || isDestroyed || !foregroundLearningActive || !::input.isInitialized ||
             draft.binding != command03Binding()) return false
+        // Heat/W1: typing on the page's keyboard reaches Android only as these drafts – it is the owner acting.
+        if (stageRest.ownerActed(android.os.SystemClock.elapsedRealtime())) stageRestWoke()
         val current = deferredCommand03Draft?.takeIf { it.binding == draft.binding }
         val text = current?.text ?: if (pendingCommand03Input?.request?.binding?.let { it != draft.binding } == true) ""
             else input.text.toString()
@@ -2866,6 +2920,76 @@ class AgentActivity : Activity() {
         command03MainStage = null
     }
 
+    /** Heat/F1: whether a stage whose renderer ended is built again (at most twice a minute, then it stays off). */
+    private val command03StageRecovery = at.heinz.deviceai.heat.StageRendererRecovery()
+    /** The window root a rebuild waits for while the activity is not in front; null = nothing waits. */
+    private var command03StageRebuildRoot: android.widget.FrameLayout? = null
+    private var command03StageNotice: View? = null
+
+    /**
+     * Heat/F1: the stage page's renderer process ended – it crashed, or Android reclaimed its memory next to the
+     * local model. The stage already told Android it handled it (the app lives on); the dead view goes away here and
+     * a new one is built, in front only. After two rebuilds within a minute the stage stays off: the native view
+     * returns with a plain notice and a button, so a page that keeps dying never rebuilds itself in a loop.
+     */
+    private fun onCommand03RendererGone(stage: at.heinz.deviceai.ui.ContinuumCommand03OriginalStage, crashed: Boolean) {
+        if (command03MainStage !== stage) {
+            (stage.parent as? android.view.ViewGroup)?.removeView(stage)
+            stage.destroy()
+            return
+        }
+        val root = stage.parent as? android.widget.FrameLayout
+        closeCommand03HtmlStage()
+        val action = command03StageRecovery.gone(android.os.SystemClock.elapsedRealtime(), crashed)
+        addToolActivity(if (crashed) "BÜHNE · Zeichen-Prozess abgestürzt" else "BÜHNE · vom System beendet (Speicher)")
+        if (isFinishing || isDestroyed || root == null) return
+        when (action) {
+            at.heinz.deviceai.heat.StageRendererRecovery.Action.REBUILD ->
+                if (foregroundLearningActive) mainHandler.post { rebuildCommand03Stage(root) }
+                else command03StageRebuildRoot = root
+            at.heinz.deviceai.heat.StageRendererRecovery.Action.STAY_OFF -> showCommand03StageNotice(root)
+        }
+    }
+
+    private fun rebuildCommand03Stage(root: android.widget.FrameLayout) {
+        command03StageRebuildRoot = null
+        if (isFinishing || isDestroyed || command03MainStage != null || root !== uiWindowRoot || !root.isAttachedToWindow) return
+        attachCommand03MainStage(root)
+        scheduleCommand03HtmlState()
+    }
+
+    /** The stage stays off: the native view is usable again, with one line saying why and a way back. */
+    private fun showCommand03StageNotice(root: android.widget.FrameLayout) {
+        command03StageNotice?.let { (it.parent as? android.view.ViewGroup)?.removeView(it) }
+        for (index in 0 until root.childCount) root.getChildAt(index).visibility = View.VISIBLE
+        val cause = if (command03StageRecovery.lastCause == at.heinz.deviceai.heat.StageRendererRecovery.Cause.CRASHED)
+            "ist abgestürzt" else "wurde vom System beendet"
+        val notice = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = android.view.Gravity.CENTER_VERTICAL
+            background = rounded(Color.rgb(12, 20, 40), 10, Color.rgb(84, 112, 160))
+            setPadding(dp(12), dp(8), dp(8), dp(8))
+            elevation = dp(6).toFloat()
+            addView(textView("Die Bühne $cause, mehrmals innerhalb einer Minute, und bleibt deshalb aus. Die App läuft weiter.",
+                13f, Color.rgb(224, 232, 246)), LinearLayout.LayoutParams(0,
+                LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+            addView(actionButton("Bühne neu laden", accent = true, compact = true).apply {
+                setOnClickListener {
+                    command03StageRecovery.ownerReload()
+                    command03StageNotice?.let { (it.parent as? android.view.ViewGroup)?.removeView(it) }
+                    command03StageNotice = null
+                    rebuildCommand03Stage(root)
+                }
+            })
+        }
+        command03StageNotice = notice
+        root.addView(notice, android.widget.FrameLayout.LayoutParams(
+            android.widget.FrameLayout.LayoutParams.MATCH_PARENT,
+            android.widget.FrameLayout.LayoutParams.WRAP_CONTENT, android.view.Gravity.TOP).apply {
+            setMargins(dp(8), dp(8), dp(8), 0)
+        })
+    }
+
     /** Reversible single-window switch; no second WebGL surface or transcript store. */
     private fun switchCommand03MainDesign(enabled: Boolean) {
         if (isFinishing || isDestroyed) return
@@ -2955,6 +3079,11 @@ class AgentActivity : Activity() {
             closeCommand03HtmlStage()
             return
         }
+        // Heat/F1: after repeated renderer ends a rebuilt layout keeps the stage off until the owner asks for it.
+        if (command03MainStage == null && command03StageRecovery.stayingOff) {
+            showCommand03StageNotice(root)
+            return
+        }
         // A Fold/width reflow replaces the native layout, not the local page. Keep its document,
         // scroll state and request receipts; only the explicit native-view switch destroys it.
         pauseCommand03Media()
@@ -2982,7 +3111,8 @@ class AgentActivity : Activity() {
                     checkSelfPermission(android.Manifest.permission.CAMERA) ==
                     android.content.pm.PackageManager.PERMISSION_GRANTED
             },
-            onHoloScreen = { values -> command03Cinema?.place(values) })
+            onHoloScreen = { values -> command03Cinema?.place(values) },
+            onRendererGone = ::onCommand03RendererGone)
         command03MainStage = web
         command03Binding()
         web.tag = "continuum-command03-main-stage"
@@ -13251,6 +13381,7 @@ class AgentActivity : Activity() {
         override fun stage(key: String, payload: org.json.JSONObject?) {
             if (key.isBlank() || key.length > 40) return
             if (payload == null) ownerAreaStage.remove(key) else ownerAreaStage[key] = payload
+            stageRestChanged()
             scheduleCommand03HtmlState()
         }
 
@@ -13259,7 +13390,7 @@ class AgentActivity : Activity() {
             val drive = display?.optString("kind") == "navigation"
             command03MapTiles.navigation(drive && display?.optJSONObject("map") != null)
             command03NavigationCamera = drive && display?.optBoolean("camera", false) == true
-            if (command03Holo.panel(display)) scheduleCommand03HtmlState()
+            if (command03Holo.panel(display)) { stageRestChanged(); scheduleCommand03HtmlState() }
         }
 
         override fun launch(intent: android.content.Intent): Boolean = try {
@@ -19205,6 +19336,8 @@ class AgentActivity : Activity() {
         )
         // Holo-Deck: a new request of the owner makes room; the snapshot below carries it.
         if (user) command03Holo.beginTurn(sessionId)
+        // Heat/W1: a new line is news on the stage (the snapshot below carries the awake level).
+        stageRest.stageChanged(android.os.SystemClock.elapsedRealtime())
         syncCommand03HtmlState()
         command03VisibleMessages.addLast(Command03Line(user, Command03BridgeContract.messageText(value), kind))
         while (command03VisibleMessages.size > 60) command03VisibleMessages.removeFirst()

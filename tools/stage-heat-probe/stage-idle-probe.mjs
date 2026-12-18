@@ -19,6 +19,9 @@
 // governor that sleeps between frames instead of waking on every display frame. It refuses to run that pass when
 // the lines it replaces are not found exactly once, so it can never report a change it did not apply.
 //
+// STAGE_PROBE_MODE=as-is plays every state (including the ones with a rest record) against the files as they are,
+// without any change in memory: run it once on the files before and once after a change for a fair comparison.
+//
 // This is a browser on a build machine with software rendering. It proves what the page asks the device to do
 // (frames, wake-ups, running loops, sensors) and gives relative processor numbers; it does not measure the heat,
 // the graphics chip or the battery of the phone.
@@ -213,13 +216,16 @@ const rested = [
   ['Denkt am Geraet FULL, Raum offen, wach', {...idle, busy: true, presence: 'THINKING', holo: room,
     rest: {level: 'awake', frameCap: 30, pauseLoops: false, quietSeconds: 0}}]];
 
-const results = {schema: 'continuum-stage-idle-probe-v1', assets: root, secondsPerState: seconds, viewport, scale, passes: []};
+const mode = process.env.STAGE_PROBE_MODE || 'proposal';
+if (mode !== 'proposal' && mode !== 'as-is') {console.error('STAGE_PROBE_BLOCKED: STAGE_PROBE_MODE is proposal or as-is'); process.exit(2);}
+const plan = mode === 'as-is' ? [['Seite wie sie ist, alle Zustaende', null, [...real, ...rested]]] : [
+  ['Seite wie sie ist', null, real],
+  ['Vorschlag Ruhestufen (nur im Speicher)', REST_HOOK, rested],
+  ['Vorschlag Ruhestufen + schlafender Bildtakt (nur im Speicher)', [...REST_HOOK, ...SLEEPING_GOVERNOR], rested]];
+const results = {schema: 'continuum-stage-idle-probe-v1', assets: root, mode, secondsPerState: seconds, viewport, scale, passes: []};
 let failed = false;
 try {
-  for (const [title, changes, states] of [
-    ['Seite wie sie ist', null, real],
-    ['Vorschlag Ruhestufen (nur im Speicher)', REST_HOOK, rested],
-    ['Vorschlag Ruhestufen + schlafender Bildtakt (nur im Speicher)', [...REST_HOOK, ...SLEEPING_GOVERNOR], rested]]) {
+  for (const [title, changes, states] of plan) {
     const stage = await open(changes);
     const rows = [];
     for (const [name, state] of states) rows.push(await measure(stage, name, state));
