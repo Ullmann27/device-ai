@@ -49,7 +49,12 @@ internal class OwnerPhoneLane(
         class Control(val command: PhoneCallCommand) : Question
     }
 
-    private class Asked(val question: Question, val session: String, val atMillis: Long)
+    /**
+     * A question waits for the owner's very next turn in the same chat, for [MAX_ANSWER_MILLIS] at most – the app's
+     * rule for open questions. A turn that an earlier lane takes (capabilities, a routine, an incoming message, another
+     * lane's question) ends it: a later „Ja“ belongs to something else and must never call or send.
+     */
+    private class Asked(val question: Question, val session: String, val turn: Long, val atMillis: Long)
 
     private var asked: Asked? = null
     /** Raised by [reset] and by every new order: a read or lookup that finishes later belongs to an old order. */
@@ -77,7 +82,8 @@ internal class OwnerPhoneLane(
 
     override fun awaitingAnswer(): Boolean {
         val open = asked ?: return false
-        if (open.session != host.sessionId || host.nowMillis() - open.atMillis !in 0..MAX_ANSWER_MILLIS) {
+        if (open.session != host.sessionId || open.turn != host.ownerTurn ||
+            host.nowMillis() - open.atMillis !in 0..MAX_ANSWER_MILLIS) {
             asked = null
             return false
         }
@@ -437,7 +443,8 @@ internal class OwnerPhoneLane(
     }
 
     private fun ask(request: String, question: Question, sentence: String) {
-        asked = Asked(question, host.sessionId, host.nowMillis())
+        // Recorded after the turn was accepted ([handle] and [take] accept first), so the next turn is the answer.
+        asked = Asked(question, host.sessionId, host.ownerTurn, host.nowMillis())
         host.reply(request, sentence)
     }
 

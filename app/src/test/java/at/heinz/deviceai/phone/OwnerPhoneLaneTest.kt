@@ -48,7 +48,8 @@ class OwnerPhoneLaneTest {
         val timers = mutableListOf<Pair<Long, () -> Unit>>()
 
         override fun nowMillis() = clock
-        override fun acceptOwnerTurn(request: String) { accepted += request }
+        // As in the Activity: accepting the owner's sentence shows it as his turn and counts the turn.
+        override fun acceptOwnerTurn(request: String) { accepted += request; ownerTurn++ }
         override fun reply(request: String, text: String) { replies += text }
         override fun replyPrivate(request: String, text: String) { privateReplies += text }
         override fun say(text: String) { said += text }
@@ -569,6 +570,36 @@ class OwnerPhoneLaneTest {
         lane.reset()
         assertFalse(answer("Ja"))
         assertTrue(phone.started.isEmpty())
+    }
+
+    @Test fun aTurnAnEarlierLaneTookEndsTheQuestionSoALaterYesDoesNothing() {
+        full()
+        // „Soll ich … anrufen?“, then the owner's next turn went elsewhere (capabilities, a routine, an incoming
+        // message, another lane's question): his following „Ja“ is not the answer and must never call.
+        say("Wähl 0660 1234567")
+        assertTrue(lane.awaitingAnswer())
+        host.ownerTurn++
+        assertFalse(lane.awaitingAnswer())
+        assertFalse(answer("Ja"))
+        // The same for sending an SMS and for answering a call.
+        say("Schick eine SMS an 0660 1234567: Bin gleich da")
+        host.ownerTurn++
+        assertFalse(answer("Ja, schick sie ab"))
+        phone.state = PhoneCallState.RINGING
+        say("Geh ran")
+        host.ownerTurn++
+        assertFalse(answer("Ja"))
+        assertTrue(phone.started.isEmpty())
+        assertTrue(phone.sent.isEmpty())
+        assertEquals(0, phone.answered)
+        // The owner's own next turn is the answer, also across several questions of one order.
+        phone.contacts = listOf(anna, annaTwo)
+        say("Schreib eine SMS")
+        assertTrue(answer("Anna"))
+        assertTrue(answer("Die erste"))
+        assertTrue(answer("Bin gleich da"))
+        assertTrue(answer("Ja"))
+        assertEquals(listOf("+436601234567" to "Bin gleich da"), phone.sent)
     }
 
     @Test fun theSwitchHandsTheAnswerToTheLaneAndAnOtherSentenceDropsTheQuestion() {
