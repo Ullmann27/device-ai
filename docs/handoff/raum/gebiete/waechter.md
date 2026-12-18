@@ -214,3 +214,31 @@ An den Koordinator:
 5. `ownerAreaLanes.reset()` wird beim Chatwechsel nie gerufen (Brett 093). Die Spur bindet deshalb selbst: offene Fragen an Chat und Zug; den wartenden Fall, den letzten Rechenweg und den Satz „keine Rechtsberatung“ an den Chat.
 
 An verstehen: DUE_SOON steht neben THINK_ALONG und fährt nie im Modellzug mit.
+
+## Gegenprüfung Recht (18.12.2026, Stand 018e7d30)
+
+Unabhängige Prüfung gegen den RIS-Wortlaut der geltenden Fassung, Abfragen ohne persönliche Daten.
+
+Nachrechnung:
+- Eigene Referenzrechnung in Python ohne Code der App.
+- 1066 Fristfälle: 41 Testvektoren und 1025 erzeugte Fälle 2026–2029, alle Zustellarten, Tage, Wochen und Monate, Monatsende, Enden auf Wochenende, Feiertag, Karfreitag, 24.12. und 31.12., Beginn in und vor beiden Hemmungsfenstern.
+- 1826 Kalendertage 2026–2030.
+- In der App (`AustrianDeadlinesCrossCheckTest`, Tabellen unter `app/src/test/resources/duewatch/`): 0 Abweichungen.
+- Sicherheitsinvariante in der Referenz: 0 Verstöße.
+
+Behoben (je zuerst als roter Test in `DueLegalReviewTest`; Rotlauf tests=15, failures=12):
+- hoch: Postkasten – ein beliebiger Tag im Satz galt als Datum des Schreibens; der letzte Tag kam zu spät.
+- mittel: hinterlegt – Tag des Findens oder Übernehmens galt als Beginn der Abholfrist.
+- mittel: elektronisch – Tag des Öffnens galt als Einlangen.
+- mittel: „ab Mittwoch“ fünf Tage voraus galt als kommender Mittwoch; jetzt Rückfrage.
+- mittel: Hemmung auch beim Arbeits- und Sozialgericht, in Exekution und Insolvenz angeboten (§ 39 Abs 4 ASGG, § 78 Abs 2 Z 3 EO, § 254 Abs 1 Z 4 IO).
+- mittel: G3 erkannte zusammengesetzte Wörter nicht (Einkommensteuerbescheid, Landesgericht für Strafsachen, Strafantrag und andere).
+- mittel: Rückfrage ohne Übergabe an jemanden aus dem Haushalt (§ 16 Abs 1 ZustG).
+- niedrig: Quelle eines empfohlenen 24.12. bei einer Behörde; Satz zum Postlauf bei festen Tagen.
+
+Offen:
+- Monate über ein Hemmungsfenster: Die wörtliche Lesart ist nicht monoton (2 Monate ab 28.12.2026 → 09.03.2027, ab 29.12.2026 → 08.03.2027). Das betrifft nur die bedingte Variante.
+- „ab Montag“ bis drei Tage voraus gilt weiter als kommender Tag (S1).
+- Bühne: Die Tafel des Fold stellt ab fünf Zeilen zeilenweise zwei Spalten; bei S1 steht „Ergebnis“ über der Hemmungszeile. Auf dem Telefon zeigt D3 nur zwei Punkte. Beides liegt in der geteilten Bühne.
+
+Pflichtlauf (96 Testquellen, 90 Klassen): `ERGEBNIS tests=1132 failures=0 errors=0 skipped=0`, gradle rc=0.
