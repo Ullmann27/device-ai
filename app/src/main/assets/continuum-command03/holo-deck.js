@@ -216,8 +216,11 @@
     if (!drawer || !value || typeof value !== 'object' || value.kind !== 'scene' || value.slot !== SCENE) return null;
     const scene = drawer.sceneOf(value);
     if (!scene) return null;
-    const acts = (Array.isArray(value.acts) ? value.acts.slice(0, MAX_ACTS) : []).map(drawer.actOf).filter(Boolean);
-    return {slot: SCENE, kind: 'scene', title: text(scene.title, 80), tone: 'cyan', live: true, scene, acts};
+    // The drawer reads scene and steps itself (show() takes them as they arrived; what it read once cannot be read
+    // again: angles are already turned into radians). Read here only to decide whether there is a hologram at all.
+    const acts = (Array.isArray(value.acts) ? value.acts.slice(0, MAX_ACTS) : []).filter(act => drawer.actOf(act));
+    return {slot: SCENE, kind: 'scene', title: text(scene.title, 80), tone: 'cyan', live: true,
+      scene: {kind: 'scene', title: value.title, parts: value.parts}, acts};
   }
   function boardOf(value) {
     if (!value || typeof value !== 'object') return null;
@@ -241,7 +244,7 @@
     const queue = [];
     for (const entry of Array.isArray(value.queue) ? value.queue.slice(0, MAX_QUEUE) : []) {
       if (entry?.slot === BOARD) {const board = boardOf(entry.board); queue.push(board ? {slot: BOARD, board} : null);}
-      else if (entry?.slot === ACT) {const act = window.ContinuumHoloScene?.actOf(entry.act); queue.push(act ? {slot: ACT, act} : null);}
+      else if (entry?.slot === ACT) {const act = window.ContinuumHoloScene?.actOf(entry.act) ? entry.act : null; queue.push(act ? {slot: ACT, act} : null);}
       else if (entry?.slot === SCENE) {const display = sceneOf(entry); queue.push(display ? {slot: SCENE, display} : null);}
       else {const display = displayOf(entry, entry?.slot === BIG); queue.push(display ? {slot: display.slot, display} : null);}
     }
@@ -252,6 +255,33 @@
       screen: screenOf(value.screen), shown: Number.isSafeInteger(value.shown) && value.shown >= 0 ? value.shown : 0, queue};
   }
   const focusOf = value => SLOTS.includes(value) || value === BIG || value === SCENE ? value : null;
+  /**
+   * Welt-Blick (snapshot field worldPins; the bridge passes it only for this conversation): the places it looked up
+   * as pins on the Earth, turned towards the first. Only finite coordinates and plain text are taken from the record.
+   */
+  const MAX_PINS = 8;
+  function globeOf(value) {
+    if (!window.ContinuumHoloScene || !value || typeof value !== 'object' || value.kind !== 'worldPins' || !Array.isArray(value.pins)) return null;
+    const pins = [];
+    for (const pin of value.pins.slice(0, MAX_PINS)) {
+      const lat = finite(pin?.lat), lon = finite(pin?.lon);
+      if (lat === null || lon === null || Math.abs(lat) > 90 || Math.abs(lon) > 180) continue;
+      pins.push({id: 'ort' + (pins.length + 1), shape: 'pin', on: 'erde', lat, lon, tone: pins.length ? 'cyan' : 'amber',
+        label: text(pin.label, 40)});
+    }
+    if (!pins.length) return null;
+    const title = text(value.title, 80) || 'Welt-Blick';
+    // The Earth itself carries no label, so that the places get the few labels the drawer sets.
+    return {slot: SCENE, kind: 'scene', title, tone: 'cyan', live: true, globe: text(value.credit, 80),
+      scene: {kind: 'scene', title, parts: [{id: 'erde', shape: 'sphere', size: [0.5], skin: 'earth'}, ...pins]},
+      acts: [{op: 'view', to: 'near', part: 'ort1'}]};
+  }
+  /**
+   * The globe stands on the large screen like a standing instrument: only while the answer brings no film, large
+   * display or hologram of its own and nothing on D1/D2 (the large screen stands in their place).
+   */
+  const withGlobe = (state, globe) => state && globe && !state.cinema && !state.big && !state.displays.has('D1') &&
+    !state.displays.has('D2') ? {...state, big: globe} : state;
   /**
    * One waiting entry becomes visible. Same rule as on Android: the large screen stands in place of D1 and D2; a
    * hologram stands where the large screen stands and collects the steps that follow it.
@@ -1006,7 +1036,8 @@
     if (signature !== bigSignature) {
       bigSignature = signature; picked = null;
       parts.bigTitle.textContent = big.title || 'Hologramm';
-      parts.bigNote.textContent = 'Ziehen dreht · Teil antippen';
+      // The globe names its source (the map data's licence asks for it where they are shown).
+      parts.bigNote.textContent = big.globe ? big.globe + ' · Ziehen dreht' : 'Ziehen dreht · Teil antippen';
       parts.big.setAttribute('aria-label', 'Hologramm' + (big.title ? ' · ' + big.title : ''));
     }
     drawer.show(big.scene, big.acts);
@@ -1023,6 +1054,8 @@
    * explained. Android looks the part up in its own scene; only the part's name travels.
    */
   function pickPart(id, label) {
+    // A place on the globe is only named: Android has no hologram of its own to explain it from.
+    if (current?.big?.globe) {parts.bigNote.textContent = '„' + text(label, 40) + '“'; return;}
     const now = typeof performance === 'object' ? performance.now() : Date.now();
     if (picked && picked.id === id && now - picked.at < 8000) {
       picked = null;
@@ -1083,7 +1116,7 @@
     ambient = surroundings && typeof surroundings === 'object' ? surroundings : null;
     // A new revision replaces what a speech cue set meanwhile; the same revision keeps it.
     if (next?.revision !== current?.revision) {liveFocus = undefined; liveCaption = undefined;}
-    current = next;
+    current = withGlobe(next, globeOf(ambient?.worldPins));
     const wanted = next?.open === true;
     if (wanted !== androidOpen) {androidOpen = wanted; override = null; typing = false;}
     // Set aside for typing: back as soon as the request is running.

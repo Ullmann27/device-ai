@@ -2711,7 +2711,9 @@
         let host='';
         try {host=new URL(item.url).hostname.replace(/^www\./,'');} catch(_) {host='';}
         return {label:item.title||host||'Quelle',host,id:item.id};
-      }):[]};
+      }):[],
+      // Welt-Blick: the places it looked up, only those of this conversation (holo-deck.js puts them on a globe).
+      worldPins:state.worldPins?.session===state.sessionId?state.worldPins:null};
   }
   function renderHolo(state) {
     window.ContinuumHolo?.apply(state.holo ?? null,holoSurroundings(state));
