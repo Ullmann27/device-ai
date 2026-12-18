@@ -327,6 +327,43 @@ class OwnerCaseFileLaneTest {
     }
 
     @Test
+    fun aTurnAnEarlierRouteTookEndsTheQuestionSoALaterYesBuildsNothing() {
+        val host = host(klage, antwort)
+        val lane = OwnerCaseFileLane(host)
+        val lanes = OwnerAreaLanes(listOf(lane))
+        // „Stimmt das?“, then the owner's next turn went to an earlier route of the Activity (capabilities, a routine,
+        // an incoming message, another lane's question – each shows the turn and so counts it): his following „Ja“
+        // belongs to that, not to the registration, and must not start the long build on the device.
+        assertTrue(lanes.handle("Leg eine Akte aus den Dokumenten an"))
+        assertTrue(lane.awaitingAnswer())
+        host.ownerTurn++
+        assertFalse(lane.awaitingAnswer())
+        assertFalse(lanes.serve("Ja"))
+        // The same after a correction was taken, and for the passage of a quote.
+        assertTrue(lanes.handle("Leg eine Akte aus den Dokumenten an"))
+        assertTrue(lanes.serve("Das erste ist vom 20. März 2031"))
+        host.ownerTurn++
+        assertFalse(lanes.serve("Ja"))
+        assertTrue(lanes.handle("Prüf dieses Zitat"))
+        host.ownerTurn++
+        assertFalse(lanes.serve("„Außer Streit steht, dass am 3. Februar 2031 ein Kaufvertrag geschlossen wurde.“"))
+        // A chat switch and back (the Activity counts both) ends it as well.
+        assertTrue(lanes.handle("Leg eine Akte aus den Dokumenten an"))
+        host.sessionId = "erfunden-2"
+        host.ownerTurn++
+        host.sessionId = "erfunden-1"
+        host.ownerTurn++
+        assertFalse(lanes.serve("Ja"))
+        assertTrue(host.jobs.isEmpty())
+        assertTrue(host.said.isEmpty())
+        // The owner's own next turn is the answer, also across a correction.
+        assertTrue(lanes.handle("Leg eine Akte aus den Dokumenten an"))
+        assertTrue(lanes.serve("Das erste ist vom 20. März 2031"))
+        assertTrue(lanes.serve("Ja"))
+        assertEquals(listOf("AKTE · anlegen"), host.jobs)
+    }
+
+    @Test
     fun aBareWishNeedsPapersAndNeighboursAreNotTaken() {
         val empty = CaseFileFakeHost()
         val lane = OwnerCaseFileLane(empty)
@@ -408,6 +445,28 @@ class OwnerCaseFileLaneTest {
         val lanes = OwnerAreaRegistry.lanes(CaseFileFakeHost())
         assertEquals(1, lanes.count { it.lane == OwnerIntentLane.CASEFILE })
         assertTrue(lanes.single { it.lane == OwnerIntentLane.CASEFILE } is OwnerCaseFileLane)
+    }
+
+    /**
+     * While the file is built the lane says that „Stopp“ ends it. The stop button reaches the job through the chat
+     * turn's cancellation; the stop word of the hands-free conversation reached only a mission and a desk job. The
+     * Activity is no unit under test, so its wiring is read from the source: the job keeps its own mark while it runs,
+     * and the stop word ends it when neither a mission nor a desk job took the word.
+     */
+    @Test
+    fun theStopWordOfTheHandsFreeConversationEndsTheJobToo() {
+        val activity = listOf(File("src/main/java/at/heinz/deviceai/AgentActivity.kt"),
+            File("app/src/main/java/at/heinz/deviceai/AgentActivity.kt")).first { it.isFile }.readText()
+        val stopBranch = activity.substringAfter("ContinuousConversationMode.Decision.STOP -> {").substringBefore("}")
+        assertTrue(stopBranch, stopBranch.contains("if (!ownerMission.intercept(spoken.trim()) && " +
+            "!ownerDocumentDesk.stop(spoken.trim())) stopOwnerAreaDeviceJob()"))
+        val job = activity.indexOf("override fun <T> runDeviceJob(")
+        val worker = activity.indexOf("localAgentExecutor.execute {", job)
+        assertTrue(job in 0 until worker)
+        assertTrue(activity.indexOf("ownerAreaDeviceCancellation = token", job) in job until worker)
+        assertTrue(activity.indexOf("if (ownerAreaDeviceCancellation === token) ownerAreaDeviceCancellation = null", job) > worker)
+        val stop = activity.substringAfter("private fun stopOwnerAreaDeviceJob(): Boolean {").substringBefore("\n    }")
+        assertTrue(stop, stop.indexOf("token.cancel()") in 0 until stop.indexOf("cancelLocalRequest("))
     }
 
     /**
