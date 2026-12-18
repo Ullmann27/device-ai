@@ -20238,6 +20238,8 @@ class AgentActivity : Activity() {
                 // device (the case file's build) ends the same way, as its lane tells the owner.
                 if (!ownerMission.intercept(spoken.trim()) && !ownerDocumentDesk.stop(spoken.trim())) stopOwnerAreaDeviceJob()
                 endContinuousConversation("Gesprächsmodus beendet.")
+                // An order of the coding workshop still being prepared (GitHub reads, plan on the device) ends too.
+                codingAgents.stopPreparing()
             }
             at.heinz.deviceai.cognitive.ContinuousConversationMode.Decision.PAUSE ->
                 pauseContinuousConversationNotice("Auf deinen Wunsch.")

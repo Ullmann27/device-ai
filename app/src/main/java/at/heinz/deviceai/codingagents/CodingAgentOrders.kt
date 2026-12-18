@@ -93,26 +93,54 @@ object CodingAgentOrderParser {
      * „Programmiere mir eine App für …“ – the owner's own words for the coding workshop, addressed to no one. Only the
      * imperative of „programmieren“ or „entwickeln“ whose object is software, or a sentence that names a programming
      * language. „Programmiere den Wecker“, „… die Heizung“, „… das Navi“, „… den Code der Alarmanlage“ are no software.
+     * The sentence is read before every area lane and the chat, so a word that is software only sometimes
+     * ([AMBIGUOUS_WORDS]: the test of a school class, the programme of a celebration, the page of a presentation) needs
+     * more than „entwickle“, and the programme or function of a [DEVICE] keeps its route.
      */
-    private val PROGRAM = rx("^(?:bitte\\s+)?(?:programmiere?|entwickle|entwickel)\\s+" +
+    private val PROGRAM = rx("^(?:bitte\\s+)?(programmiere?|entwickle|entwickel)\\s+" +
         "(?:(?:bitte|mal|doch|kurz|schnell|mir|uns|noch|endlich)\\s+)*(.+)$")
-    /** Heads of the object („Einkaufslisten-App“ → „app“) that name software. Not „Code“, „Bot“, „Szene“, „Routine“. */
-    private val SOFTWARE_WORDS = setOf("app", "apps", "programm", "programme", "programms", "skript", "skripte", "skripts",
-        "script", "scripte", "scripts", "software", "webseite", "webseiten", "website", "websites", "homepage", "homepages",
-        "webapp", "webapps", "webanwendung", "webanwendungen", "anwendung", "anwendungen", "seite", "seiten", "startseite",
-        "internetseite", "internetseiten", "unterseite", "unterseiten", "landingpage", "onlineshop", "webshop", "spiel", "spiele",
-        "game", "games", "level", "levels", "funktion", "funktionen", "methode", "methoden", "klasse", "klassen",
-        "bibliothek", "bibliotheken", "library", "libraries", "plugin", "plugins", "modul", "module", "komponente",
-        "komponenten", "quellcode", "algorithmus", "algorithmen", "parser", "api", "apis", "schnittstelle", "schnittstellen",
-        "test", "tests", "unittest", "unittests", "datenbank", "datenbanken", "server", "webserver", "backend", "frontend",
-        "oberfläche", "benutzeroberfläche", "gui", "tool", "tools", "widget", "widgets", "shader", "chatbot", "chatbots",
-        "taschenrechner")
+    /** Heads of the object („Einkaufslisten-App“ → „app“) that always name software. Not „Code“, „Bot“, „Szene“, „Routine“. */
+    private val SOFTWARE_WORDS = setOf("app", "apps", "software", "webseite", "webseiten", "website", "websites", "homepage",
+        "homepages", "webapp", "webapps", "webanwendung", "webanwendungen", "internetseite", "internetseiten", "landingpage",
+        "onlineshop", "webshop", "computerspiel", "computerspiele", "videospiel", "videospiele", "handyspiel", "handyspiele",
+        "browserspiel", "browserspiele", "library", "libraries", "plugin", "plugins", "quellcode", "parser", "api", "apis",
+        "unittest", "unittests", "datenbank", "datenbanken", "server", "webserver", "backend", "frontend", "benutzeroberfläche",
+        "gui", "widget", "widgets", "shader", "chatbot", "chatbots", "taschenrechner")
+    /**
+     * Heads that are software only sometimes: a test for the class 2b, the programme of a celebration, the first page of
+     * a presentation, a method to learn words, a function through two points, a script for a play. They count after
+     * „programmiere“; after „entwickle“ only when the main clause also says software ([softwareContext]).
+     */
+    private val AMBIGUOUS_WORDS = setOf("programm", "programme", "programms", "skript", "skripte", "skripts", "script",
+        "scripte", "scripts", "anwendung", "anwendungen", "seite", "seiten", "startseite", "unterseite", "unterseiten", "spiel",
+        "spiele", "game", "games", "level", "levels", "funktion", "funktionen", "methode", "methoden", "klasse", "klassen",
+        "bibliothek", "bibliotheken", "modul", "module", "komponente", "komponenten", "algorithmus", "algorithmen",
+        "schnittstelle", "schnittstellen", "test", "tests", "oberfläche", "tool", "tools")
+    /** Of these a [DEVICE] has its own: the programme of the dishwasher, the timer function of the oven. */
+    private val DEVICE_PARTS = setOf("programm", "programme", "programms", "funktion", "funktionen", "modul", "module",
+        "level", "levels", "test", "tests", "komponente", "komponenten", "schnittstelle", "schnittstellen")
+    /** Things that are programmed but are no software („Programmiere das Programm der Spülmaschine neu“). */
+    private val DEVICE = rx("(?<![\\p{L}\\p{N}])(?:\\p{L}*(?:wasch|spül|kaffee|näh|küchen|brotback)maschinen?|geschirrspüler|" +
+        "\\p{L}*trockner|\\p{L}*ofens?|\\p{L}*herds?|mikrowellen?|\\p{L}*weckers?|\\p{L}*heizung(?:en)?|heizungs\\p{L}*|" +
+        "\\p{L}*thermostat(?:e|s|en)?|thermen?|boilers?|wärmepumpen?|\\p{L}*klimaanlagen?|fernseh\\p{L}*|tv|\\p{L}*receivers?|" +
+        "\\p{L}*radios?|\\p{L}*fernbedienung(?:en)?|(?:radio|fernseh|hand)?senders?|\\p{L}*re[ck]orders?|\\p{L}*autos?|navis?|" +
+        "navigationsgerät\\p{L}*|garagentor\\p{L}*|roll?l[aä]den|jalousien?|markisen?|\\p{L}*alarmanlagen?|licht(?:er)?|" +
+        "\\p{L}*lampen?|\\p{L}*beleuchtung|steckdosen?|(?:saug|mäh|wisch|rasen|fenster)roboter[ns]?|rasenmäher[ns]?|" +
+        "bewässerung\\p{L}*|(?:zeitschalt|armband|wand|funk|küchen)uhr(?:en)?|kühlschr[aä]nk\\p{L}*|staubsauger[ns]?|" +
+        "kaffeevollautomat(?:en)?)(?![\\p{L}\\p{N}])")
+    /** Where software runs: „ein Spiel für Android“, „eine Seite für den Browser“. */
+    private val PLATFORM = rx("(?<![\\p{L}\\p{N}])(?:android|ios|iphone|ipad|windows|linux|macos|browser|web|steam|" +
+        "playstation|xbox|nintendo|unity|unreal)(?![\\p{L}\\p{N}])")
     /** A software word right after one of these is the purpose, not the object: „einen Timer für das Spiel“. */
     private val PREPOSITIONS = setOf("für", "zu", "zum", "zur", "bei", "beim", "vom", "von", "im", "am", "an", "auf", "über",
         "nach", "mit", "ohne", "gegen", "aus", "in", "ins", "fürs", "ans", "aufs")
-    private val LANGUAGE = rx("(?<![\\p{L}\\p{N}])(?:kotlin|java|javascript|typescript|html5?|css3?|gdscript|godot[0-9]?|" +
-        "python[0-9]?|node\\.?js)(?![\\p{L}])")
+    private const val LANGUAGES = "(?:kotlin|java|javascript|typescript|html5?|css3?|gdscript|godot[0-9]?|python[0-9]?|node\\.?js)"
+    private val LANGUAGE = rx("(?<![\\p{L}\\p{N}])$LANGUAGES(?![\\p{L}])")
+    /** After „entwickle“ a language counts as the means („in Kotlin“, „mit Godot“), not as the topic („über Python“). */
+    private val IMPLEMENTED_IN = rx("(?<![\\p{L}\\p{N}])(?:in|mit)\\s+$LANGUAGES(?![\\p{L}])")
     private val ENDS_NEGATED = rx("(?<![\\p{L}\\p{N}])(?:nicht|nie|niemals)$")
+    /** „Programmiere die App nicht neu“: a negation in the main clause; „…, die nicht abstürzt“ describes the software. */
+    private val NEGATION = rx("(?<![\\p{L}\\p{N}])(?:nicht|nichts|nie|niemals|kein|keine|keinen|keinem|keiner|keines)(?![\\p{L}\\p{N}])")
 
     private val REPO_MARKER = rx("(?<![\\p{L}\\p{N}])(?:im|in|ins|vom|von|für|des|aus|am|an)\\s+(?:(?:das|dem|den|der)\\s+)?(?:github[- ])?" +
         "(?:repo|repository|repositorium|projekt|projekts)\\s+([A-Za-z0-9][A-Za-z0-9._/-]*)")
@@ -159,21 +187,44 @@ object CodingAgentOrderParser {
         val match = PROGRAM.matchEntire(text) ?: return null
         // „Jarvis, programmiere …“ is the M8 worker's sentence (ContinuumWorkerChatRouter): it keeps that route.
         if (ContinuumWorkerChatRouter.parse(spoken.trim()) != null) return null
-        val rest = match.groupValues[1].trim()
+        val programs = match.groupValues[1].startsWith("programm", ignoreCase = true)
+        val rest = match.groupValues[2].trim()
         val task = text.trimEnd('.', '!', ' ').trim()
-        if (rest.isEmpty() || NEGATED.containsMatchIn(rest) || ENDS_NEGATED.containsMatchIn(task)) return null
-        if (!namesSoftware(rest.substringBefore(',')) && !LANGUAGE.containsMatchIn(task)) return null
+        val main = rest.substringBefore(',')
+        if (rest.isEmpty() || NEGATED.containsMatchIn(rest) || ENDS_NEGATED.containsMatchIn(task) ||
+            NEGATION.containsMatchIn(main)) return null
+        // „Programmiere ich die App richtig“: a question whose mark speech recognition left out, or a statement.
+        if (words(rest).firstOrNull() == "ich") return null
+        if (!namesSoftware(main, task, programs, allowed)) return null
         return CodingAgentCommand.Order(kind(task), resolve(task, allowed, requireLocative = true), task)
     }
 
-    /** True when a word of [objectPart] is software and not only the purpose of something else. */
-    private fun namesSoftware(objectPart: String): Boolean {
-        val words = objectPart.split(Regex("\\s+")).map { it.trim('.', ',', ';', ':', '!', '„', '“', '"', '(', ')').lowercase() }
-        return words.indices.any { index ->
-            words[index].substringAfterLast('-') in SOFTWARE_WORDS &&
-                (1..2).none { back -> index - back >= 0 && words[index - back] in PREPOSITIONS }
-        }
+    /**
+     * True when the object of [main] – the main clause after the verb, a word not only the purpose of something else –
+     * is software. A word of [SOFTWARE_WORDS] always is. One of [AMBIGUOUS_WORDS] is after „programmiere“ unless it is
+     * a part of a [DEVICE] said in the sentence, and after „entwickle“ only with a [softwareContext]. Without such a
+     * word a programming language must be named: anywhere after „programmiere“, as the means after „entwickle“.
+     */
+    private fun namesSoftware(main: String, task: String, programs: Boolean, allowed: List<String>): Boolean {
+        val words = words(main)
+        val objects = words.filterIndexed { index, _ ->
+            (1..2).none { back -> index - back >= 0 && words[index - back] in PREPOSITIONS }
+        }.map { it.substringAfterLast('-') }
+        if (objects.any { it in SOFTWARE_WORDS }) return true
+        val ambiguous = objects.filter { it in AMBIGUOUS_WORDS }
+        val language = if (programs) LANGUAGE.containsMatchIn(task) else IMPLEMENTED_IN.containsMatchIn(main)
+        if (ambiguous.isEmpty()) return language
+        val context = language || softwareContext(main, words, allowed)
+        return if (programs) context || ambiguous.none { it in DEVICE_PARTS } || !DEVICE.containsMatchIn(task) else context
     }
+
+    /** The main clause says software besides an ambiguous word: a [PLATFORM], a software word, an allowed repository. */
+    private fun softwareContext(main: String, words: List<String>, allowed: List<String>): Boolean =
+        PLATFORM.containsMatchIn(main) || words.any { word -> word.split('-').any { it in SOFTWARE_WORDS } } ||
+            resolve(main, allowed, requireLocative = true) is CodingAgentRepoChoice.Named
+
+    private fun words(text: String): List<String> = text.split(Regex("\\s+"))
+        .map { it.trim('.', ',', ';', ':', '!', '?', '„', '“', '"', '(', ')').lowercase() }.filter { it.isNotEmpty() }
 
     fun kind(task: String): CodingAgentTaskKind =
         if (SECURITY_TERM.containsMatchIn(task) || (REVIEW_VERB.containsMatchIn(task) && SECURITY_NOUN.containsMatchIn(task)))

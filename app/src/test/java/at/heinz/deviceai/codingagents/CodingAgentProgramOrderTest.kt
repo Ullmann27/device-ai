@@ -32,7 +32,8 @@ class CodingAgentProgramOrderTest {
         assertEquals(CodingAgentRepoChoice.OnlyAllowed("Ullmann27/device-ai"), app.repository)
         assertEquals("CODE:ONLY:Ullmann27/device-ai", CodingAgentOrderParser.code(app))
 
-        assertEquals("Entwickle ein Spiel", order("Entwickle ein Spiel").task)
+        // Review: the bare „Entwickle ein Spiel“ may be a board game and keeps the chat (CodingAgentProgramOrderCounterTest).
+        assertEquals("Entwickle ein Computerspiel", order("Entwickle ein Computerspiel").task)
         assertEquals("Programmiere das in Kotlin", order("Programmiere das in Kotlin").task)
         assertEquals("bitte programmiere mal eine Webseite für den Sportverein",
             order("bitte programmiere mal eine Webseite für den Sportverein!").task)
