@@ -43,7 +43,11 @@ internal data class TvInput(val id: String, val label: String)
 internal object LgWebOsMessages {
     /** The SDK connects with `wss://<address>:3001`; the television's certificate is its own, not a public one. */
     const val SECURE_PORT = 3001
-    const val MAX_REPLY = 1_000_000
+    /**
+     * One reply of the television. The station list comes as one reply, and real ones reach several megabytes
+     * (openHAB's LG binding: 4 316 809 bytes on webOS 8, its limit raised to 5 MB); bounded in nesting by [HomeJson].
+     */
+    const val MAX_REPLY = 6_000_000
     const val MAX_INPUTS = 32
 
     /**

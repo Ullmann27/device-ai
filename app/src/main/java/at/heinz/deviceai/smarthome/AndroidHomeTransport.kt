@@ -25,6 +25,7 @@ import java.security.SecureRandom
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
 import javax.net.ssl.SSLContext
 
 /**
@@ -148,12 +149,20 @@ internal class AndroidHomeTransport(context: Context) : HomeTransport {
         return socket
     }
 
-    /** The WLAN the phone is in; the lane talks to the home network only through it. */
+    /**
+     * The WLAN the phone is in; the lane talks to the home network only through it. A VPN that runs over the WLAN
+     * reports the WLAN's transport as well (Android adds the transports of a VPN's underlying networks to its
+     * capabilities, `Vpn.applyUnderlyingCapabilities`), so Wi-Fi alone could pick the tunnel: the search, the wake-up
+     * packet and the television connection would then go into the VPN instead of the home network.
+     */
     @Suppress("DEPRECATION")
     private fun wlan(): Network {
         val connectivity = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
         return connectivity.allNetworks.firstOrNull { network ->
-            connectivity.getNetworkCapabilities(network)?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
+            connectivity.getNetworkCapabilities(network)?.let { capabilities ->
+                capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) &&
+                    !capabilities.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
+            } == true
         } ?: throw NoWlanException()
     }
 
@@ -172,12 +181,16 @@ internal class AndroidHomeTransport(context: Context) : HomeTransport {
     private class OkHomeSocket(private val client: OkHttpClient, request: Request, private val trust: HomeCertificatePin,
                                timeoutMillis: Long) : HomeSocket {
         private val inbox = LinkedBlockingQueue<HomeSocketEvent>(MAX_QUEUED)
+        /** Characters of the texts waiting in [inbox]: a device that sends faster than the lane reads cannot fill the memory. */
+        private val waiting = AtomicLong()
         private val opened = CountDownLatch(1)
         @Volatile private var failure: Throwable? = null
         private val socket: WebSocket = client.newWebSocket(request, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) = opened.countDown()
             override fun onMessage(webSocket: WebSocket, text: String) {
-                if (text.length <= MAX_TEXT) inbox.offer(HomeSocketEvent.Text(text))
+                val size = text.length.toLong()
+                if (size > MAX_TEXT) return
+                if (waiting.addAndGet(size) > MAX_WAITING || !inbox.offer(HomeSocketEvent.Text(text))) waiting.addAndGet(-size)
             }
             override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
                 inbox.offer(HomeSocketEvent.Closed("vom Gerät geschlossen ($code)"))
@@ -202,8 +215,11 @@ internal class AndroidHomeTransport(context: Context) : HomeTransport {
 
         override val certificatePin: String? get() = trust.seen
         override fun send(text: String): Boolean = socket.send(text)
-        override fun receive(timeoutMillis: Long): HomeSocketEvent =
-            inbox.poll(timeoutMillis.coerceIn(0, 120_000), TimeUnit.MILLISECONDS) ?: HomeSocketEvent.Quiet
+        override fun receive(timeoutMillis: Long): HomeSocketEvent {
+            val event = inbox.poll(timeoutMillis.coerceIn(0, 120_000), TimeUnit.MILLISECONDS) ?: return HomeSocketEvent.Quiet
+            if (event is HomeSocketEvent.Text) waiting.addAndGet(-event.text.length.toLong())
+            return event
+        }
 
         /** Closes after what was sent has left: OkHttp sends the close frame behind the queued messages. */
         override fun close() {
@@ -223,7 +239,14 @@ internal class AndroidHomeTransport(context: Context) : HomeTransport {
     companion object {
         private const val MAX_ANSWERS = 128
         private const val MAX_QUEUED = 256
-        private const val MAX_TEXT = 256_000
+        /**
+         * One text message from a device. An LG television sends its whole station list as one message, and real ones
+         * reach several megabytes (openHAB's LG binding met 4 316 809 bytes on webOS 8 and raised its limit to 5 MB).
+         * Not lower than what [LgWebOsMessages.reply] reads. OkHttp has read the message when it is checked here.
+         */
+        internal const val MAX_TEXT = 6_000_000
+        /** All texts waiting for the work lane together. */
+        private const val MAX_WAITING = 12_000_000L
         private const val CLOSE_WAIT_MILLIS = 2_000L
     }
 }
