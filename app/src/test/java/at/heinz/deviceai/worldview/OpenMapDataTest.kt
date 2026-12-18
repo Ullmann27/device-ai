@@ -370,4 +370,98 @@ class OpenMapDataTest {
         assertEquals("48.2082,16.3738|500|*", ShopSearch.cacheKey(vienna, 500, null))
         assertEquals("48.2082,16.3738|5000|PHARMACY", ShopSearch.cacheKey(vienna, 80_000, ShopCategory.PHARMACY))
     }
+
+    // ── second wave ────────────────────────────────────────────────────────────────────────────────────────
+
+    @Test fun `a deeply nested answer is refused before Android's reader can run out of stack`() {
+        val deep = "[".repeat(5_000) + "]".repeat(5_000)
+        assertThrows(OpenMapFormatException::class.java) { PlaceSearch.parse(deep) }
+        val deepObject = "{\"elements\":" + "[".repeat(5_000) + "]".repeat(5_000) + "}"
+        assertThrows(OpenMapFormatException::class.java) { ShopSearch.parse(deepObject, vienna) }
+        // Brackets inside a text do not count, and the ordinary answers are far from the limit.
+        assertTrue(WorldText.nestingWithin("[{\"name\":\"" + "[".repeat(100) + "\\\"\"}]", WorldText.MAX_JSON_DEPTH))
+        assertEquals(1, PlaceSearch.parse(legoland).size)
+        assertFalse(WorldText.nestingWithin("[".repeat(WorldText.MAX_JSON_DEPTH + 1), WorldText.MAX_JSON_DEPTH))
+        assertTrue(WorldText.nestingWithin("[".repeat(WorldText.MAX_JSON_DEPTH) + "]".repeat(WorldText.MAX_JSON_DEPTH), WorldText.MAX_JSON_DEPTH))
+    }
+
+    @Test fun `Sankt and St are the same word of a name`() {
+        val stPoelten = WorldPlace("St. Pölten", GeoPoint(48.2047, 15.6256))
+        assertEquals(listOf(stPoelten), PlaceSearch.matching("Sankt Pölten", listOf(stPoelten)))
+        assertEquals(1, PlaceSearch.matching("St. Pölten", listOf(WorldPlace("Sankt Pölten", GeoPoint(48.2047, 15.6256)))).size)
+        assertEquals(1, PlaceSearch.matching("Sankt Anton am Arlberg", listOf(WorldPlace("St. Anton am Arlberg", GeoPoint(47.13, 10.27)))).size)
+        // Only as a word of its own: "Sanktuarium" stays what it is.
+        assertTrue(PlaceSearch.matching("Sanktuarium", listOf(WorldPlace("Stuarium", vienna))).isEmpty())
+    }
+
+    @Test fun `the same name close by is one place and far away another`() {
+        val city = WorldPlace("Paris", GeoPoint(48.8535, 2.3484))
+        val boundary = WorldPlace("Paris", GeoPoint(48.8589, 2.3200))
+        val texas = WorldPlace("Paris", GeoPoint(33.6609, -95.5555))
+        assertEquals(listOf(city, texas), PlaceSearch.distinct(listOf(city, boundary, texas)))
+        assertEquals(listOf(city), PlaceSearch.distinct(listOf(city, city)))
+        assertEquals(2, PlaceSearch.distinct(listOf(city, WorldPlace("Paris Plage", GeoPoint(48.8536, 2.3485)))).size)
+    }
+
+    private fun shops(count: Int, cut: Boolean = false, remark: String? = null) =
+        NearbyShops((1..count).map { NearbyShop("Laden $it", "supermarket", vienna, PostalAddress(), it * 100.0, "node", it.toLong()) },
+            truncated = cut, remark = remark, cutByServer = cut)
+
+    @Test fun `the nearest is searched wider when nothing is found and narrower when the server cut its answer`() {
+        // Nothing within 500 m: 2 km, then 5 km, then the answer.
+        assertEquals(2_000, ShopSearch.nextRadius(listOf(500), shops(0), nearestOnly = true))
+        assertEquals(5_000, ShopSearch.nextRadius(listOf(500, 2_000), shops(0), nearestOnly = true))
+        assertNull(ShopSearch.nextRadius(listOf(500, 2_000, 5_000), shops(0), nearestOnly = true))
+        // Something found: that is the answer.
+        assertNull(ShopSearch.nextRadius(listOf(500), shops(3), nearestOnly = true))
+        // The server cut its answer by id: a third of the circle, never below the smallest.
+        assertEquals(166, ShopSearch.nextRadius(listOf(500), shops(80, cut = true), nearestOnly = true))
+        assertEquals(ShopSearch.MIN_RADIUS, ShopSearch.nextRadius(listOf(500, 120), shops(80, cut = true), nearestOnly = true))
+        assertNull(ShopSearch.nextRadius(listOf(ShopSearch.MIN_RADIUS), shops(80, cut = true), nearestOnly = true))
+        // After narrowing, an empty smaller circle is not widened again.
+        assertNull(ShopSearch.nextRadius(listOf(500, 166), shops(0), nearestOnly = true))
+        // A list of shops around is one query; an unfinished answer ends the search.
+        assertNull(ShopSearch.nextRadius(listOf(500), shops(0), nearestOnly = false))
+        assertNull(ShopSearch.nextRadius(listOf(500), shops(0, remark = "runtime error: Query timed out"), nearestOnly = true))
+        assertNull(ShopSearch.nextRadius(emptyList(), shops(0), nearestOnly = true))
+    }
+
+    @Test fun `the answer is the last query that holds a shop`() {
+        val wide = 500 to shops(80, cut = true)
+        val narrowEmpty = 166 to shops(0)
+        val narrow = 166 to shops(2)
+        assertEquals(wide, ShopSearch.best(listOf(wide, narrowEmpty)))
+        assertEquals(narrow, ShopSearch.best(listOf(wide, narrow)))
+        assertEquals(narrowEmpty, ShopSearch.best(listOf(500 to shops(0), narrowEmpty)))
+        assertNull(ShopSearch.best(emptyList()))
+    }
+
+    @Test fun `a cut answer and an unfinished one are told apart`() {
+        val elements = (1..ShopSearch.SERVER_LIMIT).map { index ->
+            node(index.toLong(), 48.2082 + index * 0.0005, 16.3738, JSONObject().put("name", "Laden $index").put("shop", "clothes"))
+        }
+        val full = ShopSearch.parse(answer(*elements.toTypedArray()), vienna)
+        assertTrue(full.cutByServer)
+        assertFalse(full.incomplete)
+        val few = ShopSearch.parse(answer(*elements.take(ShopSearch.MAX_SHOPS + 5).toTypedArray()), vienna)
+        assertTrue(few.truncated)
+        assertFalse(few.cutByServer)
+        val timedOut = ShopSearch.parse(JSONObject().put("elements", JSONArray()).put("remark",
+            "runtime error: Query timed out in \"query\" at line 1 after 16 seconds.").toString(), vienna)
+        assertTrue(timedOut.incomplete)
+    }
+
+    @Test fun `the own position leaves the device rounded to about a hundred metres`() {
+        val exact = GeoPoint(48.208_174_3, 16.373_819_9)
+        val sent = exact.coarse()
+        assertEquals(GeoPoint(48.208, 16.374), sent)
+        assertTrue(exact.distanceTo(sent) <= GeoPoint.COARSE_ERROR_METRES)
+        // Anywhere on the Earth the rounding stays within the bound, also at the edges of the range.
+        for (lat in listOf(-89.9996, -45.0004, 0.0005, 12.3456789, 89.9995))
+            for (lon in listOf(-179.9996, -0.0005, 16.3735, 179.9995)) {
+                val point = GeoPoint(lat, lon)
+                assertTrue("$lat $lon", point.distanceTo(point.coarse()) <= GeoPoint.COARSE_ERROR_METRES)
+            }
+        assertEquals("48.2080", sent.latitudeText())
+    }
 }

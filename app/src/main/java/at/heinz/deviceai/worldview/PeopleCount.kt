@@ -71,8 +71,15 @@ internal object PeopleCount {
         require(minScore.isFinite() && minScore in 0.05..0.99) { "minScore out of range" }
         require(maxOverlap.isFinite() && maxOverlap in 0.1..0.9) { "maxOverlap out of range" }
         val order = compareByDescending<PersonBox> { it.score }.thenBy { it.top }.thenBy { it.left }.thenBy { it.bottom }.thenBy { it.right }
-        val candidates = detections.asSequence().take(MAX_DETECTIONS * 4).mapNotNull(::clean).filter { it.score >= minScore }
-            .sortedWith(order).take(MAX_DETECTIONS).toList()
+        // The most confident [MAX_DETECTIONS] of ALL detections: a bounded heap whose head is the weakest kept one, so
+        // a confident rectangle late in a long list is never cut off before the choice.
+        val strongest = java.util.PriorityQueue(MAX_DETECTIONS + 1, order.reversed())
+        for (box in detections) {
+            val cleaned = clean(box)?.takeIf { it.score >= minScore } ?: continue
+            strongest.add(cleaned)
+            if (strongest.size > MAX_DETECTIONS) strongest.poll()
+        }
+        val candidates = strongest.sortedWith(order)
         val kept = ArrayList<PersonBox>()
         var beyond = false
         for (box in candidates) {

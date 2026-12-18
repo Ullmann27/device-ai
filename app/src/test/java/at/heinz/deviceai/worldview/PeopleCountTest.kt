@@ -185,4 +185,13 @@ class PeopleCountTest {
         assertEquals(PeopleCount.MAX_PEOPLE, many.getJSONArray("boxes").length())
         assertTrue(many.getBoolean("atLeast"))
     }
+
+    @Test fun `a confident person late in a long list is not cut off before the choice`() {
+        // More weak detections than are looked at, all on one spot, and then one clear person elsewhere.
+        val weak = List(PeopleCount.MAX_DETECTIONS * 5) { PersonBox(0.10, 0.10, 0.20, 0.50, 0.40) }
+        val late = PersonBox(0.70, 0.20, 0.80, 0.60, 0.97)
+        val result = PeopleCount.count(weak + late)
+        assertEquals(2, result.count)
+        assertEquals(late, result.boxes.first())
+    }
 }

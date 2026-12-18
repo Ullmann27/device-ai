@@ -248,4 +248,56 @@ class WorldQuestionsTest {
         assertEquals(WorldQuestion.WhereIs("McDonald's", "Linz", wantsStreet = false), parse("Wo ist der McDonald's in Linz"))
         assertEquals(WorldQuestion.WhereIs("C&A", "Wels", wantsStreet = false), parse("Wo ist C&A in Wels"))
     }
+
+    // ── second wave ────────────────────────────────────────────────────────────────────────────────────────
+
+    /** Sentences of review 069 that were wrongly taken as places, and more of their kind. */
+    @Test fun `everyday sentences about a law, an advantage or help are no places`() {
+        for (text in listOf("Wo steht das im Gesetz", "Wo liegt der Vorteil", "Wo finde ich Hilfe", "Wie sieht es im Verfahren aus",
+            "Wie sieht es bei den Terminen aus", "Zeig mir die Kamera im Vorzimmer", "Öffne die Kamera im Porträtmodus",
+            "Wo liegt das Problem", "Wo liegt der Unterschied", "Wo steht das in der Akte", "Wo ist der Haken an der Sache",
+            "Wie sieht es mit dem Antrag aus", "Wie schaut es mit der Frist aus", "Wo liegt der Fehler", "Wo ist die Lösung",
+            "Wie sieht es im Schlafzimmer aus", "Wo ist der Sinn", "Wo liegt der Grund", "Wie sieht es mit den Akten aus",
+            "Wo finde ich die Antwort", "Wo steht das", "Wo steht das im Vertrag", "Wo ist der Zusammenhang",
+            "Wie sieht es in der Angelegenheit aus", "Zeig mir die Kamera im Nachtmodus", "Wo ist der Ordner"))
+            assertNull(text, parse(text))
+    }
+
+    @Test fun `the sentences named for the neighbouring areas of wave 3 are not taken`() {
+        for (text in listOf("Ruf Anna an", "Schreib Anna auf WhatsApp, dass ich später komme", "Fass mir die Nachrichten zusammen",
+            "Schalte den Fernseher im Wohnzimmer ein", "Wie ist das Wetter morgen in Linz", "Was steht morgen im Kalender",
+            "Spiel Musik von Rammstein", "Spiel das neueste Video von Rammstein auf YouTube", "Navigiere nach Linz",
+            "Starte die Navigation zum Legoland", "Wie viel Sprit hat das Auto", "Öffne die Akte", "Erstelle ein Word-Dokument",
+            "Schreib mir ein Programm in Kotlin", "Zeig den Avatar ganz", "Wie sieht es im Code aus", "Welche Termine habe ich morgen"))
+            assertNull(text, parse(text))
+    }
+
+    @Test fun `real names that hold a joining word stay places`() {
+        assertEquals(WorldQuestion.WhereIs("Los Angeles", null, false), parse("Wo liegt Los Angeles"))
+        assertEquals(WorldQuestion.WhereIs("Frankfurt an der Oder", null, false), parse("Wo liegt Frankfurt an der Oder"))
+        assertEquals(WorldQuestion.WhereIs("Rothenburg ob der Tauber", null, false), parse("Wo liegt Rothenburg ob der Tauber"))
+        assertEquals(WorldQuestion.WhereIs("Bosnien und Herzegowina", null, false), parse("Wo liegt Bosnien und Herzegowina"))
+        assertEquals(WorldQuestion.WhereIs("Weil am Rhein", null, false), parse("Wo liegt Weil am Rhein"))
+        assertEquals(WorldQuestion.LiveView("Los Angeles", explicitCamera = true), parse("Zeig mir eine Webcam in Los Angeles"))
+        // Written in lower case the same words join clauses, and the sentence is none of this area.
+        for (text in listOf("Wo liegt los angeles", "Wo ist Wien und was ist dort los", "Wo ist das und warum",
+            "Wo ist Wien oder Graz", "Wo liegt bosnien und herzegowina", "Wo ist Linz weil ich hin will"))
+            assertNull(text, parse(text))
+    }
+
+    @Test fun `the answer to where to search is a place or nothing`() {
+        assertEquals("Linz", WorldQuestions.placeAnswer("In Linz"))
+        assertEquals("Linz", WorldQuestions.placeAnswer("Linz"))
+        assertEquals("Linz", WorldQuestions.placeAnswer("Linz."))
+        assertEquals("Graz", WorldQuestions.placeAnswer("Such in Graz"))
+        assertEquals("Wels", WorldQuestions.placeAnswer("In der Nähe von Wels"))
+        assertEquals("St. Pölten", WorldQuestions.placeAnswer("St. Pölten"))
+        assertEquals("Frankfurt am Main", WorldQuestions.placeAnswer("Frankfurt am Main"))
+        assertEquals("Stephansplatz", WorldQuestions.placeAnswer("Dann am Stephansplatz"))
+        assertEquals("Mariahilfer Straße", WorldQuestions.placeAnswer("In der Mariahilfer Straße"))
+        for (text in listOf("Ruf Anna an", "Wie spät ist es", "Nein", "Ja", "Egal", "linz", "Spiel Musik", "Lass es",
+            "Zeig mir das Wetter", "Im Wohnzimmer", "In meiner Wohnung", "Danke", "Wo ist der nächste Supermarkt",
+            "Erzähl mir was über Linz", "Ich weiß es nicht", "Wien ist schön im Winter und im Sommer", ""))
+            assertNull(text, WorldQuestions.placeAnswer(text))
+    }
 }

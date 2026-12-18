@@ -207,4 +207,16 @@ class CameraSourcesTest {
         assertNull(CameraSources.ageText(-1))
         assertEquals("vor 106751991167 Tagen", CameraSources.ageText(Long.MAX_VALUE))
     }
+
+    @Test fun `the search in YouTube's own app carries only the place's name`() {
+        val search = CameraSources.appSearch("Peru")!!
+        assertEquals(CameraProviders.YOUTUBE_LIVE, search.provider)
+        assertEquals("Peru live webcam", search.words)
+        assertEquals("Rio de Janeiro live webcam", CameraSources.appSearch("  Rio   de Janeiro ")!!.words)
+        // A name of brackets or of one letter leaves nothing to search for; markup never goes along.
+        assertNull(CameraSources.appSearch("[[ ]]"))
+        assertNull(CameraSources.appSearch("x"))
+        assertFalse(CameraSources.appSearch("Lima <b>|</b>")!!.words.contains("<"))
+        assertTrue(CameraSources.appSearch("y".repeat(500))!!.words.length <= 60 + " live webcam".length)
+    }
 }
