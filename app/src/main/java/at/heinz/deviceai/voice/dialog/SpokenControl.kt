@@ -1,5 +1,6 @@
 package at.heinz.deviceai.voice.dialog
 
+import at.heinz.deviceai.voice.VoiceCommands
 import java.util.Locale
 
 /**
@@ -14,6 +15,13 @@ import java.util.Locale
  * ends the answer but keeps the conversation ([Control.HALT]), "Gespräch beenden" ends it ([Control.END]),
  * "Pause" rests it ([Control.REST]) and "Warte" only asks for patience ([Control.WAIT]); today "warte" pauses the
  * mode until the next tap.
+ *
+ * "Sprich lauter"/"Sprich leiser" ([Control.LOUDER], [Control.QUIETER]) name the speaking and mean the assistant's
+ * own voice. A bare "lauter" is NOT taken: right after "Schalte den Fernseher ein" it is the television's (smarthome
+ * follow-up); "Mach die Musik lauter", "Fernseher leiser", "Musik weiter", "spiel weiter" name what is meant and stay
+ * with the media, home and car areas. "Weiter" is no control of the dialogue either: it is a request for the normal
+ * path, which resumes the interrupted reply ([at.heinz.deviceai.voice.VoiceCommands]); [resumes] only tells the
+ * dialogue that such a whole utterance needs no thinking pause.
  */
 object SpokenControl {
     enum class Control {
@@ -25,6 +33,10 @@ object SpokenControl {
         REST,
         /** The owner needs time: stay patient, decide nothing yet. */
         WAIT,
+        /** Speak louder. */
+        LOUDER,
+        /** Speak more quietly. */
+        QUIETER,
     }
 
     /** Answer to "War das schon alles?" and to a read-back; every question of this package is worded so that
@@ -50,6 +62,19 @@ object SpokenControl {
     private val wait = setOf("warte", "warte kurz", "kurz warten", "moment", "einen moment", "moment noch", "sekunde",
         "eine sekunde", "augenblick", "einen augenblick", "lass mich überlegen", "lass mich kurz überlegen",
         "ich überlege", "ich überlege noch", "ich muss überlegen", "ich muss kurz überlegen")
+    // Only forms that name the speaking: a bare „lauter“ right after „Schalte den Fernseher ein“ is the television's
+    // (smarthome follow-up), „Mach die Musik lauter“ is the media area's.
+    private val louder = setOf("sprich lauter", "rede lauter", "red lauter", "lauter sprechen", "lauter reden",
+        "sprich etwas lauter", "sprich ein bisschen lauter", "sprich ein wenig lauter", "sprich mal lauter",
+        "sprich noch lauter", "sprich noch etwas lauter", "kannst du lauter sprechen", "kannst du etwas lauter sprechen",
+        "sprich bitte lauter", "sprich bitte etwas lauter", "rede bitte lauter", "kannst du bitte lauter sprechen",
+        "ich hör dich nicht", "ich höre dich nicht", "ich hör dich kaum", "ich höre dich kaum",
+        "ich kann dich nicht hören", "ich kann dich kaum hören")
+    private val quieter = setOf("sprich leiser", "rede leiser", "red leiser", "leiser sprechen", "leiser reden",
+        "sprich etwas leiser", "sprich ein bisschen leiser", "sprich ein wenig leiser", "sprich mal leiser",
+        "sprich noch leiser", "sprich noch etwas leiser", "kannst du leiser sprechen", "kannst du etwas leiser sprechen",
+        "sprich bitte leiser", "sprich bitte etwas leiser", "rede bitte leiser", "kannst du bitte leiser sprechen",
+        "sprich nicht so laut", "du bist zu laut", "du sprichst zu laut")
 
     private val done = setOf("ja", "ja das war alles", "das war alles", "das wars", "das war s", "ja das wars",
         "ja das war s", "fertig", "ja fertig", "passt", "ja passt", "genau", "ja genau", "richtig", "ja richtig",
@@ -70,9 +95,18 @@ object SpokenControl {
             in end -> Control.END
             in rest -> Control.REST
             in wait -> Control.WAIT
+            in louder -> Control.LOUDER
+            in quieter -> Control.QUIETER
             else -> null
         }
     }
+
+    /**
+     * The whole utterance is "weiter" in exactly the words of [VoiceCommands] ("weiter", "sprich weiter", "lies
+     * weiter" …), optionally with a courtesy word or the name in front. Not a control: the normal path carries it out.
+     */
+    fun resumes(text: String, names: Set<String> = DEFAULT_NAMES): Boolean =
+        normalize(text, names)?.let { it in VoiceCommands.resumePhrases } == true
 
     /** Only meaningful right after one of this package's yes/no questions; the caller decides that. */
     fun parseAnswer(text: String, names: Set<String> = DEFAULT_NAMES): Answer? {
