@@ -566,6 +566,12 @@ class Command03HoloDeck(open: Boolean = true) {
     @Synchronized fun snapshot(sessionId: String): JSONObject {
         val mine = session == sessionId
         val scene = if (mine) visible() else Scene()
+        // The window of a computer task must be seen: the page confirms its live picture as visible before any input,
+        // and a covered picture stops the task at once. So it takes the large screen from a hologram that only stands
+        // from an earlier turn; that hologram comes back when the window leaves. This answer's own displays and steps
+        // still stand in front of it.
+        if (panel?.optString("kind") == COMPUTER && scene.big != null && scene.big === standing && scene.acts.isEmpty())
+            scene.big = null
         val displays = JSONArray()
         Command03HoloScript.SLOTS.forEach { slot -> scene.displays[slot]?.let { displays.put(display(it)) } }
         val queue = JSONArray()
@@ -692,6 +698,8 @@ class Command03HoloDeck(open: Boolean = true) {
         private val VIDEO_STATES = setOf("READY", "LOADING", "PLAYING", "PAUSED", "ERROR")
         /** The display kinds an area lane may stand on the large screen. */
         val PANEL_KINDS = setOf("navigation", "computer")
+        /** The instrument whose live picture has to be seen while its task works (see [snapshot]). */
+        private const val COMPUTER = "computer"
     }
 }
 

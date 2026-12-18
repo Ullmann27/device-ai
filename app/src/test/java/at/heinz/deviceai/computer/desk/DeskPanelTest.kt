@@ -1,6 +1,8 @@
 package at.heinz.deviceai.computer.desk
 
 import at.heinz.deviceai.ui.Command03HoloDeck
+import at.heinz.deviceai.ui.Command03HoloScene
+import at.heinz.deviceai.ui.Command03HoloScript
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -84,6 +86,35 @@ class DeskPanelTest {
         val other = jpeg.copyOf().also { it[3] = 9 }
         assertEquals(DeskPanel.digest(jpeg), DeskPanel.digest(jpeg.copyOf()))
         assertNotEquals(DeskPanel.digest(jpeg), DeskPanel.digest(other))
+    }
+
+    @Test fun theComputerWindowTakesTheLargeScreenFromAHologramOfAnEarlierTurnOnly() {
+        // Gegenprüfung: a hologram standing from the question before kept the window off the stage, so the live picture
+        // lay under the room, was reported hidden and the task stopped before its first input, without a word.
+        val deck = Command03HoloDeck()
+        fun hologram(title: String) = Command03HoloScript.Cue(Command03HoloScene.SCENE, 0.0,
+            JSONObject().put("kind", "scene").put("title", title).put("parts", org.json.JSONArray()).toString())
+        assertTrue(deck.present("s", "Zeig mir einen Motor", listOf(hologram("Motor")), staged = false, finished = true))
+        deck.beginTurn("s")
+        assertEquals("scene", deck.snapshot("s").getString("mode"))
+        assertTrue(deck.panel(DeskPanel.display("Beispiel-App", DeskStatus.FREIGABE, "Wartet auf deine Freigabe")))
+        val during = deck.snapshot("s")
+        assertEquals("big", during.getString("mode"))
+        assertEquals("computer", during.getJSONObject("big").getString("kind"))
+        // The hologram is not gone: it stands again once the window leaves.
+        assertTrue(deck.clearPanel(DeskPanel.KIND))
+        val after = deck.snapshot("s")
+        assertEquals("scene", after.getString("mode"))
+        assertEquals("Motor", after.getJSONObject("big").getString("title"))
+        // This answer's own hologram stays in front of the window, as before; so does a navigation instrument's rule.
+        assertTrue(deck.panel(DeskPanel.display("Beispiel-App", DeskStatus.LIVE)))
+        deck.present("s", "Und ein Getriebe", listOf(hologram("Getriebe")), staged = false, finished = true)
+        assertEquals("Getriebe", deck.snapshot("s").getJSONObject("big").getString("title"))
+        val other = Command03HoloDeck()
+        other.present("s", "Zeig mir einen Motor", listOf(hologram("Motor")), staged = false, finished = true)
+        other.beginTurn("s")
+        other.panel(JSONObject().put("kind", "navigation").put("title", "Navigation"))
+        assertEquals("scene", other.snapshot("s").getString("mode"))
     }
 
     @Test fun clearingTheComputerWindowLeavesAnotherAreasInstrument() {
