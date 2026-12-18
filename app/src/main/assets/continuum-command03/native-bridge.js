@@ -2716,6 +2716,29 @@
   function renderHolo(state) {
     window.ContinuumHolo?.apply(state.holo ?? null,holoSurroundings(state));
   }
+  // ───────── Avatar · head or whole figure (record "figure" of Android's figure lane) ─────────
+  // {mode:'head'|'body', reason, clip:{file,name,loop,seconds,bytes,sha256}|null, …} (AvatarPresentationDirector).
+  // The head gives way only while the stage's figure drawer (window.ContinuumFigure, not built yet) takes the record:
+  // show(record) answers true while it draws the whole figure, hide() ends it. Without the drawer the head stays,
+  // whatever the record says. The drawer plays a clip as its own `loop` says – a pointing occasion may carry the
+  // looping explain clip in its place, so the occasion never decides how a clip plays.
+  const figureModes = Object.freeze({head:true,body:true});
+  let figureShown = 'head';
+  function renderFigure(state) {
+    const record = state.figure, drawer = window.ContinuumFigure;
+    const valid = !!record && typeof record==='object' && own(figureModes,record.mode);
+    let body = false;
+    if(valid && record.mode==='body' && typeof drawer?.show==='function') {
+      try {body = drawer.show(record)===true;}
+      catch(_) {body = false;}
+    }
+    if(!body && figureShown==='body' && typeof drawer?.hide==='function') {
+      try {drawer.hide();}
+      catch(_) {/* the head is back either way */}
+    }
+    figureShown = body ? 'body' : 'head';
+    if(document.body.dataset.figure!==figureShown)document.body.dataset.figure = figureShown;
+  }
   if(typeof document.createElement==='function' && document.head && !document.querySelector('script[data-holo-deck]')) {
     const sheet=document.createElement('link');sheet.rel='stylesheet';sheet.href='holo-deck.css';
     // The hologram drawer (holo-scene.js) belongs to the deck: it draws the scenes an answer describes for itself.
@@ -2807,6 +2830,7 @@
     renderTactical(state);
     renderScene(state);
     renderHolo(state);
+    renderFigure(state);
     if(landed) {
       // Shown where it happened for a short while; the list below the monitor keeps it.
       marker={sequence:landed.sequence};
