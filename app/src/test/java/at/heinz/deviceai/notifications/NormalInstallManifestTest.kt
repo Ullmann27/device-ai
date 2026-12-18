@@ -52,7 +52,36 @@ class NormalInstallManifestTest {
             "android.permission.READ_CALENDAR",
             // Added deliberately for Continuum Navigation (18.12.2026), see locationIsAddedOnlyForTheNavigationInFront.
             "android.permission.ACCESS_FINE_LOCATION", "android.permission.ACCESS_COARSE_LOCATION",
+            // Added deliberately for Zuhause (18.12.2026), see wifiMulticastIsTheOnlyPermissionAddedForTheHomeLane.
+            "android.permission.CHANGE_WIFI_MULTICAST_STATE",
             "com.termux.permission.RUN_COMMAND"))
+    }
+
+    /**
+     * Zuhause („Such meine Geräte im WLAN“, „Schalte den Fernseher ein“, owner decision 18.12.2026): Android filters
+     * multicast in the WLAN unless an app holds a WifiManager.MulticastLock, which needs CHANGE_WIFI_MULTICAST_STATE –
+     * a normal permission granted at install, without a dialog (protection level „normal“ in Android's platform
+     * manifest). The lane holds the lock only for one search. No location, no nearby-devices and no Wi-Fi state
+     * permission comes with it: SSDP answers carry the sender's address, and sockets are bound to the WLAN through
+     * ConnectivityManager (ACCESS_NETWORK_STATE, already declared).
+     */
+    @Test fun wifiMulticastIsTheOnlyPermissionAddedForTheHomeLane() {
+        val manifest = source("src/main/AndroidManifest.xml").replace(Regex("<!--[\\s\\S]*?-->"), "")
+        val declared = Regex("<uses-permission\\s+android:name=\"([^\"]+)\"").findAll(manifest).map { it.groupValues[1] }.toList()
+        assertTrue(declared.count { it == "android.permission.CHANGE_WIFI_MULTICAST_STATE" } == 1)
+        listOf("ACCESS_WIFI_STATE", "CHANGE_WIFI_STATE", "NEARBY_WIFI_DEVICES",
+            "ACCESS_BACKGROUND_LOCATION", "BLUETOOTH_SCAN", "BLUETOOTH_CONNECT").forEach {
+            assertFalse(it, declared.contains("android.permission.$it"))
+        }
+        // ACCESS_FINE_LOCATION / ACCESS_COARSE_LOCATION are declared for the navigation (see
+        // locationIsAddedOnlyForTheNavigationInFront); the home lane itself never asks for a location.
+        val transport = source("src/main/java/at/heinz/deviceai/smarthome/AndroidHomeTransport.kt")
+        listOf("ACCESS_FINE_LOCATION", "ACCESS_COARSE_LOCATION", "LocationManager").forEach {
+            assertFalse(it, transport.contains(it))
+        }
+        // The lock is taken and released within one search; nothing listens in the background.
+        assertTrue(transport.contains("createMulticastLock") && transport.contains("lock.release()"))
+        assertTrue(transport.contains("setReferenceCounted(false)"))
     }
 
     /**

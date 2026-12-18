@@ -42,9 +42,13 @@ internal object SsdpMessages {
     private const val MAX_LINE = 1_024
     private val TARGET = Regex("[A-Za-z0-9][A-Za-z0-9:._-]{0,127}")
 
+    /** The control point's friendly name, sent as CPFN.UPNP.ORG; a plain product word, never the owner's name. */
+    const val CONTROL_POINT_NAME = "Continuum"
+
     /**
      * The multicast M-SEARCH for [target] (a search target such as [ALL] or a device or service URN). [mxSeconds] is
-     * the time devices may spread their answers over; the specification requires 1 to 5.
+     * the time devices may spread their answers over; the specification requires 1 to 5. UPnP 2.0 (clause 1.3.2)
+     * lists CPFN.UPNP.ORG as required for the multicast search; devices of the 1.x form ignore the unknown field.
      */
     fun search(target: String, mxSeconds: Int = 2): ByteArray {
         require(TARGET.matches(target)) { "Not a search target." }
@@ -54,6 +58,7 @@ internal object SsdpMessages {
             "MAN: \"ssdp:discover\"\r\n" +
             "MX: $mxSeconds\r\n" +
             "ST: $target\r\n" +
+            "CPFN.UPNP.ORG: $CONTROL_POINT_NAME\r\n" +
             "\r\n").toByteArray(Charsets.US_ASCII)
     }
 
@@ -68,8 +73,9 @@ internal object SsdpMessages {
         val text = StringBuilder(length)
         for (index in 0 until length) {
             val value = datagram[index].toInt() and 0xFF
-            // Header text is ASCII; a control byte other than CR, LF and TAB has no place in it.
-            if (value == 0x7F || (value < 0x20 && value != 0x0D && value != 0x0A && value != 0x09)) return null
+            // Header text is ASCII; a control byte other than CR, LF and TAB – including the C1 range 0x80–0x9F –
+            // has no place in it.
+            if (value == 0x7F || value in 0x80..0x9F || (value < 0x20 && value != 0x0D && value != 0x0A && value != 0x09)) return null
             text.append(value.toChar())
         }
         val lines = text.split('\n').map { it.removeSuffix("\r") }

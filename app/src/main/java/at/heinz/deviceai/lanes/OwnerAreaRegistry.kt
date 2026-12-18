@@ -8,5 +8,6 @@ internal object OwnerAreaRegistry {
     fun lanes(host: OwnerAreaHost): List<OwnerAreaLane> = buildList {
         // Areas add their lane here, one line each, e.g.: add(at.heinz.deviceai.phone.OwnerPhoneLane(host))
         add(at.heinz.deviceai.navigation.OwnerNavigationLane(host))
+        add(at.heinz.deviceai.smarthome.OwnerHomeLane(host))
     }
 }

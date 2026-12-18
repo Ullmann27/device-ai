@@ -18,6 +18,11 @@ internal enum class HomeAdapter(val label: String) {
     LG_WEBOS("LG webOS"),
     /** Sony BRAVIA Simple IP Control: has no announcement of its own; the owner names the television. */
     SONY_SIMPLE_IP("Sony BRAVIA"),
+    /**
+     * Samsung Tizen (2016 on): announced as `urn:samsung.com:device:RemoteControlReceiver:1` (Home Assistant core,
+     * samsungtv manifest, Apache-2.0); remote control over the WebSocket channel `samsung.remote.control`.
+     */
+    SAMSUNG_TIZEN("Samsung"),
     /** Roku External Control Protocol: announced as `roku:ecp` (Roku developer documentation). */
     ROKU_ECP("Roku"),
     /** Home Assistant: announced as `_home-assistant._tcp` (Home Assistant core, zeroconf). */
@@ -47,6 +52,7 @@ internal data class HomeDevice(
 internal object HomeDeviceCatalog {
     const val MAX_DEVICES = 64
     const val LG_SECOND_SCREEN = "urn:lge-com:service:webos-second-screen:1"
+    const val SAMSUNG_REMOTE = "urn:samsung.com:device:RemoteControlReceiver:1"
     const val ROKU_TARGET = "roku:ecp"
     const val MEDIA_RENDERER = "urn:schemas-upnp-org:device:MediaRenderer:"
     const val HOME_ASSISTANT_TYPE = "_home-assistant._tcp"
@@ -57,6 +63,7 @@ internal object HomeDeviceCatalog {
             fun announces(marker: String) = own.any { it.target.startsWith(marker) || it.usn.contains("::$marker") }
             val (kind, adapter) = when {
                 announces(LG_SECOND_SCREEN) -> HomeDeviceKind.TELEVISION to HomeAdapter.LG_WEBOS
+                announces(SAMSUNG_REMOTE) -> HomeDeviceKind.TELEVISION to HomeAdapter.SAMSUNG_TIZEN
                 announces(ROKU_TARGET) -> HomeDeviceKind.MEDIA_RENDERER to HomeAdapter.ROKU_ECP
                 announces(MEDIA_RENDERER) -> HomeDeviceKind.MEDIA_RENDERER to HomeAdapter.NONE
                 else -> HomeDeviceKind.UNKNOWN to HomeAdapter.NONE
@@ -72,22 +79,27 @@ internal object HomeDeviceCatalog {
         }
 
     /**
-     * Home Assistant instances from an mDNS response. [sender] is where the response came from; it is used when the
-     * response carried no address record of its own, and an instance that names only foreign addresses is left out.
+     * Home Assistant instances from an mDNS response. A device may describe itself, not point the app at a third
+     * host (the same rule as for SSDP): the instance is always contacted at [sender], the address the response came
+     * from, and an instance whose own address records name other local hosts but not the sender is left out.
      */
     fun fromMdns(services: List<MdnsService>, sender: LocalIpv4): List<HomeDevice> = services
-        .filter { it.type == HOME_ASSISTANT_TYPE }.take(MAX_DEVICES).map { service ->
+        .filter { it.type == HOME_ASSISTANT_TYPE && (it.addresses.isEmpty() || sender in it.addresses) }
+        .take(MAX_DEVICES).map { service ->
             HomeDevice(
                 id = "mdns:${service.type}:${plain(service.instance, 80).lowercase()}",
                 name = name(HomeAdapter.HOME_ASSISTANT, HomeDeviceKind.HOME_HUB, service.instance),
                 kind = HomeDeviceKind.HOME_HUB, adapter = HomeAdapter.HOME_ASSISTANT,
-                address = service.addresses.firstOrNull() ?: sender, port = service.port,
+                address = sender, port = service.port,
                 foundBy = HomeDiscovery.MDNS)
         }
 
-    /** A device the owner names himself („mein Fernseher hat die Adresse …“); null when the address is not local. */
+    /**
+     * A device the owner names himself („mein Fernseher hat die Adresse …“); null when the address is not a local
+     * host address (a network or broadcast address of a /24 – last part 0 or 255 – is no single device).
+     */
     fun byOwner(name: String, kind: HomeDeviceKind, adapter: HomeAdapter, address: String): HomeDevice? {
-        val local = LocalIpv4.parse(address.trim()) ?: return null
+        val local = hostAddress(address) ?: return null
         val shown = plain(name, 60).ifEmpty { return null }
         return HomeDevice("owner:${adapter.name.lowercase()}:${local.text}", shown, kind, adapter, local, null, HomeDiscovery.OWNER)
     }
@@ -100,6 +112,10 @@ internal object HomeDeviceCatalog {
         .groupBy { it.address }.values.map { same ->
             same.minWith(compareBy<HomeDevice>({ it.foundBy != HomeDiscovery.OWNER }, { it.adapter == HomeAdapter.NONE }, { it.foundBy.ordinal }))
         }.sortedWith(compareBy<HomeDevice>({ it.kind.ordinal }, { it.address.text })).take(MAX_DEVICES)
+
+    /** A local address that can be one device: not the network or broadcast address of a home /24. */
+    fun hostAddress(text: String): LocalIpv4? = LocalIpv4.parse(text.trim())
+        ?.takeIf { address -> (address.bytes()[3].toInt() and 0xFF).let { it != 0 && it != 255 } }
 
     /** The televisions the lane can actually switch. */
     fun controllableTelevisions(devices: List<HomeDevice>): List<HomeDevice> =

@@ -12,6 +12,10 @@
     <uses-feature android:name="android.hardware.camera.autofocus" android:required="false" />
     <!-- Required on Android 14+ to schedule JobScheduler network-constrained tasks. -->
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <!-- Zuhause („Such meine Geräte im WLAN“, „Schalte den Fernseher ein“): Android drops multicast packets unless an
+         app holds a Wi-Fi multicast lock; the home lane holds it only for the few seconds of one SSDP search. A normal
+         install-time permission, no runtime dialog (see NormalInstallManifestTest). -->
+    <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
