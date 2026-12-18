@@ -193,6 +193,8 @@ object CodingAgentOrderParser {
         val main = rest.substringBefore(',')
         if (rest.isEmpty() || NEGATED.containsMatchIn(rest) || ENDS_NEGATED.containsMatchIn(task) ||
             NEGATION.containsMatchIn(main)) return null
+        // „Programmiere ich die App richtig“: a question whose mark speech recognition left out, or a statement.
+        if (words(rest).firstOrNull() == "ich") return null
         if (!namesSoftware(main, task, programs, allowed)) return null
         return CodingAgentCommand.Order(kind(task), resolve(task, allowed, requireLocative = true), task)
     }

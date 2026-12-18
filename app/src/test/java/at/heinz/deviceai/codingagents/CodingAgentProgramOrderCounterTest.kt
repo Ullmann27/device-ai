@@ -76,6 +76,15 @@ class CodingAgentProgramOrderCounterTest {
         assertEquals("Programmiere eine App, die nicht abstürzt", order("Programmiere eine App, die nicht abstürzt").task)
     }
 
+    @Test fun aSpokenQuestionWithoutItsMarkIsNoOrder() {
+        listOf(
+            "Programmiere ich die App richtig",
+            "Entwickle ich die Webseite richtig weiter",
+            "Programmiere ich gerade eine App"
+        ).forEach { assertNull(it, parse(it)) }
+        assertEquals("Programmiere du mir die App", order("Programmiere du mir die App").task)
+    }
+
     @Test fun realSoftwareOrdersStayTaken() {
         listOf(
             "Programmiere ein Spiel für den Kindergeburtstag",
