@@ -63,7 +63,7 @@ class MediaOrderTest {
         val item = MediaOrders.of(MediaTarget.PHONE, MediaContent.Item(video))
         assertEquals(MediaHandover.open(video), item.launches)
         assertEquals("https://www.youtube.com/watch?v=AAAAAAAAAAA&t=90s", item.link)
-        assertEquals("Video in YouTube öffnen", item.summary)
+        assertEquals("Das Video in YouTube öffnen", item.summary)
 
         // The own package goes to Spotify's app on the phone only; the public link never carries it.
         val own = MediaOrders.of(MediaTarget.PHONE, MediaContent.Item(track), "org.example.app")

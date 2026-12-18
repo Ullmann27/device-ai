@@ -6,14 +6,30 @@ import java.nio.charset.CodingErrorAction
 import java.util.Locale
 
 /**
- * The three services of the media area. [packageName] is the Android app that the service itself names for its web
- * host in `/.well-known/assetlinks.json` (read 2026-12-18: www.youtube.com, open.spotify.com, www.netflix.com);
- * Spotify's content-linking guide names `com.spotify.music` as well.
+ * The services of the media area. [packageName] is the Android app that the service itself names for its web host in
+ * `/.well-known/assetlinks.json` (read 2026-12-18: www.youtube.com, open.spotify.com, www.netflix.com,
+ * music.youtube.com); Spotify's content-linking guide names `com.spotify.music` as well.
  */
 enum class MediaService(val label: String, val packageName: String) {
     YOUTUBE("YouTube", "com.google.android.youtube"),
+    YOUTUBE_MUSIC("YouTube Music", "com.google.android.apps.youtube.music"),
     SPOTIFY("Spotify", "com.spotify.music"),
     NETFLIX("Netflix", "com.netflix.mediaclient")
+}
+
+/**
+ * A live radio station the owner can ask for by name. Only stations whose operator names its own app and website:
+ * Ö3 – `https://oe3.orf.at/.well-known/assetlinks.json` names `at.orf.android.oe3` (read 2026-12-18), and the
+ * station's website carries its live player („Im Zentrum des neuen Onlineauftritts steht der interaktive Ö3-Player
+ * mit dem Livestream des Senders“, orf.at/stories/3448556, 18.11.2026).
+ *
+ * No stream address: a search of orf.at, oe3.orf.at and sound.orf.at on 2026-12-18 found no stream address that the
+ * ORF publishes for foreign players – only addresses in third-party directories, which are not a source. So the
+ * station plays in its own app or its own web player, never in Continuum, and nothing is recorded.
+ */
+enum class RadioStation(val label: String, val appPackage: String, val appLabel: String, val website: String,
+                        val websiteLabel: String) {
+    OE3("Ö3", "at.orf.android.oe3", "Ö3-App", "https://oe3.orf.at/", "oe3.orf.at")
 }
 
 /** The kinds of Spotify content that Spotify's "URIs and IDs" page names. */

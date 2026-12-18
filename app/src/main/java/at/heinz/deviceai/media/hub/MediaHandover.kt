@@ -47,6 +47,8 @@ data class MediaLaunch(
  */
 object MediaHandover {
     const val ACTION_VIEW = "android.intent.action.VIEW"
+    /** Start the app [MediaLaunch.packageName] on its own start screen (its launcher entry); no data. */
+    const val ACTION_MAIN = "android.intent.action.MAIN"
     const val ACTION_PLAY_FROM_SEARCH = "android.media.action.MEDIA_PLAY_FROM_SEARCH"
     const val EXTRA_FOCUS = "android.intent.extra.focus"
     const val EXTRA_ARTIST = "android.intent.extra.artist"
@@ -74,25 +76,25 @@ object MediaHandover {
         is MediaReference.YouTubeVideo -> {
             val time = if (reference.startSeconds > 0) "&t=${reference.startSeconds}s" else ""
             view(MediaService.YOUTUBE, "https://www.youtube.com/watch?v=${reference.videoId}$time", MediaBasis.APP_LINK,
-                "Video in YouTube öffnen")
+                "Das Video in YouTube öffnen")
         }
         is MediaReference.YouTubeChannel -> view(MediaService.YOUTUBE,
-            "https://www.youtube.com/channel/${reference.channelId}", MediaBasis.APP_LINK, "Kanal in YouTube öffnen")
+            "https://www.youtube.com/channel/${reference.channelId}", MediaBasis.APP_LINK, "Den Kanal in YouTube öffnen")
         is MediaReference.YouTubeHandle -> view(MediaService.YOUTUBE,
             "https://www.youtube.com/@${MediaText.encode(reference.handle)}", MediaBasis.UNCONFIRMED,
-            "Kanal @${MediaText.plain(reference.handle, 40)} in YouTube öffnen")
+            "Den Kanal @${MediaText.plain(reference.handle, 40)} in YouTube öffnen")
         is MediaReference.SpotifyItem -> {
             val own = ownPackage.takeIf(MediaText::isAppId)
             val address = "https://open.spotify.com/${reference.kind.word}/${reference.id}" +
                 (own?.let { "?utm_campaign=$it" } ?: "")
             val extras = own?.let { mapOf(EXTRA_REFERRER to "android-app://$it") } ?: emptyMap()
-            val summary = "In Spotify öffnen"
+            val summary = "Den Link in Spotify öffnen"
             listOf(MediaLaunch(MediaService.SPOTIFY, ACTION_VIEW, address, MediaService.SPOTIFY.packageName, extras,
                 MediaBasis.DOCUMENTED, summary),
                 MediaLaunch(MediaService.SPOTIFY, ACTION_VIEW, address, "", emptyMap(), MediaBasis.DOCUMENTED, summary))
         }
         is MediaReference.NetflixTitle -> view(MediaService.NETFLIX,
-            "https://www.netflix.com/title/${reference.titleId}", MediaBasis.APP_LINK, "Titel in Netflix öffnen")
+            "https://www.netflix.com/title/${reference.titleId}", MediaBasis.APP_LINK, "Den Titel in Netflix öffnen")
     }
 
     /** A search at [service] for the owner's words; empty when [query] holds nothing to search for. */
@@ -103,6 +105,8 @@ object MediaHandover {
         val summary = "In ${service.label} nach „$words“ suchen"
         return when (service) {
             MediaService.YOUTUBE -> view(service, "https://www.youtube.com/results?search_query=$encoded",
+                MediaBasis.UNCONFIRMED, summary)
+            MediaService.YOUTUBE_MUSIC -> view(service, "https://music.youtube.com/search?q=$encoded",
                 MediaBasis.UNCONFIRMED, summary)
             MediaService.SPOTIFY -> view(service, "https://open.spotify.com/search/$encoded", MediaBasis.UNCONFIRMED, summary)
             MediaService.NETFLIX -> view(service, "https://www.netflix.com/search?q=$encoded", MediaBasis.UNCONFIRMED, summary)
@@ -133,11 +137,20 @@ object MediaHandover {
         return when (service) {
             null -> listOf(launch)
             // An app that does not take the play intent still gets the owner's words as a search.
-            MediaService.SPOTIFY -> listOf(launch) + search(service, words)
+            MediaService.SPOTIFY, MediaService.YOUTUBE_MUSIC -> listOf(launch) + search(service, words)
             // The common intent is for music; the video services get the search only.
             MediaService.YOUTUBE, MediaService.NETFLIX -> search(service, words)
         }
     }
+
+    /**
+     * A live radio station: its own app first ([ACTION_MAIN] = the app's start screen), then its own website with the
+     * station's player for any app (the browser). There is no stream address here on purpose: the station's operator
+     * publishes none for foreign players (see [RadioStation]), and Continuum records nothing.
+     */
+    fun radio(station: RadioStation): List<MediaLaunch> = listOf(
+        MediaLaunch(null, ACTION_MAIN, "", station.appPackage, emptyMap(), MediaBasis.APP_LINK, "Die ${station.appLabel} öffnen"),
+        MediaLaunch(null, ACTION_VIEW, station.website, "", emptyMap(), MediaBasis.APP_LINK, "${station.websiteLabel} öffnen"))
 
     private fun view(service: MediaService, address: String, basis: MediaBasis, summary: String): List<MediaLaunch> = listOf(
         MediaLaunch(service, ACTION_VIEW, address, service.packageName, emptyMap(), basis, summary),

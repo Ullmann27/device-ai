@@ -10,5 +10,6 @@ internal object OwnerAreaRegistry {
         add(at.heinz.deviceai.navigation.OwnerNavigationLane(host))
         add(at.heinz.deviceai.smarthome.OwnerHomeLane(host))
         add(at.heinz.deviceai.phone.OwnerPhoneLane(host))
+        add(at.heinz.deviceai.media.hub.OwnerMediaLane(host))
     }
 }
