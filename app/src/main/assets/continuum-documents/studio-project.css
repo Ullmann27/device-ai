@@ -1,0 +1,46 @@
+/*
+ * Continuum document studio - template "Projektmappe" (A4 portrait with a cover page of its own).
+ * The cover is a named page without margins; a picture that opens the document fills its upper part.
+ * No "less than" or "ampersand" characters in this file.
+ */
+@page {
+  size: 210mm 297mm;
+  margin: 24mm 22mm 25mm 22mm;
+  @bottom-left { content: ""; font-family: "Manrope", sans-serif; font-size: 7.5pt; color: #6b7480; vertical-align: top; padding-top: 6mm; }
+  @bottom-right { content: "Seite " counter(page) " von " counter(pages); font-family: "Space Grotesk", sans-serif; font-size: 7.5pt; color: #6b7480; vertical-align: top; padding-top: 6mm; white-space: nowrap; }
+}
+@page st-cover-page {
+  margin: 0;
+  @bottom-left { content: none; }
+  @bottom-right { content: none; }
+}
+
+body.st-project { --st-accent: #0b7a68; --st-accent-deep: #07493f; }
+
+.st-project .st-cover-page {
+  page: st-cover-page;
+  height: 297mm;
+  display: flex;
+  flex-direction: column;
+  break-after: page;
+  /* The accent runs down the left edge of the whole cover; a cover picture lies over its upper part. */
+  background: linear-gradient(to right, var(--st-accent) 5mm, #ffffff 5mm);
+}
+.st-project .st-cover-picture { flex: none; height: 150mm; overflow: hidden; background: var(--st-wash); }
+.st-project .st-cover-picture img { display: block; width: 100%; height: 100%; object-fit: cover; object-position: center; }
+.st-project .st-cover-text { flex: 1; display: flex; flex-direction: column; justify-content: flex-end; padding: 0 22mm 14mm 27mm; }
+/* Without a picture the colour carries the cover. */
+.st-project .st-cover-page:not(:has(.st-cover-picture)) .st-cover-text { background: #0c2f2a; color: #ffffff; padding-bottom: 30mm; margin-left: 5mm; padding-left: 22mm; }
+.st-project .st-cover-page:not(:has(.st-cover-picture)) .st-kicker { color: #7fd6c5; }
+.st-project .st-cover-page:not(:has(.st-cover-picture)) .st-subtitle { color: #cfe5e0; }
+.st-project .st-cover-page:not(:has(.st-cover-picture)) .st-meta { color: #a9c9c2; }
+.st-project .st-cover-page .st-kicker { font-size: 9pt; margin-bottom: 5mm; }
+.st-project .st-cover-page .st-title { font-size: 34pt; line-height: 1.1; letter-spacing: -0.02em; }
+.st-project .st-cover-page .st-subtitle { margin-top: 5mm; font-size: 14pt; line-height: 1.4; max-width: 150mm; }
+.st-project .st-cover-page .st-meta { margin-top: 12mm; font-size: 9.5pt; }
+.st-project .st-cover-caption { flex: none; padding: 0 22mm 12mm 27mm; font-size: 7.5pt; color: var(--st-ink-3); }
+
+.st-project .st-h1 { font-size: 1.7em; margin-top: 1.5em; padding-bottom: 0.3em; border-bottom: 1.6pt solid var(--st-accent); }
+.st-project .st-h2 { color: var(--st-accent-deep); }
+.st-project .st-image img { border-radius: 1.6mm; }
+.st-project .st-figure { border-top-color: var(--st-accent); }

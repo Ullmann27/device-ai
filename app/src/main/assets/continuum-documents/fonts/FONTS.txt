@@ -1,0 +1,10 @@
+Continuum Dokument-Studio / Device AI Continuum
+Family: Source Serif 4 (static TrueType instances Regular, Italic, Semibold, Bold) for the template "Juristischer Schriftsatz".
+Source: https://github.com/adobe-fonts/source-serif, branch "release", directory TTF, fetched 2026-12-18. Files unchanged.
+License: SIL Open Font License 1.1, Copyright 2014 - 2023 Adobe, Reserved Font Name "Source". See OFL-SourceSerif4.txt next to this file.
+The other fonts of the document templates (Manrope, Space Grotesk) are the app's existing files in assets/fonts.
+
+SourceSerif4-Regular.ttf SHA256 e5a4ee6a3d87bb9024796be390c6771e2a0eb1883dae25effaf57ca01668e24b
+SourceSerif4-It.ttf SHA256 9d2950a8f1da66e21502c35d646a1d2148e79f9ea43fd2158cf02f5232e7f430
+SourceSerif4-Semibold.ttf SHA256 36db62940cb5728b12b1802476dc7fcf4c6c519a7bdd476ba23a4e555fc4655f
+SourceSerif4-Bold.ttf SHA256 7cf4f4e1ad74f45058d5bc61716b82560442fbdcd9d3654d2dea96bf6c683d86

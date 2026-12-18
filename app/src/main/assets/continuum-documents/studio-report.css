@@ -1,0 +1,22 @@
+/*
+ * Continuum document studio - template "Bericht" (A4 portrait).
+ * Page numbers and the running title are CSS margin boxes (Chromium 131 and newer). The text of the left box is
+ * set per document by the renderer. No "less than" or "ampersand" characters in this file.
+ */
+@page {
+  size: 210mm 297mm;
+  margin: 24mm 22mm 25mm 22mm;
+  @bottom-left { content: ""; font-family: "Manrope", sans-serif; font-size: 7.5pt; color: #6b7480; vertical-align: top; padding-top: 6mm; }
+  @bottom-right { content: "Seite " counter(page) " von " counter(pages); font-family: "Space Grotesk", sans-serif; font-size: 7.5pt; color: #6b7480; vertical-align: top; padding-top: 6mm; white-space: nowrap; }
+}
+
+body.st-report { --st-accent: #1f5fbf; --st-accent-deep: #123a78; }
+
+.st-report .st-cover { margin: 0 0 9mm; padding: 0 0 6mm; border-bottom: 1.6pt solid var(--st-ink); break-inside: avoid; }
+.st-report .st-cover .st-kicker { margin-bottom: 3.2mm; }
+.st-report .st-title { font-size: 25pt; line-height: 1.14; letter-spacing: -0.015em; max-width: 150mm; }
+.st-report .st-subtitle { margin-top: 3.2mm; font-size: 12pt; line-height: 1.45; max-width: 150mm; }
+.st-report .st-meta { margin-top: 5mm; }
+
+.st-report .st-h1 { padding-top: 0.5em; }
+.st-report .st-h1::before { content: ""; display: block; width: 9mm; height: 1.6pt; background: var(--st-accent); margin-bottom: 0.55em; }
