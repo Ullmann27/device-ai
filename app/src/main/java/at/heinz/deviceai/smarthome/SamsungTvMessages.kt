@@ -23,6 +23,12 @@ internal sealed interface SamsungEvent {
     /** Nobody answered the television's prompt in time. */
     data object TimedOut : SamsungEvent
     data class Error(val message: String) : SamsungEvent
+    /** The television's own list of its apps (`ed.installedApp.get`); older models answer it, newer ones do not. */
+    data class Apps(val apps: List<TvApp>) : SamsungEvent
+    /** The television's on-screen keyboard opened (`ms.remote.imeStart`) or closed (`ms.remote.imeEnd`). */
+    data class Keyboard(val open: Boolean) : SamsungEvent
+    /** The answer to a launch (`ed.apps.launch`): [code] as the television sent it, 200 when it started the app. */
+    data class Launch(val code: Int?) : SamsungEvent
     /** An event without meaning for the lane (`ed.edenTV.update`, client lists, touch and voice notices). */
     data object Ignored : SamsungEvent
     data object Unreadable : SamsungEvent
@@ -40,6 +46,9 @@ internal data class SamsungDeviceInfo(
     /** true when the television asks for a token on the secure channel (TokenAuthSupport). */
     val tokenAuth: Boolean
 )
+
+/** One app's state as the television reports it at `http://<ip>:8001/api/v2/applications/<id>`. */
+internal data class SamsungAppState(val app: TvApp, val running: Boolean, val visible: Boolean?)
 
 /**
  * The remote-control messages of Samsung's Tizen televisions (2016 on). Samsung does not publish this interface; the
@@ -124,9 +133,86 @@ internal object SamsungTvMessages {
             "ms.channel.timeOut" -> SamsungEvent.TimedOut
             "ms.error" -> SamsungEvent.Error(HomeDeviceCatalog.plain((data?.opt("message") as? String).orEmpty(), 160)
                 .ifEmpty { "ohne Angabe" })
+            "ed.installedApp.get" -> SamsungEvent.Apps(installed(data))
+            "ms.remote.imeStart" -> SamsungEvent.Keyboard(true)
+            "ms.remote.imeEnd" -> SamsungEvent.Keyboard(false)
+            "ed.apps.launch" -> SamsungEvent.Launch(launchCode(message.opt("data")))
             // `ed.edenTV.update`, `ms.channel.clientConnect`, touch and voice notices: nothing the lane waits for.
             else -> SamsungEvent.Ignored
         }
+    }
+
+    // ---- apps and text (the television's own app list, launching one, typing into its open keyboard) -----------
+    //
+    // Message shapes after `xchwarze/samsung-tv-ws-api` (LGPL-3.0, samsungtvws/remote.py and event.py; facts only,
+    // no code copied): `ChannelEmitCommand.get_installed_app` („not available on all TVs“), `launch_app` with
+    // `action_type` DEEP_LINK or NATIVE_LAUNCH („app_type == 2 ? 'DEEP_LINK' : 'NATIVE_LAUNCH'“), `text_received`
+    // („Some TVs require this broadcast before accepting text“), `SendInputString` with the text in Base64, the events
+    // `ms.remote.imeStart`/`ms.remote.imeEnd`, and rest.py's `applications/<id>` for one app's state. Home Assistant
+    // core (samsungtv, Apache-2.0) launches with DEEP_LINK and waits a few seconds for the list „as some TVs simply
+    // ignore the request“. Samsung documents none of this: nicht offiziell, am Gerät zu bestätigen.
+
+    /** Asks for the list of installed apps. */
+    fun installedApps(): String = JSONObject().put("method", "ms.channel.emit")
+        .put("params", JSONObject().put("event", "ed.installedApp.get").put("to", "host")).toString()
+
+    /** Starts [app]: DEEP_LINK for a web app (`app_type` 2) and where the type is unknown, else NATIVE_LAUNCH. */
+    fun launch(app: TvApp): String {
+        val action = if (app.kind == null || app.kind == 2) "DEEP_LINK" else "NATIVE_LAUNCH"
+        return JSONObject().put("method", "ms.channel.emit").put("params", JSONObject()
+            .put("event", "ed.apps.launch").put("to", "host")
+            .put("data", JSONObject().put("action_type", action).put("appId", app.id).put("metaTag", ""))).toString()
+    }
+
+    /** The broadcast sent once before the first text of a keyboard session. */
+    fun textReceived(): String = JSONObject().put("method", "ms.channel.emit")
+        .put("params", JSONObject().put("event", "custom.remote.textReceived").put("to", "broadcast")).toString()
+
+    /**
+     * [text] for the keyboard the television reported open, as Base64 of its UTF-8 bytes. Neither ENTER nor
+     * `SendInputEnd` follows, ever: confirming the field (a search, but also a login or a purchase) stays the owner's.
+     */
+    fun inputString(text: String): String {
+        require(TvTyping.allowed(text)) { "Not text to type." }
+        return JSONObject().put("method", "ms.remote.control").put("params", JSONObject()
+            .put("Cmd", Base64.getEncoder().encodeToString(text.toByteArray(Charsets.UTF_8)))
+            .put("DataOfCmd", "base64").put("TypeOfRemote", "SendInputString")).toString()
+    }
+
+    /** The REST path of one app's state (GET only; the same path would also install or close an app). */
+    fun appPath(appId: String): String {
+        require(TvApps.validId(appId)) { "Not an app id." }
+        return "/api/v2/applications/$appId"
+    }
+
+    /** The state of [appId] from its REST answer; null when the answer is not one for exactly that app. */
+    fun appState(body: String?, appId: String): SamsungAppState? {
+        val root = HomeJson.objectOrNull(body, MAX_INFO) ?: return null
+        if (root.opt("id") != appId) return null
+        val name = (root.opt("name") as? String)?.let { HomeDeviceCatalog.plain(it, TvApps.MAX_NAME) }?.takeIf { it.isNotEmpty() }
+            ?: return null
+        val app = runCatching { TvApp(appId, name) }.getOrNull() ?: return null
+        return SamsungAppState(app, root.opt("running") == true, root.opt("visible") as? Boolean)
+    }
+
+    /** The library's fixture of the launch answer carries `"data": 200`; a whole number only, anything else is none. */
+    private fun launchCode(value: Any?): Int? {
+        if (value is Int) return value
+        if (value is Long && value in 0L..999L) return value.toInt()
+        return null
+    }
+
+    /** The apps of an `ed.installedApp.get` event: `data.data[]` with `appId`, `name` and `app_type`. */
+    private fun installed(data: JSONObject?): List<TvApp> {
+        val list = data?.optJSONArray("data") ?: return emptyList()
+        val apps = ArrayList<TvApp>()
+        for (index in 0 until minOf(list.length(), TvApps.MAX_APPS)) {
+            val row = list.optJSONObject(index) ?: continue
+            val id = (row.opt("appId") as? String)?.takeIf(TvApps::validId) ?: continue
+            val name = (row.opt("name") as? String)?.let { HomeDeviceCatalog.plain(it, TvApps.MAX_NAME) }?.takeIf { it.isNotEmpty() } ?: continue
+            runCatching { TvApp(id, name, (row.opt("app_type") as? Int)?.takeIf { it in 0..99 }) }.getOrNull()?.let { apps += it }
+        }
+        return apps.distinctBy { it.id }
     }
 
     /** The device information of the REST answer, or null when it is not one of a Samsung television. */

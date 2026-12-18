@@ -26,6 +26,9 @@ internal sealed interface LgReply {
     data object Unreadable : LgReply
 }
 
+/** The television's keyboard: a field has the focus; [hidden] when it is a password or PIN field (or unknown). */
+internal data class LgKeyboard(val focused: Boolean, val hidden: Boolean)
+
 /** One external input as the television lists it. */
 internal data class TvInput(val id: String, val label: String)
 
@@ -45,10 +48,14 @@ internal object LgWebOsMessages {
 
     /**
      * What the app asks the television's viewer to allow – the smallest set for power, sound, stations and inputs,
-     * all names from the SDK's permission lists. A changed set needs a new pairing.
+     * and for its apps: LAUNCH (start an app), READ_INSTALLED_APPS (its app list), READ_RUNNING_APPS (which app is
+     * in front) and CONTROL_INPUT_TEXT (text into its open keyboard). All names from the SDK's permission lists
+     * (`kWebOSTVServiceOpenPermissions`, `…ProtectedPermissions`, `…PersonalActivityPermissions`). A changed set needs
+     * a new pairing: a television paired with the earlier set asks again, and the lane says „Koppel den Fernseher neu“.
      */
     val PERMISSIONS = listOf("CONTROL_POWER", "CONTROL_AUDIO", "CONTROL_INPUT_TV", "READ_TV_CHANNEL_LIST",
-        "READ_CURRENT_CHANNEL", "READ_INPUT_DEVICE_LIST")
+        "READ_CURRENT_CHANNEL", "READ_INPUT_DEVICE_LIST", "LAUNCH", "READ_INSTALLED_APPS", "READ_RUNNING_APPS",
+        "CONTROL_INPUT_TEXT")
 
     private val CLIENT_KEY = Regex("[A-Za-z0-9_-]{8,128}")
 
@@ -76,6 +83,67 @@ internal object LgWebOsMessages {
 
     fun switchInput(id: Int, input: TvInput): String =
         request(id, "ssap://tv/switchInput", JSONObject().put("inputId", input.id))
+
+    // ---- apps and text (SDK: `getLaunchPoints`, `launchAppWithInfo`, `launchYouTube`, `getRunningApp`,
+    // `WebOSTVKeyboardInput`; the subscription type „subscribe“ is ServiceCommand.TYPE_SUB) ---------------------------
+
+    /** The television's launcher entries, its apps among them (`launchPoints[]` with `id` and `title`). */
+    fun launchPoints(id: Int): String = request(id, "ssap://com.webos.applicationManager/listLaunchPoints", null)
+
+    /** Starts the app [appId]; [contentId] for a YouTube video, the way the SDK's `launchYouTube` sends it. */
+    fun launch(id: Int, appId: String, contentId: String? = null): String {
+        require(TvApps.validId(appId)) { "Not an app id." }
+        val payload = JSONObject().put("id", appId)
+        if (contentId != null) {
+            require(contentId.length <= 200 && contentId.all { it in '!'..'~' }) { "Not a content id." }
+            payload.put("contentId", contentId).put("params", JSONObject().put("contentId", contentId))
+        }
+        return request(id, "ssap://system.launcher/launch", payload)
+    }
+
+    /** Which app is in front (`appId`). */
+    fun foregroundApp(id: Int): String = request(id, "ssap://com.webos.applicationManager/getForegroundAppInfo", null)
+
+    /** Subscribes to the television's keyboard: every change arrives as a response with this id. */
+    fun keyboard(id: Int): String {
+        require(id in 1..1_000_000)
+        return JSONObject().put("type", "subscribe").put("id", id.toString())
+            .put("uri", "ssap://com.webos.service.ime/registerRemoteKeyboard").toString()
+    }
+
+    /** [text] into the focused field, appended (`replace` 0, as the SDK sends it); never ENTER after it. */
+    fun insertText(id: Int, text: String): String {
+        require(TvTyping.allowed(text)) { "Not text to type." }
+        return request(id, "ssap://com.webos.service.ime/insertText", JSONObject().put("text", text).put("replace", 0))
+    }
+
+    /** The apps among the launch points; entries without identifier or title are left out. */
+    fun apps(payload: JSONObject): List<TvApp> {
+        val list = payload.optJSONArray("launchPoints") ?: payload.optJSONArray("apps") ?: return emptyList()
+        val apps = ArrayList<TvApp>()
+        for (index in 0 until minOf(list.length(), TvApps.MAX_APPS)) {
+            val row = list.optJSONObject(index) ?: continue
+            val id = text(row, "id", 128)?.takeIf(TvApps::validId) ?: continue
+            val name = text(row, "title", 120)?.let { HomeDeviceCatalog.plain(it, TvApps.MAX_NAME) }?.takeIf { it.isNotEmpty() } ?: continue
+            runCatching { TvApp(id, name) }.getOrNull()?.let { apps += it }
+        }
+        return apps.distinctBy { it.id }
+    }
+
+    /** The app in front, from a `getForegroundAppInfo` response. */
+    fun foregroundAppId(payload: JSONObject): String? = text(payload, "appId", 128)?.takeIf(TvApps::validId)
+
+    /**
+     * The keyboard state of a `registerRemoteKeyboard` event: null when the event names no field. [LgKeyboard.hidden]
+     * marks a password or PIN field (`hiddenText`); the lane never types into one.
+     */
+    fun keyboardState(payload: JSONObject): LgKeyboard? {
+        val widget = payload.optJSONObject("currentWidget") ?: return null
+        // The SDK reads `hiddenText` only where present; a field typed as a password, PIN or number counts as hidden too.
+        val type = (widget.opt("contentType") as? String)?.lowercase().orEmpty()
+        val hidden = widget.opt("hiddenText") == true || listOf("password", "pin", "number").any { it in type }
+        return LgKeyboard(widget.opt("focus") == true, hidden)
+    }
 
     fun command(id: Int, command: HomeCommand): LgRequest = when (command) {
         // The SDK's own powerOn() answers „not supported“: a television that is off does not listen on this socket.

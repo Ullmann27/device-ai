@@ -25,11 +25,17 @@ internal object HomeHttp {
 
     private val STATUS = Regex("HTTP/1\\.[01] ([1-5][0-9][0-9])(?: .{0,200})?")
 
-    /** The request bytes. [host] is the `Host` field (`a.b.c.d:port`); [path] is checked to be a plain origin path. */
-    fun request(method: String, host: String, path: String, body: String? = null): ByteArray {
+    const val JSON = "application/json; charset=utf-8"
+
+    /**
+     * The request bytes. [host] is the `Host` field (`a.b.c.d:port`); [path] is checked to be a plain origin path.
+     * [contentType] names the body (JSON unless a device asks for another, e.g. DIAL's plain text).
+     */
+    fun request(method: String, host: String, path: String, body: String? = null, contentType: String = JSON): ByteArray {
         require(method in METHODS) { "Method not allowed." }
         require(path.length in 1..1_024 && path[0] == '/' && path.all { it in '!'..'~' }) { "Not a plain path." }
         require(host.length in 1..64 && host.all { it in '0'..'9' || it == '.' || it == ':' || it in 'a'..'z' }) { "Not a host." }
+        require(contentType.length in 1..100 && contentType.all { it in ' '..'~' }) { "Not a content type." }
         val content = body?.toByteArray(Charsets.UTF_8)
         require(content == null || content.size <= MAX_BODY) { "Body too large." }
         val head = StringBuilder()
@@ -38,7 +44,7 @@ internal object HomeHttp {
             .append("User-Agent: Continuum\r\n")
             .append("Accept: application/json, text/xml, */*\r\n")
             .append("Connection: close\r\n")
-        if (content != null) head.append("Content-Type: application/json; charset=utf-8\r\n")
+        if (content != null) head.append("Content-Type: ").append(contentType).append("\r\n")
         if (content != null || method != "GET") head.append("Content-Length: ").append(content?.size ?: 0).append("\r\n")
         head.append("\r\n")
         return head.toString().toByteArray(Charsets.US_ASCII) + (content ?: ByteArray(0))
@@ -48,11 +54,12 @@ internal object HomeHttp {
      * Sends one request on the connected [socket] and reads the answer before [timeoutMillis] ends. The socket is
      * closed afterwards in every case.
      */
-    fun exchange(socket: Socket, method: String, host: String, path: String, body: String?, timeoutMillis: Int): HomeHttpResponse =
+    fun exchange(socket: Socket, method: String, host: String, path: String, body: String?, timeoutMillis: Int,
+                 contentType: String = JSON): HomeHttpResponse =
         socket.use {
             val deadline = System.nanoTime() + timeoutMillis.coerceIn(100, 30_000) * 1_000_000L
             it.soTimeout = timeoutMillis.coerceIn(100, 30_000)
-            it.getOutputStream().apply { write(request(method, host, path, body)); flush() }
+            it.getOutputStream().apply { write(request(method, host, path, body, contentType)); flush() }
             read(it.getInputStream()) {
                 val left = (deadline - System.nanoTime()) / 1_000_000L
                 if (left <= 0) throw SocketTimeoutException("Zeit abgelaufen")

@@ -72,9 +72,10 @@ internal class AndroidHomeTransport(context: Context) : HomeTransport {
         }
     }
 
-    override fun http(address: LocalIpv4, port: Int, method: String, path: String, timeoutMillis: Int): HomeHttpResponse {
+    override fun http(address: LocalIpv4, port: Int, method: String, path: String, timeoutMillis: Int, body: String?,
+                      contentType: String?): HomeHttpResponse {
         val socket = connect(address, port, timeoutMillis)
-        return HomeHttp.exchange(socket, method, "${address.text}:$port", path, null, timeoutMillis)
+        return HomeHttp.exchange(socket, method, "${address.text}:$port", path, body, timeoutMillis, contentType ?: HomeHttp.JSON)
     }
 
     override fun openSocket(url: String, address: LocalIpv4, pin: String?, timeoutMillis: Int): HomeSocket {

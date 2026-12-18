@@ -88,13 +88,9 @@ internal class HomeTvControl(private val net: HomeTransport) {
 
     private fun guarded(tv: PairedTv, work: () -> HomeTvOutcome): HomeTvOutcome = try {
         work()
-    } catch (_: NoWlanException) {
-        HomeTvOutcome(NO_WLAN, false)
-    } catch (_: CertificateChangedException) {
-        HomeTvOutcome("Der Fernseher zeigt ein anderes Zertifikat als bei der Kopplung. Ich schalte nichts. Wenn es " +
-            "wirklich dein Fernseher ist, sag „Koppel den Fernseher neu“.", false, pairingLost = true)
-    } catch (_: IOException) {
-        HomeTvOutcome("Der ${tv.adapter.label}-Fernseher antwortet nicht. Er muss eingeschaltet und im selben WLAN sein.", false)
+    } catch (error: IOException) {
+        val (sentence, lost) = trouble(tv, error)
+        HomeTvOutcome(sentence, false, pairingLost = lost)
     }
 
     // ---- Samsung ------------------------------------------------------------------------------------------------
@@ -136,19 +132,15 @@ internal class HomeTvControl(private val net: HomeTransport) {
             return when (val event = awaitSamsung(socket, CONNECT_WAIT_MS)) {
                 is SamsungEvent.Connected -> {
                     keys.forEachIndexed { index, key ->
-                        if (!socket.send(SamsungTvMessages.key(key))) {
-                            return HomeTvOutcome("Die Verbindung zum Fernseher ist abgebrochen.", false)
-                        }
+                        if (!socket.send(SamsungTvMessages.key(key))) return HomeTvOutcome(BROKEN, false)
                         if (index < keys.size - 1) net.pause(KEY_GAP_MS)
                     }
                     val learned = event.token?.takeIf { it != tv.secret }?.let { tv.copy(secret = it) }
                     HomeTvOutcome(done, true, learned)
                 }
-                SamsungEvent.Unauthorized -> HomeTvOutcome("Der Fernseher lässt mich nicht mehr verbinden. Sag „Koppel " +
-                    "den Fernseher neu“, dann bestätigst du es am Fernseher noch einmal.", false, pairingLost = true)
+                SamsungEvent.Unauthorized -> HomeTvOutcome(SAMSUNG_REFUSED, false, pairingLost = true)
                 is SamsungEvent.Error -> HomeTvOutcome("Der Fernseher meldet einen Fehler: ${event.message}.", false)
-                else -> HomeTvOutcome("Der Fernseher hat die Verbindung nicht bestätigt. Fragt er bei jeder Verbindung " +
-                    "nach, lässt sich das in seinen Einstellungen zur Geräteverbindung auf „nur beim ersten Mal“ stellen.", false)
+                else -> HomeTvOutcome(SAMSUNG_UNCONFIRMED, false)
             }
         }
     }
@@ -190,14 +182,16 @@ internal class HomeTvControl(private val net: HomeTransport) {
             "Fernseher muss das Einschalten über das Netzwerk erlaubt sein.", false, learned)
     }
 
-    private fun awaitSamsung(socket: HomeSocket, waitMillis: Long): SamsungEvent? {
+    /** The answer to a connection: the first event about the channel itself; app and keyboard notices are skipped. */
+    internal fun awaitSamsung(socket: HomeSocket, waitMillis: Long): SamsungEvent? {
         val end = System.nanoTime() + waitMillis * 1_000_000L
         while (true) {
             val left = (end - System.nanoTime()) / 1_000_000L
             if (left <= 0) return null
             when (val message = socket.receive(left)) {
                 is HomeSocketEvent.Text -> when (val event = SamsungTvMessages.event(message.text)) {
-                    SamsungEvent.Ignored, SamsungEvent.Unreadable -> Unit
+                    SamsungEvent.Ignored, SamsungEvent.Unreadable, is SamsungEvent.Apps, is SamsungEvent.Keyboard,
+                    is SamsungEvent.Launch -> Unit
                     else -> return event
                 }
                 HomeSocketEvent.Quiet -> return null
@@ -256,14 +250,12 @@ internal class HomeTvControl(private val net: HomeTransport) {
 
     /** One registered session with the stored client key; [work] runs only once the television accepted it. */
     private fun lgSession(tv: PairedTv, work: (HomeSocket) -> HomeTvOutcome): HomeTvOutcome {
-        val key = tv.secret ?: return HomeTvOutcome("Mit dem LG-Fernseher bin ich nicht mehr gekoppelt. Sag „Koppel den " +
-            "Fernseher neu“.", false, pairingLost = true)
+        val key = tv.secret ?: return HomeTvOutcome(LG_UNPAIRED, false, pairingLost = true)
         net.openSocket(LgWebOsMessages.socketUrl(tv.address), tv.address, tv.pin, CONNECT_TIMEOUT_MS).use { socket ->
-            if (!socket.send(LgWebOsMessages.register(1, key))) return HomeTvOutcome("Die Verbindung zum Fernseher ist abgebrochen.", false)
+            if (!socket.send(LgWebOsMessages.register(1, key))) return HomeTvOutcome(BROKEN, false)
             return when (awaitLgRegistration(socket)) {
-                null -> HomeTvOutcome("Der LG-Fernseher hat die Anmeldung nicht bestätigt.", false)
-                false -> HomeTvOutcome("Der LG-Fernseher fragt nach einer neuen Kopplung. Sag „Koppel den Fernseher neu“, " +
-                    "dann bestätigst du es am Fernseher.", false, pairingLost = true)
+                null -> HomeTvOutcome(LG_UNREGISTERED, false)
+                false -> HomeTvOutcome(LG_NEW_PAIRING, false, pairingLost = true)
                 true -> work(socket)
             }
         }
@@ -301,7 +293,7 @@ internal class HomeTvControl(private val net: HomeTransport) {
         else HomeTvOutcome("Der Fernseher hat den Befehl nicht angenommen.", false, learned)
 
     /** true registered, false the television asks for a new pairing, null nothing in time. */
-    private fun awaitLgRegistration(socket: HomeSocket): Boolean? {
+    internal fun awaitLgRegistration(socket: HomeSocket): Boolean? {
         val end = System.nanoTime() + CONNECT_WAIT_MS * 1_000_000L
         while (true) {
             val left = (end - System.nanoTime()) / 1_000_000L
@@ -316,7 +308,7 @@ internal class HomeTvControl(private val net: HomeTransport) {
     }
 
     /** Sends [json] and waits for the accepted response with [id]; null for a refusal, an error or no answer. */
-    private fun lgRequest(socket: HomeSocket, id: Int, json: String): org.json.JSONObject? {
+    internal fun lgRequest(socket: HomeSocket, id: Int, json: String): org.json.JSONObject? {
         if (!socket.send(json)) return null
         val end = System.nanoTime() + REQUEST_WAIT_MS * 1_000_000L
         while (true) {
@@ -392,6 +384,24 @@ internal class HomeTvControl(private val net: HomeTransport) {
             "steht im Netzwerk-Menü des Fernsehers; sag dann zum Beispiel „Die MAC-Adresse vom Fernseher ist AA:BB:CC:DD:EE:FF“."
         const val SONY_SETTING = "Der Sony-Fernseher antwortet nicht auf die einfache IP-Steuerung. Am Fernseher muss sie " +
             "eingeschaltet sein (Netzwerk → IP-Steuerung → Simple IP control)."
+        const val BROKEN = "Die Verbindung zum Fernseher ist abgebrochen."
+        const val CERTIFICATE_CHANGED = "Der Fernseher zeigt ein anderes Zertifikat als bei der Kopplung. Ich schalte nichts. " +
+            "Wenn es wirklich dein Fernseher ist, sag „Koppel den Fernseher neu“."
+        const val SAMSUNG_REFUSED = "Der Fernseher lässt mich nicht mehr verbinden. Sag „Koppel den Fernseher neu“, dann " +
+            "bestätigst du es am Fernseher noch einmal."
+        const val SAMSUNG_UNCONFIRMED = "Der Fernseher hat die Verbindung nicht bestätigt. Fragt er bei jeder Verbindung nach, " +
+            "lässt sich das in seinen Einstellungen zur Geräteverbindung auf „nur beim ersten Mal“ stellen."
+        const val LG_UNPAIRED = "Mit dem LG-Fernseher bin ich nicht mehr gekoppelt. Sag „Koppel den Fernseher neu“."
+        const val LG_UNREGISTERED = "Der LG-Fernseher hat die Anmeldung nicht bestätigt."
+        const val LG_NEW_PAIRING = "Der LG-Fernseher fragt nach einer neuen Kopplung. Sag „Koppel den Fernseher neu“, dann " +
+            "bestätigst du es am Fernseher."
+
+        /** The sentence for a television that could not be reached, and whether its pairing is lost (a changed certificate). */
+        fun trouble(tv: PairedTv, error: IOException): Pair<String, Boolean> = when (error) {
+            is NoWlanException -> NO_WLAN to false
+            is CertificateChangedException -> CERTIFICATE_CHANGED to true
+            else -> "Der ${tv.adapter.label}-Fernseher antwortet nicht. Er muss eingeschaltet und im selben WLAN sein." to false
+        }
 
         fun channelQuestion(candidates: List<TvChannel>): String =
             "Welchen Sender meinst du: " + candidates.mapIndexed { index, channel ->

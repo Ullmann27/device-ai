@@ -46,8 +46,12 @@ internal interface HomeTransport {
     /** One SSDP search for [targets] in the WLAN; answers that arrive within [windowMillis]. */
     fun search(targets: List<String>, windowMillis: Long): List<SsdpAnswer>
 
-    /** One HTTP exchange with a device ([HomeHttp]); throws IOException when it does not answer. */
-    fun http(address: LocalIpv4, port: Int, method: String, path: String, timeoutMillis: Int): HomeHttpResponse
+    /**
+     * One HTTP exchange with a device ([HomeHttp]); throws IOException when it does not answer. [body] is sent as
+     * [contentType] (JSON when null).
+     */
+    fun http(address: LocalIpv4, port: Int, method: String, path: String, timeoutMillis: Int, body: String? = null,
+             contentType: String? = null): HomeHttpResponse
 
     /**
      * Opens the WebSocket [url] to exactly [address]. TLS is accepted only for that address and only with the

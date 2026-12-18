@@ -14,17 +14,24 @@ internal data class HomePairTarget(val adapter: HomeAdapter, val address: LocalI
 
 /**
  * Zuhause (DEVICE_HOME): devices in the WLAN and the television by voice – „Such meine Geräte im WLAN“, „Schalte den
- * Fernseher ein“, „Sender 4“, „lauter“ right after a television order, „Koppel den Fernseher“.
+ * Fernseher ein“, „Sender 4“, „lauter“ right after a television order, „Koppel den Fernseher“ – and the television's
+ * apps: „Welche Apps hat der Fernseher?“, „Öffne Netflix am Fernseher“, „Such Inception auf Netflix am Fernseher“,
+ * „Spiel <YouTube-Link> am Fernseher“, „Was kannst du am Fernseher?“ ([TvWishes], [HomeTvAppControl]).
  *
  * Recogniser ([accepts]) pure and fail closed: a wish of [HomeWishes], a television order of [HomeCommandParser] that
  * names the television or a station number; a bare switching phrase („schalte auf 4“) only once a television is paired;
- * a follow-up („lauter“, „auf 5“) only shortly after this lane's own television order; a station by name only when it
- * is in the paired television's own list or the television is named. Questions are not orders, except this lane's own
- * („Welche Geräte sind im WLAN?“).
+ * a follow-up („lauter“, „auf 5“, „Tipp Inception ein“) only shortly after this lane's own television order; a station
+ * by name only when it is in the paired television's own list or the television is named – and a name that is only ever
+ * an app („Schalte den Fernseher auf Netflix“) opens the app. An app sentence needs the television as the place („am
+ * Fernseher“, „auf dem TV“; „im Fernsehen“ is the programme); without it the sentence stays with the media and phone
+ * lanes. Questions are not orders, except this lane's own („Welche Geräte sind im WLAN?“, „Welche Apps hat der Fernseher?“).
  *
  * Consent: before the FIRST pairing with a television the owner is asked („Soll ich mich mit ihm koppeln?“) and
- * confirms once more at the television itself; afterwards orders go directly – a harmless effect at home. All network
- * work runs on the single work lane ([OwnerAreaHost.runJob]), only in the local WLAN, never on the main thread.
+ * confirms once more at the television itself; afterwards orders go directly – a harmless effect at home (board 076),
+ * opening an app as well. Several fitting apps are a question first („Welche meinst du: …?“). Nothing ever confirms a
+ * purchase, a rental, a profile or a login: text goes only into a keyboard the television reported open and is never
+ * confirmed. All network work runs on the single work lane ([OwnerAreaHost.runJob]), only in the local WLAN, never on
+ * the main thread.
  *
  * Honest: what a television's interface cannot do (Samsung: no station names, no exact volume; LG: no power on without
  * its hardware address) is said in one sentence; a key that the television does not acknowledge is reported as sent,
@@ -33,21 +40,31 @@ internal data class HomePairTarget(val adapter: HomeAdapter, val address: LocalI
 internal class OwnerHomeLane(
     private val host: OwnerAreaHost,
     private val storeFactory: () -> HomeTvStore = { AndroidHomeTvStore(host.context) },
-    private val transportFactory: () -> HomeTransport = { AndroidHomeTransport(host.context) }
+    private val transportFactory: () -> HomeTransport = { AndroidHomeTransport(host.context) },
+    /** Wall clock for the age of a stored app list (the host's clock is monotonic and starts again with the phone). */
+    private val wallClock: () -> Long = System::currentTimeMillis
 ) : OwnerAreaLane {
     override val lane: OwnerIntentLane = OwnerIntentLane.DEVICE_HOME
 
     private sealed interface Turn {
         data class Wish(val wish: HomeWish) : Turn
         data class Order(val command: HomeCommand) : Turn
+        data class Tv(val wish: TvWish) : Turn
     }
 
     private sealed interface Question {
         val askedAt: Long
-        /** „Soll ich mich mit ihm koppeln?“ – [then] is the order the owner gave before there was a television. */
-        data class PairOffer(val target: HomePairTarget, val then: HomeCommand?, override val askedAt: Long) : Question
-        data class ChooseTv(val targets: List<HomePairTarget>, val then: HomeCommand?, override val askedAt: Long) : Question
+        /**
+         * „Soll ich mich mit ihm koppeln?“ – [then] is the order, [app] the app wish the owner gave before there was a
+         * television; both are carried out after the pairing.
+         */
+        data class PairOffer(val target: HomePairTarget, val then: HomeCommand?, override val askedAt: Long,
+                             val app: TvWish? = null) : Question
+        data class ChooseTv(val targets: List<HomePairTarget>, val then: HomeCommand?, override val askedAt: Long,
+                            val app: TvWish? = null) : Question
         data class ChooseChannel(val tv: PairedTv, val channels: List<TvChannel>, override val askedAt: Long) : Question
+        /** „Welche meinst du: 1. YouTube, 2. YouTube Kids?“ – [query] is typed into the chosen app's search. */
+        data class ChooseApp(val tv: PairedTv, val apps: List<TvApp>, val query: String?, override val askedAt: Long) : Question
     }
 
     private var store: HomeTvStore? = null
@@ -67,6 +84,7 @@ internal class OwnerHomeLane(
         when (turn) {
             is Turn.Wish -> wish(request, turn.wish)
             is Turn.Order -> order(request, turn.command)
+            is Turn.Tv -> tvWish(request, turn.wish)
         }
         return true
     }
@@ -83,7 +101,11 @@ internal class OwnerHomeLane(
         if (ContinuumNextSteps.isNo(request, name)) {
             question = null
             host.acceptOwnerTurn(request)
-            host.reply(request, if (asked is Question.ChooseChannel) "Gut, ich lasse den Sender, wie er ist." else "Gut, ich koppele nichts.")
+            host.reply(request, when (asked) {
+                is Question.ChooseChannel -> "Gut, ich lasse den Sender, wie er ist."
+                is Question.ChooseApp -> "Gut, ich öffne nichts."
+                else -> "Gut, ich koppele nichts."
+            })
             return true
         }
         when (asked) {
@@ -91,13 +113,24 @@ internal class OwnerHomeLane(
                 if (!ContinuumNextSteps.isYes(request, name)) return false
                 question = null
                 host.acceptOwnerTurn(request)
-                pair(request, asked.target, asked.then)
+                pair(request, asked.target, asked.then, asked.app)
             }
             is Question.ChooseTv -> {
                 val target = pick(request, asked.targets.size)?.let(asked.targets::get) ?: brand(request, asked.targets) ?: return false
                 question = null
                 host.acceptOwnerTurn(request)
-                pair(request, target, asked.then)
+                pair(request, target, asked.then, asked.app)
+            }
+            is Question.ChooseApp -> {
+                val app = pick(request, asked.apps.size)?.let(asked.apps::get)
+                    ?: (TvApps.resolve(request.take(TvApps.MAX_SPOKEN * 2), asked.apps) as? TvAppMatch.Found)?.app
+                    ?: return false
+                question = null
+                host.acceptOwnerTurn(request)
+                noteOrder(null)
+                appJob(request, asked.tv, "App ${app.name}", { it.openChosen(asked.tv, app) }) { current, outcome ->
+                    opened(request, current, outcome, asked.query, prefix = null)
+                }
             }
             is Question.ChooseChannel -> {
                 val channel = pick(request, asked.channels.size)?.let(asked.channels::get)
@@ -123,7 +156,21 @@ internal class OwnerHomeLane(
 
     private fun classify(request: String): Turn? {
         HomeWishes.parse(request)?.let { return Turn.Wish(it) }
-        val order = HomeCommandParser.parse(request) ?: return null
+        val order = HomeCommandParser.parse(request)
+        if (order != null && order.command !is HomeCommand.ChannelName) return television(request, order)
+        TvWishes.parse(request, ::knownApp)?.let { return Turn.Tv(it) }
+        if (recentOrder()) TvWishes.followUp(request)?.let { return Turn.Tv(it) }
+        if (order == null) return null
+        val named = order.command as? HomeCommand.ChannelName ?: return null
+        // „Schalte den Fernseher auf Netflix“: a name that is only ever an app opens it, unless the station list has it.
+        if (HomeCommandParser.mentionsTelevision(request) && TvApps.clearlyApp(named.spoken) && !inStationList(named)) {
+            return Turn.Tv(TvWish.OpenApp(named.spoken))
+        }
+        return television(request, order)
+    }
+
+    /** A television order of [HomeCommandParser], taken as described at the class. */
+    private fun television(request: String, order: HomeOrder): Turn? {
         val recent = recentOrder()
         var command = order.command
         // „Auf 30“ right after a volume order is the volume, not station 30.
@@ -142,6 +189,10 @@ internal class OwnerHomeLane(
     }
 
     private fun recentOrder(): Boolean = lastOrderSession == host.sessionId && host.nowMillis() - lastOrderAt in 0..FOLLOW_WINDOW_MS
+
+    /** A name that is an app: a well-known one, or one in the paired television's own list. */
+    private fun knownApp(name: String): Boolean = TvApps.entry(name) != null ||
+        tvs().firstOrNull()?.apps?.let { TvApps.resolve(name, it) != TvAppMatch.None } == true
 
     private fun inStationList(command: HomeCommand.ChannelName): Boolean {
         val channels = tvs().firstOrNull()?.channels.orEmpty()
@@ -164,7 +215,7 @@ internal class OwnerHomeLane(
         host.runJob(request, "Fernseher", { control().run(tv, command) }) { result -> finishOrder(request, tv, result) }
     }
 
-    private fun noteOrder(command: HomeCommand) {
+    private fun noteOrder(command: HomeCommand?) {
         lastOrderAt = host.nowMillis()
         lastOrderSession = host.sessionId
         lastCommand = command
@@ -262,9 +313,127 @@ internal class OwnerHomeLane(
         }
     }
 
+    // ---- the television's apps ---------------------------------------------------------------------------------------
+
+    private fun tvWish(request: String, wish: TvWish) {
+        val tv = tvs().firstOrNull()
+        when (wish) {
+            // Nothing to send: the search inside an app is opened by the owner; „Tipp … ein“ may follow without the television.
+            TvWish.OpenSearch -> when {
+                tv == null -> host.reply(request, "Ich bin noch mit keinem Fernseher gekoppelt. Sag „Koppel den Fernseher“; " +
+                    "danach tippe ich Suchbegriffe ein, sobald du die Suche einer App öffnest.")
+                !HomeTvAppControl.hasApps(tv) -> host.reply(request, HomeTvAppControl.noApps(tv))
+                else -> {
+                    noteOrder(null)
+                    host.reply(request, HomeTvAppControl.SEARCH_SELF)
+                }
+            }
+            TvWish.Abilities -> if (tv == null || !HomeTvAppControl.hasApps(tv)) {
+                host.reply(request, HomeTvAppControl.abilityText(tv))
+            } else {
+                appJob(request, tv, "Zustand", { it.abilities(tv) })
+            }
+            TvWish.ListApps, TvWish.RefreshApps, TvWish.RunningApp -> when {
+                tv == null -> host.reply(request, "Ich bin noch mit keinem Fernseher gekoppelt; seine Apps lese ich nach der " +
+                    "Kopplung. Sag „Koppel den Fernseher“.")
+                !HomeTvAppControl.hasApps(tv) -> host.reply(request, HomeTvAppControl.noApps(tv))
+                wish == TvWish.RunningApp -> appJob(request, tv, "laufende App", { it.foreground(tv) })
+                wish == TvWish.ListApps && HomeTvAppControl.fresh(tv, wallClock(), HomeTvAppControl.LIST_MAX_AGE_MS) ->
+                    host.reply(request, TvApps.listing(tv.apps, tv.appsSource, HomeTvAppControl.LABEL))
+                else -> appJob(request, tv, "Apps lesen", { it.readApps(tv) })
+            }
+            else -> when {
+                // Before the first pairing the television is searched and offered; the wish follows the owner's yes.
+                tv == null -> search(request, then = null, listAll = false, app = wish)
+                !HomeTvAppControl.hasApps(tv) -> host.reply(request, HomeTvAppControl.noApps(tv))
+                else -> act(request, tv, wish)
+            }
+        }
+    }
+
+    private fun act(request: String, tv: PairedTv, wish: TvWish) {
+        noteOrder(null)
+        when (wish) {
+            is TvWish.OpenApp -> appJob(request, tv, "App ${shown(wish.app)}", { it.open(tv, wish.app) }) { current, outcome ->
+                opened(request, current, outcome, query = null, prefix = null)
+            }
+            is TvWish.Search -> searchIn(request, tv, wish.app, wish.query, prefix = null)
+            // Which video is the newest cannot be looked up without YouTube's own permission; the channel is searched instead.
+            is TvWish.NewestVideo -> searchIn(request, tv, HomeTvAppControl.YOUTUBE, wish.channel, prefix = "Welches Video " +
+                "von „${wish.channel}“ das neueste ist, kann ich ohne YouTube-Zugang nicht nachschlagen; ich suche den Kanal " +
+                "in YouTube am Fernseher.")
+            is TvWish.PlayWithoutApp -> host.reply(request, "In welcher App am Fernseher soll ich „${wish.query}“ suchen? Sag " +
+                "zum Beispiel „Such ${wish.query} auf YouTube am Fernseher“.")
+            is TvWish.Video -> appJob(request, tv, "YouTube-Video", { it.playVideo(tv, wish.video) })
+            is TvWish.Type -> {
+                val refusal = TvTyping.refusal(wish.text)
+                host.reply(request, refusal ?: "Ich warte auf die Tastatur am Fernseher; sobald sie aufgeht, tippe ich " +
+                    "„${wish.text}“ ein.")
+                if (refusal == null) typeJob(request, tv, wish.text)
+            }
+            TvWish.ListApps, TvWish.RefreshApps, TvWish.RunningApp, TvWish.Abilities, TvWish.OpenSearch -> Unit
+        }
+    }
+
+    /** Opens [app] and types [query] into its search once the owner opened it; [app] null: the app that is open. */
+    private fun searchIn(request: String, tv: PairedTv, app: String?, query: String, prefix: String?) {
+        if (app == null) {
+            val refusal = TvTyping.refusal(query)
+            host.reply(request, listOfNotNull(prefix, refusal ?: "Öffne am Fernseher die Suche der App; sobald die Tastatur " +
+                "aufgeht, tippe ich „$query“ ein.").joinToString(" "))
+            if (refusal == null) typeJob(request, tv, query)
+            return
+        }
+        appJob(request, tv, "App ${shown(app)}", { it.open(tv, app) }) { current, outcome ->
+            opened(request, current, outcome, query, prefix)
+        }
+    }
+
+    /** After an app order: the question among several apps, the sentence, and the wait for the keyboard of a search. */
+    private fun opened(request: String, tv: PairedTv, outcome: TvAppOutcome, query: String?, prefix: String?) {
+        if (outcome.choices.isNotEmpty()) question = Question.ChooseApp(tv, outcome.choices, query, host.nowMillis())
+        val started = outcome.started
+        val hint = if (query != null && started != null) {
+            TvTyping.refusal(query) ?: "Öffne in ${started.name} bitte die Suche – selbst öffnen kann ich sie nicht; sobald " +
+                "die Tastatur aufgeht, tippe ich „$query“ ein."
+        } else null
+        host.reply(request, listOfNotNull(prefix, outcome.sentence, hint).joinToString(" "))
+        if (query != null && started != null && TvTyping.allowed(query)) typeJob(request, tv, query)
+    }
+
+    /** One app job on the work lane; what the television taught is stored, then [done] answers. */
+    private fun appJob(request: String, tv: PairedTv, label: String, work: (HomeTvAppControl) -> TvAppOutcome,
+                       done: (PairedTv, TvAppOutcome) -> Unit = { _, outcome -> host.reply(request, outcome.sentence) }) {
+        host.activity("ZUHAUSE · ${tv.label} · $label")
+        host.runJob(request, "Fernseher", { work(apps()) }) { result ->
+            val outcome = result.getOrElse { error ->
+                failure(error, "Beim Fernseher ist etwas schiefgegangen; ich habe nichts weiter geöffnet.")?.let { host.reply(request, it) }
+                return@runJob
+            }
+            val current = outcome.updated ?: tv
+            val saved = outcome.updated == null || remember(listOf(current) + tvs().filter { it.id != current.id })
+            host.activity("ZUHAUSE · ${tv.label} · " + if (outcome.done) "erledigt" else "nicht ausgeführt")
+            done(current, if (saved) outcome else outcome.copy(sentence = "${outcome.sentence} $NOT_SAVED"))
+        }
+    }
+
+    /** Waits on the work lane for the television's keyboard and types [text]; the result is said when it is known. */
+    private fun typeJob(request: String, tv: PairedTv, text: String) {
+        host.activity("ZUHAUSE · ${tv.label} · wartet auf die Tastatur")
+        host.runJob(request, "Tastatur am Fernseher", { apps().type(tv, text) }) { result ->
+            val outcome = result.getOrElse { error ->
+                failure(error, "Eintippen am Fernseher hat nicht geklappt.")?.let(host::say)
+                return@runJob
+            }
+            outcome.updated?.let { current -> remember(listOf(current) + tvs().filter { it.id != current.id }) }
+            host.activity("ZUHAUSE · ${tv.label} · " + if (outcome.done) "eingetippt" else "nichts eingetippt")
+            host.say(outcome.sentence)
+        }
+    }
+
     // ---- search and pairing -----------------------------------------------------------------------------------------
 
-    private fun search(request: String, then: HomeCommand?, listAll: Boolean) {
+    private fun search(request: String, then: HomeCommand?, listAll: Boolean, app: TvWish? = null) {
         host.activity("ZUHAUSE · Suche im WLAN")
         host.runJob(request, "Geräte im WLAN suchen", { control().search() }) { result ->
             val search = result.getOrElse { error ->
@@ -278,24 +447,24 @@ internal class OwnerHomeLane(
                 .map { HomePairTarget(it.adapter, it.address, it.info?.name.orEmpty(), it.info?.wlanMac) }
             val list = if (listAll) deviceList(search, paired) else ""
             when {
-                targets.isNotEmpty() -> offer(request, targets, then, prefix = list)
+                targets.isNotEmpty() -> offer(request, targets, then, prefix = list, app = app)
                 listAll -> host.reply(request, list)
                 else -> host.reply(request, noTelevision(then))
             }
         }
     }
 
-    private fun offer(request: String, targets: List<HomePairTarget>, then: HomeCommand?, prefix: String) {
+    private fun offer(request: String, targets: List<HomePairTarget>, then: HomeCommand?, prefix: String, app: TvWish? = null) {
         val now = host.nowMillis()
         val after = when (then) {
-            null -> ""
+            null -> if (app == null) "" else " Deinen Auftrag am Fernseher erledige ich gleich im Anschluss."
             HomeCommand.PowerOn -> " Danach schalte ich ihn ein."
             HomeCommand.PowerOff -> " Danach schalte ich ihn aus."
             else -> " Deinen Auftrag führe ich gleich im Anschluss aus."
         }
         val text = if (targets.size == 1) {
             val target = targets[0]
-            question = Question.PairOffer(target, then, now)
+            question = Question.PairOffer(target, then, now, app)
             if (target.adapter == HomeAdapter.SONY_SIMPLE_IP) {
                 "Ich kann den ${target.label} eintragen; an ihm muss die einfache IP-Steuerung eingeschaltet sein.$after " +
                     "Soll ich mich mit ihm verbinden?"
@@ -308,20 +477,25 @@ internal class OwnerHomeLane(
             }
         } else {
             val shown = targets.take(HomeTvRecords.MAX_TVS)
-            question = Question.ChooseTv(shown, then, now)
+            question = Question.ChooseTv(shown, then, now, app)
             "Ich sehe mehrere Fernseher: " + shown.mapIndexed { index, target -> "${index + 1}. ${target.label}" }
                 .joinToString(", ") + ". Du bestätigst die Verbindung dann einmal am Fernseher.$after Welchen soll ich koppeln?"
         }
         host.reply(request, listOf(prefix, text).filter { it.isNotBlank() }.joinToString(" "))
     }
 
-    private fun pair(request: String, target: HomePairTarget, then: HomeCommand?) {
+    private fun pair(request: String, target: HomePairTarget, then: HomeCommand?, app: TvWish? = null) {
         host.reply(request, if (target.adapter == HomeAdapter.SONY_SIMPLE_IP) "Ich verbinde mich mit dem ${target.label}."
             else "Ich verbinde mich mit dem ${target.label}. Bitte bestätige die Anfrage jetzt am Fernseher.")
         host.activity("ZUHAUSE · Kopplung · ${target.label}")
         host.runJob(request, "Fernseher koppeln", {
-            val control = control()
-            val pairing = control.pair(target.adapter, target.address, target.name, target.mac)
+            val net = transportFactory()
+            val control = HomeTvControl(net)
+            // The apps are read right after the pairing, so that the first app order knows them.
+            val pairing = when (val first = control.pair(target.adapter, target.address, target.name, target.mac)) {
+                is HomePairing.Paired -> first.copy(tv = HomeTvAppControl(net, wallClock).learnApps(first.tv))
+                is HomePairing.NotPaired -> first
+            }
             val after = (pairing as? HomePairing.Paired)?.let { paired -> then?.let { control.run(paired.tv, it) } }
             pairing to after
         }) { result ->
@@ -340,7 +514,10 @@ internal class OwnerHomeLane(
                     if (then != null) noteOrder(then)
                     if (after != null && after.choices.isNotEmpty()) question = Question.ChooseChannel(tv, after.choices, host.nowMillis())
                     host.activity("ZUHAUSE · gekoppelt · ${tv.label}")
-                    host.say(listOfNotNull(pairing.sentence, NOT_SAVED.takeIf { !saved }, after?.sentence).joinToString(" "))
+                    val known = pairing.tv.apps.distinctBy { TvApps.key(it.name) }.size
+                    val apps = if (known > 0) "Seine Apps kenne ich jetzt auch ($known)." else null
+                    host.say(listOfNotNull(pairing.sentence, NOT_SAVED.takeIf { !saved }, apps, after?.sentence).joinToString(" "))
+                    app?.let { tvWish(request, it) }
                 }
             }
         }
@@ -379,6 +556,11 @@ internal class OwnerHomeLane(
     }
 
     private fun control(): HomeTvControl = HomeTvControl(transportFactory())
+
+    private fun apps(): HomeTvAppControl = HomeTvAppControl(transportFactory(), wallClock)
+
+    /** The owner's words for the work log: bounded, without the stage's separators. */
+    private fun shown(spoken: String): String = HomeDeviceCatalog.plain(spoken, TvApps.MAX_SPOKEN)
 
     private fun tvs(): List<PairedTv> {
         cache?.let { return it }
