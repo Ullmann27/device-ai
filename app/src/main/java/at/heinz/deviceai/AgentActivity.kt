@@ -13441,6 +13441,7 @@ class AgentActivity : Activity() {
             if (payload == null) ownerAreaStage.remove(key) else ownerAreaStage[key] = payload
             stageRestChanged()
             scheduleCommand03HtmlState()
+            if (key == "navigation") mainHandler.post { applyKeepScreenOn() }
         }
 
         override fun panel(display: org.json.JSONObject?) {
@@ -20429,13 +20430,24 @@ class AgentActivity : Activity() {
         }
     }
 
+    /**
+     * The screen stays on while the drive mode is on or a route guidance runs: Android stops handing positions to an
+     * app whose screen went off (no location foreground service here), and the guidance would end silently. Main thread.
+     */
+    private fun applyKeepScreenOn() {
+        if (isFinishing || isDestroyed) return
+        val guiding = ownerAreaStage["navigation"]?.optBoolean("active", false) == true
+        if (driveMode.active || guiding) window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        else window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+    }
+
     private fun setDriveMode(active: Boolean, announce: Boolean) {
         val now = android.os.SystemClock.elapsedRealtime()
         if (active) {
             if (!driveMode.enter(now)) return
             driveMode.effects?.let { continuousConversation.silenceWindowMs = it.silenceWindowMs }
             dialogConductor.settingsChanged(now)
-            window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            applyKeepScreenOn()
             if (announce) addAssistantMessage("Fahrmodus ist an. Ich halte mich kurz, sage freigegebene " +
                 "Benachrichtigungen an und merke mir alles, was einen Blick aufs Display braucht.",
                 preserveLocalContext = true, keepCockpit = true)
@@ -20443,7 +20455,7 @@ class AgentActivity : Activity() {
             if (!driveMode.exit()) return
             continuousConversation.silenceWindowMs = conversationSilenceWindowSeconds() * 1_000L
             dialogConductor.settingsChanged(now)
-            window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            applyKeepScreenOn()
             val noted = driveMode.takeDeferredRequests()
             if (announce) addAssistantMessage(if (noted.isEmpty()) "Fahrmodus ist aus."
                 else "Fahrmodus ist aus. Während der Fahrt offen geblieben: " + noted.joinToString("; ") +
