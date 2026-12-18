@@ -58,9 +58,11 @@ internal data class DeskJudgement(val verdict: DeskVerdict, val reason: String) 
  * - ANSEHEN, AUSSCHNITT (stays on the device), ROLLEN: harmless.
  * - WARTEN up to [MAX_WAIT_MILLIS]: harmless.
  * - KLICKEN on an element with a visible label that is neither send-like (the app's existing [SendActionGuard]) nor
- *   on the list [RISKY_WORDS] (delete, pay, order, sign in, confirm, …): harmless. An element without a label cannot
- *   be judged and needs a question.
- * - TIPPEN into a field that is not secret and not send-like: harmless (a draft is not sent).
+ *   carries a word of the list [RISKY_WORDS] (delete, pay, order, complete, sign in, confirm, send, upload, cancel a
+ *   contract, …): harmless. An element without a label cannot be judged and needs a question. The bare answers of a
+ *   dialog ("OK", "Ja", "Fortfahren") need one too: what they confirm stands in the dialog, not on the button.
+ * - TIPPEN into a field that is not secret and not send-like, with text without a line break: harmless (a draft is
+ *   not sent). A line break can send the text in many apps, like ENTER.
  * - TASTE ZURUECK, TAB, ESCAPE: harmless. ENTER (submits a form) and LOESCHEN: question.
  */
 internal object DeskSafety {
@@ -75,7 +77,16 @@ internal object DeskSafety {
         "anmelden", "einloggen", "login", "log in", "sign in", "registrieren", "sign up", "abmelden", "logout",
         "zurücksetzen", "zuruecksetzen", "reset", "formatieren",
         "bestätigen", "bestaetigen", "confirm", "zustimmen", "akzeptieren", "accept", "agree", "erlauben", "allow",
-        "freigeben", "einreichen", "submit", "unterschreiben", "signieren", "einbringen", "absenden"
+        "freigeben", "einreichen", "submit", "unterschreiben", "signieren", "einbringen", "absenden",
+        // Sending and publishing as one word of a longer label ("Jetzt senden", "E-Mail senden"): SendActionGuard
+        // only knows the whole label or its first word.
+        "senden", "send", "verschicken", "abschicken", "übermitteln", "uebermitteln", "posten", "veröffentlichen",
+        "veroeffentlichen", "publish", "teilen", "share", "hochladen", "upload", "anrufen",
+        // Completing an order, a booking or a contract, and ending one.
+        "bestellung", "kauf", "abschließen", "abschliessen", "buchen", "reservieren", "spenden", "donate",
+        "beantragen", "kündigen", "kuendigen", "stornieren", "abonnement", "subscription",
+        // The bare answers of a dialog: what they confirm is not on the button.
+        "ok", "okay", "ja", "yes", "fortfahren", "continue", "proceed"
     )
 
     fun judge(step: DeskStep): DeskJudgement = when (step.kind) {
@@ -96,6 +107,7 @@ internal object DeskSafety {
         DeskStepKind.TIPPEN -> when {
             step.secret -> ask("Geheimes Feld: Zugangsdaten gibt nur der Besitzer selbst ein")
             SendActionGuard.isSendLike(step.target) -> ask("Feld sendet")
+            step.text.orEmpty().any { it == '\n' || it == '\r' } -> ask("Zeilenumbruch kann absenden")
             else -> ok("Entwurf eintragen, nichts wird gesendet")
         }
         DeskStepKind.TASTE -> when (step.key) {

@@ -1,6 +1,8 @@
 package at.heinz.deviceai.computer.desk
 
 import at.heinz.deviceai.ui.Command03HoloDeck
+import at.heinz.deviceai.ui.Command03HoloScene
+import at.heinz.deviceai.ui.Command03HoloScript
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -86,6 +88,35 @@ class DeskPanelTest {
         assertNotEquals(DeskPanel.digest(jpeg), DeskPanel.digest(other))
     }
 
+    @Test fun theComputerWindowTakesTheLargeScreenFromAHologramOfAnEarlierTurnOnly() {
+        // Gegenprüfung: a hologram standing from the question before kept the window off the stage, so the live picture
+        // lay under the room, was reported hidden and the task stopped before its first input, without a word.
+        val deck = Command03HoloDeck()
+        fun hologram(title: String) = Command03HoloScript.Cue(Command03HoloScene.SCENE, 0.0,
+            JSONObject().put("kind", "scene").put("title", title).put("parts", org.json.JSONArray()).toString())
+        assertTrue(deck.present("s", "Zeig mir einen Motor", listOf(hologram("Motor")), staged = false, finished = true))
+        deck.beginTurn("s")
+        assertEquals("scene", deck.snapshot("s").getString("mode"))
+        assertTrue(deck.panel(DeskPanel.display("Beispiel-App", DeskStatus.FREIGABE, "Wartet auf deine Freigabe")))
+        val during = deck.snapshot("s")
+        assertEquals("big", during.getString("mode"))
+        assertEquals("computer", during.getJSONObject("big").getString("kind"))
+        // The hologram is not gone: it stands again once the window leaves.
+        assertTrue(deck.clearPanel(DeskPanel.KIND))
+        val after = deck.snapshot("s")
+        assertEquals("scene", after.getString("mode"))
+        assertEquals("Motor", after.getJSONObject("big").getString("title"))
+        // This answer's own hologram stays in front of the window, as before; so does a navigation instrument's rule.
+        assertTrue(deck.panel(DeskPanel.display("Beispiel-App", DeskStatus.LIVE)))
+        deck.present("s", "Und ein Getriebe", listOf(hologram("Getriebe")), staged = false, finished = true)
+        assertEquals("Getriebe", deck.snapshot("s").getJSONObject("big").getString("title"))
+        val other = Command03HoloDeck()
+        other.present("s", "Zeig mir einen Motor", listOf(hologram("Motor")), staged = false, finished = true)
+        other.beginTurn("s")
+        other.panel(JSONObject().put("kind", "navigation").put("title", "Navigation"))
+        assertEquals("scene", other.snapshot("s").getString("mode"))
+    }
+
     @Test fun clearingTheComputerWindowLeavesAnotherAreasInstrument() {
         val deck = Command03HoloDeck()
         val navigation = JSONObject().put("kind", "navigation").put("title", "Navigation")
@@ -97,7 +128,30 @@ class DeskPanelTest {
         assertEquals("computer", big.getString("kind"))
         assertTrue(big.getBoolean("standing"))
         assertTrue(deck.clearPanel(DeskPanel.KIND))
-        assertTrue(deck.snapshot("s").isNull("big"))
+        // Gegenprüfung: the navigation display waited behind the window and stands again (before, it was gone for good).
+        assertEquals("navigation", deck.snapshot("s").getJSONObject("big").getString("kind"))
         assertFalse(deck.clearPanel(DeskPanel.KIND))
+        assertTrue(deck.panel(null))
+        assertTrue(deck.snapshot("s").isNull("big"))
+    }
+
+    @Test fun anotherAreasInstrumentNeitherReplacesNorRemovesTheWindowOfARunningTask() {
+        // Gegenprüfung: the navigation lane offers its display again on every guidance update and ends with panel(null).
+        // Both replaced or removed the window of a running computer task; its live picture was then covered, reported
+        // hidden, and the task stopped without a word.
+        val deck = Command03HoloDeck()
+        fun navigation(eta: String) = JSONObject().put("kind", "navigation").put("title", "Navigation").put("note", eta)
+        assertTrue(deck.panel(navigation("12 min")))
+        assertTrue(deck.panel(DeskPanel.display("Beispiel-App", DeskStatus.LIVE)))
+        assertTrue(deck.panel(navigation("11 min")))
+        assertEquals("computer", deck.snapshot("s").getJSONObject("big").getString("kind"))
+        assertTrue(deck.panel(null))
+        assertEquals("computer", deck.snapshot("s").getJSONObject("big").getString("kind"))
+        assertTrue(deck.panel(navigation("10 min")))
+        assertEquals("big", deck.snapshot("s").getString("mode"))
+        assertTrue(deck.clearPanel(DeskPanel.KIND))
+        val back = deck.snapshot("s").getJSONObject("big")
+        assertEquals("navigation", back.getString("kind"))
+        assertEquals("10 min", back.getString("note"))
     }
 }
