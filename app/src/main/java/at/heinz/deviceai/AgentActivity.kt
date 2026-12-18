@@ -13113,6 +13113,16 @@ class AgentActivity : Activity() {
         at.heinz.deviceai.lanes.OwnerAreaLanes(at.heinz.deviceai.lanes.OwnerAreaRegistry.lanes(host),
             log = { line -> android.util.Log.i("ContinuumAreaLanes", line) })
     }
+
+    private fun ownerAreaPermissionResult(requestCode: Int, grantResults: IntArray): Boolean {
+        if (requestCode != OWNER_AREA_PERMISSION_CODE) return false
+        val done = pendingOwnerAreaPermission
+        pendingOwnerAreaPermission = null
+        done?.invoke(!isFinishing && !isDestroyed && grantResults.isNotEmpty() &&
+            grantResults.all { it == android.content.pm.PackageManager.PERMISSION_GRANTED })
+        return true
+    }
+
     /** The own mark of the area job on the device that runs now (OwnerAreaAdapter.runDeviceJob); null while none runs. */
     private var ownerAreaDeviceCancellation: at.heinz.deviceai.cognitive.DeliberationCancellation? = null
 
@@ -13125,15 +13135,6 @@ class AgentActivity : Activity() {
         val token = ownerAreaDeviceCancellation ?: return false
         token.cancel()
         cancelLocalRequest(preserveContinuousMode = continuousConversation.active, announceDraftStop = false)
-        return true
-    }
-
-    private fun ownerAreaPermissionResult(requestCode: Int, grantResults: IntArray): Boolean {
-        if (requestCode != OWNER_AREA_PERMISSION_CODE) return false
-        val done = pendingOwnerAreaPermission
-        pendingOwnerAreaPermission = null
-        done?.invoke(!isFinishing && !isDestroyed && grantResults.isNotEmpty() &&
-            grantResults.all { it == android.content.pm.PackageManager.PERMISSION_GRANTED })
         return true
     }
 
