@@ -46,7 +46,7 @@ am 17.12.2026 nicht laden (Maven Central antwortete mit 429). Was nicht gelaufen
 |---|---|---|
 | Schalter „Schneller schreiben" (Entwurfsmodell/MTP) für Gemma 4 E4B | #881 | ENTWURF OFFEN · PORTIERT · VERIFIZIERT (303 gezielte Tests) · nicht gerätebestätigt |
 | Mundbewegung folgt der gemessenen Wortdauer der Stimme | #882 | ENTWURF OFFEN · PORTIERT · VERIFIZIERT (380 gezielte Tests) · nicht gerätebestätigt |
-| Dieser Plan | siehe PR zu diesem Zweig | ENTWURF OFFEN |
+| Dieser Plan | #883 | ENTWURF OFFEN (zählt nicht für die Grenze von fünf) |
 
 Modellsuche 17.12.2026: Gemma 4 E4B bleibt das stärkste auf dem Fold7 lauffähige Modell; die Qwen4-35B-LiteRT-Dateien
 sind 22 bis 29 GB groß und damit nicht handytauglich. Die gepinnte Gemma-Datei wurde am 14.12.2026 bei der Quelle ersetzt;
@@ -125,4 +125,4 @@ freihändiges Gespräch mit Unterbrechen, Auftragsleiste mit echten Schritten.
 
 - 17.12.2026: #881, #882 angelegt.
 - 18.12.2026: Meshy-Figur 1 mit Skelett erzeugt, geprüft, gesichert; Vorlage 3 erstellt; dieser Plan angelegt;
-  täglicher Lauf eingerichtet.
+  täglicher Lauf eingerichtet (täglich 02:41 Uhr Wiener Zeit, erster Lauf 19.12.2026).
