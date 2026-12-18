@@ -170,7 +170,7 @@ class HomeTvAppControlTest {
         val opened = control.open(lgTv, "Amazon Prime")
         assertEquals("Prime Video ist offen.", opened.sentence)
         assertEquals("amazon", lg.front)
-        assertEquals("amazon", lg.payloads.last()!!.getString("id"))
+        assertEquals("amazon", lg.payloads[lg.uris.lastIndexOf("ssap://system.launcher/launch")]!!.getString("id"))
         val listed = opened.updated!!
         assertEquals("„Spotify“ steht nicht in der App-Liste des Fernsehers. Er hat: Netflix, YouTube, Webbrowser und Prime " +
             "Video.", control.open(listed, "Spotify").sentence)

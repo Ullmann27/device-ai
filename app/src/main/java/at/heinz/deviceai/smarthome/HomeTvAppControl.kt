@@ -25,7 +25,8 @@ internal data class TvAppOutcome(
  * [HomeTvControl], whose connections, sentences and power handling it shares.
  *
  * Never more than the television confirmed: an app counts as open when the television reports it in front (Samsung's
- * REST state of the app, LG's answer to the launch) and as „angenommen“ where Samsung only acknowledged the launch.
+ * REST state of the app, LG's `getForegroundAppInfo` after the launch) and as „angenommen“ where the set only
+ * acknowledged the launch; an app Samsung reports running but not visible is said to be not in front.
  * Text is typed only into a keyboard the television reported open (Samsung `ms.remote.imeStart`, LG's focused field),
  * never into a field LG reports as a password or PIN field, never digits alone ([TvTyping]), and nothing confirms it
  * afterwards: no ENTER, no `SendInputEnd`. Opening the search inside an app is not possible over these interfaces and
@@ -62,7 +63,8 @@ internal class HomeTvAppControl(
     /** An app looked up in the list: [tv] with the list as read now, [problem] when the list could not be read at all. */
     private data class Lookup(val tv: PairedTv, val match: TvAppMatch, val problem: TvAppOutcome?)
 
-    private enum class Seen { FRONT, RUNNING, HIDDEN, SILENT }
+    /** RUNNING: running, the set says nothing about visibility; BEHIND: running, but the set reports it not visible. */
+    private enum class Seen { FRONT, RUNNING, BEHIND, HIDDEN, SILENT }
 
     private enum class Typing { CONFIRMED, SENT, NO_KEYBOARD, HIDDEN, REFUSED, BROKEN }
 
@@ -70,6 +72,8 @@ internal class HomeTvAppControl(
         data class App(val name: String) : Front
         /** The television answered for its apps; none of them is in front (the programme or an input, probably). */
         data object Other : Front
+        /** None of the [reported] apps whose state it gave is in front, but not every app of its own list was asked. */
+        data class NotAll(val reported: Int) : Front
         /** The television says nothing about its apps. */
         data object Unknown : Front
     }
@@ -290,7 +294,7 @@ internal class HomeTvAppControl(
 
     private fun launch(tv: PairedTv, app: TvApp, woken: Boolean): TvAppOutcome =
         if (tv.adapter == HomeAdapter.SAMSUNG_TIZEN) samsungLaunch(tv, app, woken)
-        else lgLaunch(tv, app, null, "${app.name} ist offen.")
+        else lgLaunch(tv, app, null, "${app.name} ist offen.", inFront = true)
 
     private fun samsungLaunch(tv: PairedTv, app: TvApp, woken: Boolean): TvAppOutcome {
         val session = retried(if (woken) SOCKET_TRIES else 1) {
@@ -313,6 +317,8 @@ internal class HomeTvAppControl(
         return when (seen(now, app)) {
             Seen.FRONT -> TvAppOutcome("${app.name} ist offen.", true, updated, started = app)
             Seen.RUNNING -> TvAppOutcome("${app.name} läuft am Fernseher.", true, updated, started = app)
+            Seen.BEHIND -> TvAppOutcome("${app.name} läuft am Fernseher, er meldet die App aber nicht vorne.", true, updated,
+                started = app)
             Seen.HIDDEN -> TvAppOutcome("Den Start von ${app.name} habe ich geschickt, aber der Fernseher meldet die App " +
                 "nicht als geöffnet.", false, updated)
             Seen.SILENT -> if (accepted) TvAppOutcome("Der Fernseher hat den Start von ${app.name} angenommen.", true, updated, started = app)
@@ -342,17 +348,41 @@ internal class HomeTvAppControl(
             if (state.visible == null && state.running) return Seen.RUNNING
             running = state.running
         }
-        return if (running) Seen.RUNNING else Seen.HIDDEN
+        // Running, but reported not visible on every check: started, not in front.
+        return if (running) Seen.BEHIND else Seen.HIDDEN
     }
 
-    private fun lgLaunch(tv: PairedTv, app: TvApp, contentId: String?, done: String): TvAppOutcome =
+    /**
+     * Launches [app] on an LG set. [done] is said once the set took the launch – with [inFront] only when it then also
+     * reports the app in front (`getForegroundAppInfo`, asked a few times a second apart); otherwise the launch is said
+     * as accepted, which is all the set confirmed.
+     */
+    private fun lgLaunch(tv: PairedTv, app: TvApp, contentId: String?, done: String, inFront: Boolean = false): TvAppOutcome =
         when (val session = lgSession(tv) { socket ->
-            control.lgRequest(socket, ID_LAUNCH, LgWebOsMessages.launch(ID_LAUNCH, app.id, contentId))
+            val taken = control.lgRequest(socket, ID_LAUNCH, LgWebOsMessages.launch(ID_LAUNCH, app.id, contentId)) != null
+            taken to (taken && inFront && lgShows(socket, app))
         }) {
             is Session.Refused -> session.outcome
-            is Session.Open -> if (session.value != null) TvAppOutcome(done, true, started = app)
-                else TvAppOutcome("Der Fernseher hat den Start von ${app.name} nicht angenommen.", false)
+            is Session.Open -> {
+                val (taken, shown) = session.value
+                when {
+                    !taken -> TvAppOutcome("Der Fernseher hat den Start von ${app.name} nicht angenommen.", false)
+                    shown || !inFront -> TvAppOutcome(done, true, started = app)
+                    else -> TvAppOutcome("Der Fernseher hat den Start von ${app.name} angenommen.", true, started = app)
+                }
+            }
         }
+
+    /** true once the LG set reports [app] in front; false when it reports another or does not answer the question. */
+    private fun lgShows(socket: HomeSocket, app: TvApp): Boolean {
+        for (check in 0 until LG_FRONT_CHECKS) {
+            if (check > 0) net.pause(CHECK_GAP_MS)
+            val id = ID_SHOWN + check
+            val payload = control.lgRequest(socket, id, LgWebOsMessages.foregroundApp(id)) ?: return false
+            if (LgWebOsMessages.foregroundAppId(payload) == app.id) return true
+        }
+        return false
+    }
 
     private fun samsungVideo(tv: PairedTv, video: MediaReference.YouTubeVideo, woken: Boolean): TvAppOutcome {
         val status = dial(tv, video)
@@ -454,22 +484,32 @@ internal class HomeTvAppControl(
 
     // ---- state --------------------------------------------------------------------------------------------------
 
-    /** The app in front on a Samsung set that is on: its REST state of the known apps, at most [RUNNING_CHECKS] asked. */
+    /**
+     * The app in front on a Samsung set that is on: its REST state of the known apps, at most [RUNNING_CHECKS] asked.
+     * „None of its apps“ is said only when every app of the set's own list was asked; otherwise how many were.
+     */
     private fun samsungFront(tv: PairedTv): Front {
         val ids = (tv.apps.sortedBy { if (TvApps.entry(it.name) != null) 0 else 1 }.map { it.id } +
             TvApps.CATALOGUE.flatMap { it.samsungIds }).distinct().take(RUNNING_CHECKS)
-        var answered = false
+        val asked = HashSet<String>()
+        var answered = 0
         for (id in ids) {
             val state = try {
                 appState(tv, id)
             } catch (error: IOException) {
                 if (error is NoWlanException) throw error
                 break
-            } ?: continue
-            answered = true
+            }
+            asked += id
+            if (state == null) continue
+            answered++
             if (state.visible == true) return Front.App(state.app.name)
         }
-        return if (answered) Front.Other else Front.Unknown
+        return when {
+            answered == 0 -> Front.Unknown
+            tv.apps.any { it.id !in asked } -> Front.NotAll(answered)
+            else -> Front.Other
+        }
     }
 
     private fun lgFront(tv: PairedTv, socket: HomeSocket): Front {
@@ -484,6 +524,9 @@ internal class HomeTvAppControl(
             is Front.App -> TvAppOutcome(if (on != null) "$on; vorne ist gerade ${front.name}." else "Vorne ist gerade ${front.name}.", true)
             Front.Other -> TvAppOutcome(listOfNotNull(on?.let { "$it." }, "Vorne ist keine der Apps, die ich von ihm kenne – " +
                 "vermutlich das Fernsehprogramm oder ein Eingang.").joinToString(" "), true)
+            is Front.NotAll -> TvAppOutcome(listOfNotNull(on?.let { "$it." }, (if (front.reported == 1) "Die eine App, deren " +
+                "Zustand er mir gemeldet hat, ist nicht vorne" else "Keine der ${front.reported} Apps, deren Zustand er mir " +
+                "gemeldet hat, ist vorne") + "; alle frage ich nicht einzeln ab.").joinToString(" "), true)
             Front.Unknown -> TvAppOutcome(if (on != null) "$on." else "Welche App vorne ist, meldet dieser Fernseher nicht.", on != null)
         }
     }
@@ -642,6 +685,8 @@ internal class HomeTvAppControl(
         const val SOCKET_TRIES = 3
         const val RETRY_GAP_MS = 2_000L
         const val LG_WAKE_CHECKS = 5
+        /** How often an LG set is asked for the app in front after a launch, [CHECK_GAP_MS] apart. */
+        const val LG_FRONT_CHECKS = 4
         const val RUNNING_CHECKS = 30
         const val DIAL_WINDOW_MS = 2_000L
         const val DIAL_TIMEOUT_MS = 3_000
@@ -665,6 +710,8 @@ internal class HomeTvAppControl(
         private const val ID_FRONT = 22
         private const val ID_KEYBOARD = 30
         private const val ID_TEXT = 31
+        /** The app in front after a launch: one id per check (40 to 43). */
+        private const val ID_SHOWN = 40
 
         /** Samsung and LG have apps over these interfaces; Sony's Simple IP control has none. */
         fun hasApps(tv: PairedTv): Boolean = tv.adapter == HomeAdapter.SAMSUNG_TIZEN || tv.adapter == HomeAdapter.LG_WEBOS
