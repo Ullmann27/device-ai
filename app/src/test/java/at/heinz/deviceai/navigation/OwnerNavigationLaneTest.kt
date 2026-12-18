@@ -865,6 +865,49 @@ class OwnerNavigationLaneTest {
         assertEquals(MapAccess.ON, tiles.access())
     }
 
+    @Test fun inTheModeAskARecalculationAsksForTheRouteAloneAndKeepsMapAndCamera() {
+        host.mode = InternetAccessMode.ASK
+        val tiles = MapTileChannel(mode = { host.mode }, fetch = { null }, now = { host.now })
+        host.tiles = tiles
+        startDriving()
+        assertTrue(lane.handle("Kamera an"))
+        driveTo(500.0, 0.0)
+        val asked = host.asked.size
+        for (i in 1..5) {
+            positions.push(fixAt(500.0 + i * 14, northMeters = 200.0))
+            host.advance(1_000)
+        }
+        assertTrue(host.said.toString(), host.said.any { it.startsWith("Neue Route: ") })
+        // The live map of this drive is granted already: the new question is about the route alone …
+        val (label, explanation) = host.asked.drop(asked).single()
+        assertEquals(OwnerNavigationLane.ROUTE_GRANT_LABEL, label)
+        assertEquals(OwnerNavigationLane.ROUTE_EXPLANATION, explanation)
+        assertTrue(host.said.contains(OwnerNavigationLane.ROUTE_ASK_HINT))
+        // … and the drive keeps its map and its camera view.
+        host.advance(1_000)
+        assertTrue(host.panel!!.getBoolean("mapGrant"))
+        assertTrue(host.panel!!.getBoolean("camera"))
+        assertEquals(MapAccess.ON, tiles.access())
+    }
+
+    @Test fun aNewDestinationDuringTheDriveKeepsCameraAndMap() {
+        host.mode = InternetAccessMode.ASK
+        val tiles = MapTileChannel(mode = { host.mode }, fetch = { null }, now = { host.now })
+        host.tiles = tiles
+        startDriving()
+        assertTrue(lane.handle("Kamera an"))
+        host.advance(1_000)
+        assertTrue(host.panel!!.getBoolean("camera"))
+        assertTrue(lane.handle("Navigiere nach Testdorf"))
+        positions.push(fixAt(14.0))
+        host.advance(1_000)
+        assertTrue(lane.guiding)
+        assertEquals("fahrt", host.panel!!.getString("phase"))
+        assertTrue(host.panel!!.getBoolean("camera"))
+        assertTrue(host.panel!!.getBoolean("mapGrant"))
+        assertEquals(MapAccess.ON, tiles.access())
+    }
+
     companion object {
         /** 18.12.2026, 10:00 UTC. */
         const val WALL = 1_797_588_000_000L
