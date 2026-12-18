@@ -284,9 +284,13 @@ internal class OwnerWorldLane(
         }
         host.activity("WELT-BLICK · Freigabe für den ungefähren Standort erbeten")
         host.requestPermissions(arrayOf(COARSE_LOCATION)) { granted ->
-            if (!ticket.current) return@requestPermissions
-            if (granted) locate(request, question, ticket)
-            else askForPlace(request, question, "Ohne Freigabe für den ungefähren Standort weiß ich nicht, wo du bist.")
+            // Android answers before the screen is in the foreground again (onRequestPermissionsResult comes before
+            // onResume): a web consent asked inside the answer would be refused at once. Carried on after it.
+            host.later {
+                if (!ticket.current) return@later
+                if (granted) locate(request, question, ticket)
+                else askForPlace(request, question, "Ohne Freigabe für den ungefähren Standort weiß ich nicht, wo du bist.")
+            }
         }
     }
 
@@ -309,10 +313,13 @@ internal class OwnerWorldLane(
         if (settled) return
         when (started) {
             LocateStart.STARTED -> host.afterMillis(LOCATE_MILLIS) {
-                if (settled || !ticket.current) return@afterMillis
+                if (settled) return@afterMillis
                 settled = true
+                // A newer question of this lane looks for the position itself now (reset stopped this search).
+                if (ticket.gen != generation) return@afterMillis
+                // Stopped also when the owner went on meanwhile: a waiting location request keeps the radios busy.
                 position.stop()
-                askForPlace(request, question, "Ich bekomme gerade keine Position vom Gerät.")
+                if (ticket.current) askForPlace(request, question, "Ich bekomme gerade keine Position vom Gerät.")
             }
             LocateStart.OFF -> askForPlace(request, question, "Die Standortermittlung des Geräts ist ausgeschaltet.")
             LocateStart.UNAVAILABLE -> askForPlace(request, question, "Das Gerät liefert gerade keinen Standort.")
