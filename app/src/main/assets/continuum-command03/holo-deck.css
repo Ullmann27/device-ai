@@ -400,6 +400,21 @@ body[data-design="command03"].holo-on .center-stage .presence[data-holo-mode="bi
 #holo-deck .holo-big .holo-line {max-height:none;}
 #holo-deck .holo-big .holo-ring,#holo-deck .holo-big .holo-gauges {justify-self:center;}
 
+/* ---------- Hologramm: der große Schirm bekommt den meisten Raum, an der Stelle von D1 und D2 ---------- */
+body[data-design="command03"].holo-on .center-stage .presence[data-holo-mode="scene"] {
+  grid-template-rows:auto minmax(0,2.2fr) minmax(0,1fr) auto auto auto;
+  grid-template-areas:"hud hud hud" "screen screen screen" "d3 core d4" "cap cap cap" "board board board" "dock dock dock";}
+.presence[data-holo-mode="scene"] #holo-deck .holo-screen {grid-area:screen;z-index:4;position:relative;display:grid;min-height:0;min-width:0;}
+.presence[data-holo-mode="scene"] #holo-deck .holo-screen > div {display:none;}
+.presence[data-holo-mode="scene"] #holo-deck .holo-big {display:grid;padding:11px 14px 9px;gap:7px;}
+.presence[data-holo-mode="scene"] #holo-deck .holo-screen::before {content:"";position:absolute;inset:14px;z-index:-1;opacity:.6;
+  box-shadow:0 0 60px 8px rgba(69,160,255,.4);}
+#holo-deck[data-focus="SZENE"] .holo-screen::before {opacity:1;box-shadow:0 0 70px 14px rgba(69,243,255,.5);}
+.presence[data-holo-mode="scene"] #holo-deck .holo-slot[data-slot="D1"],
+.presence[data-holo-mode="scene"] #holo-deck .holo-slot[data-slot="D2"] {display:none;}
+#holo-deck .holo-scene-host {position:relative;min-width:0;min-height:0;width:100%;height:100%;overflow:hidden;}
+.presence[data-holo-mode="scene"] #holo-deck .holo-big .holo-body {align-items:stretch;}
+
 /* ---------- Schmale Schirme: Kopf oben, vier Displays als Block darunter ---------- */
 @media(max-width:699px) {
   body[data-design="command03"].holo-on .center-stage .presence {
@@ -415,6 +430,10 @@ body[data-design="command03"].holo-on .center-stage .presence[data-holo-mode="bi
     grid-template-rows:auto minmax(0,1.25fr) minmax(110px,18vh) minmax(0,1fr) auto auto auto;
     grid-template-areas:"hud hud" "screen screen" "core core" "d3 d4" "cap cap" "board board" "dock dock";}
   .presence[data-holo-mode="big"] #holo-deck .holo-big {padding:9px 11px 8px;gap:6px;}
+  body[data-design="command03"].holo-on .center-stage .presence[data-holo-mode="scene"] {
+    grid-template-rows:auto minmax(0,2.4fr) minmax(96px,15vh) minmax(0,1fr) auto auto auto;
+    grid-template-areas:"hud hud" "screen screen" "core core" "d3 d4" "cap cap" "board board" "dock dock";}
+  .presence[data-holo-mode="scene"] #holo-deck .holo-big {padding:8px 9px 7px;gap:5px;}
   #holo-deck .holo-slot[data-slot="D1"],#holo-deck .holo-slot[data-slot="D3"] {transform:perspective(900px) rotateY(calc(7deg + var(--holo-tilt-x,0) * 4deg)) rotateX(calc(var(--holo-tilt-y,0) * -3deg));}
   #holo-deck .holo-slot[data-slot="D2"],#holo-deck .holo-slot[data-slot="D4"] {transform:perspective(900px) rotateY(calc(-7deg + var(--holo-tilt-x,0) * 4deg)) rotateX(calc(var(--holo-tilt-y,0) * -3deg));}
   #holo-deck .holo-pane {padding:8px 9px 7px;gap:5px;

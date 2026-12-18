@@ -2718,14 +2718,17 @@
   }
   if(typeof document.createElement==='function' && document.head && !document.querySelector('script[data-holo-deck]')) {
     const sheet=document.createElement('link');sheet.rel='stylesheet';sheet.href='holo-deck.css';
-    const code=document.createElement('script');code.src='holo-deck.js';code.dataset.holoDeck='true';
+    // The hologram drawer (holo-scene.js) belongs to the deck: it draws the scenes an answer describes for itself.
+    const sceneSheet=document.createElement('link');sceneSheet.rel='stylesheet';sceneSheet.href='holo-scene.css';
+    const sceneCode=document.createElement('script');sceneCode.src='holo-scene.js';sceneCode.async=false;
+    const code=document.createElement('script');code.src='holo-deck.js';code.dataset.holoDeck='true';code.async=false;
     code.addEventListener('load',()=>{
       // The cinema screen's place is reported with the page's own scope; Android ignores it for any other view.
       window.ContinuumHolo?.mount({send:(kind,value)=>send(kind,value),
         screen:value=>{if(validScope(scope()))send('holo-screen',value);}});
       if(snapshot)renderHolo(snapshot);
     });
-    document.head.append(sheet,code);
+    document.head.append(sheet,sceneSheet,sceneCode,code);
   }
   function receive(state) {
     if(!validScope(state))return;

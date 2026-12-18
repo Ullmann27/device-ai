@@ -1,7 +1,8 @@
 /*
  * Holo-Deck · Android-Zusatz zur Kommando-03-Bühne (keine Originaldatei, wird von native-bridge.js nachgeladen).
  *
- * Zeigt nur, was Android liefert: vier Displays (D1–D4), ein Großbild, eine Tafel, einen Untertitel. Jeder Wert wird
+ * Zeigt nur, was Android liefert: vier Displays (D1–D4), ein Großbild oder ein Hologramm (holo-scene.js), eine Tafel,
+ * einen Untertitel. Jeder Wert wird
  * hier noch einmal geprüft und begrenzt; Text wird ausschließlich als Text gesetzt, nie als Markup. Ohne Daten von
  * Android bleiben die Displays in Bereitschaft bzw. zeigen die echten Gerätewerte, die die Bühne ohnehin erhält.
  *
@@ -14,7 +15,8 @@
   if (window.ContinuumHolo) return;
   const SVG = 'http://www.w3.org/2000/svg';
   const SLOTS = Object.freeze(['D1', 'D2', 'D3', 'D4']);
-  const BIG = 'GROSS', BOARD = 'TAFEL';
+  const BIG = 'GROSS', BOARD = 'TAFEL', SCENE = 'SZENE', ACT = 'AKT';
+  const MAX_QUEUE = 32, MAX_ACTS = 16;
   const KINDS = new Set(['bars', 'line', 'ring', 'gauges', 'stat', 'compare', 'sources', 'steps', 'text', 'table',
     'timeline', 'video', 'image']);
   const TONES = new Set(['cyan', 'violet', 'amber', 'green', 'red', 'blue']);
@@ -171,6 +173,18 @@
     return typeof value === 'string' && value.length <= MAX_IMAGE &&
       /^data:image\/(?:jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(value) ? value : null;
   }
+  /**
+   * A hologram: what holo-scene.js can draw of Android's scene, with the steps reached so far. Without the drawer, or
+   * when nothing of the scene can be read, there is no hologram.
+   */
+  function sceneOf(value) {
+    const drawer = window.ContinuumHoloScene;
+    if (!drawer || !value || typeof value !== 'object' || value.kind !== 'scene' || value.slot !== SCENE) return null;
+    const scene = drawer.sceneOf(value);
+    if (!scene) return null;
+    const acts = (Array.isArray(value.acts) ? value.acts.slice(0, MAX_ACTS) : []).map(drawer.actOf).filter(Boolean);
+    return {slot: SCENE, kind: 'scene', title: text(scene.title, 80), tone: 'cyan', live: true, scene, acts};
+  }
   function boardOf(value) {
     if (!value || typeof value !== 'object') return null;
     const lines = itemsOf(value.lines, MAX_BOARD, entry => {
@@ -191,20 +205,29 @@
     // What still waits for the voice, in the order it will appear. An entry that cannot be read keeps its place
     // (null), so that the count Android releases always means the same entries.
     const queue = [];
-    for (const entry of Array.isArray(value.queue) ? value.queue.slice(0, 8) : []) {
+    for (const entry of Array.isArray(value.queue) ? value.queue.slice(0, MAX_QUEUE) : []) {
       if (entry?.slot === BOARD) {const board = boardOf(entry.board); queue.push(board ? {slot: BOARD, board} : null);}
+      else if (entry?.slot === ACT) {const act = window.ContinuumHoloScene?.actOf(entry.act); queue.push(act ? {slot: ACT, act} : null);}
+      else if (entry?.slot === SCENE) {const display = sceneOf(entry); queue.push(display ? {slot: SCENE, display} : null);}
       else {const display = displayOf(entry, entry?.slot === BIG); queue.push(display ? {slot: display.slot, display} : null);}
     }
     return {revision: value.revision, open: value.open === true, cinema: value.mode === 'cinema',
       title: text(value.title, 140), focus: focusOf(value.focus),
-      caption: text(value.caption, 260), displays, board: boardOf(value.board), big: displayOf(value.big, true),
+      caption: text(value.caption, 260), displays, board: boardOf(value.board),
+      big: value.big?.slot === SCENE ? sceneOf(value.big) : displayOf(value.big, true),
       screen: screenOf(value.screen), shown: Number.isSafeInteger(value.shown) && value.shown >= 0 ? value.shown : 0, queue};
   }
-  const focusOf = value => SLOTS.includes(value) || value === BIG ? value : null;
-  /** One waiting entry becomes visible. Same rule as on Android: the large screen stands in place of D1 and D2. */
+  const focusOf = value => SLOTS.includes(value) || value === BIG || value === SCENE ? value : null;
+  /**
+   * One waiting entry becomes visible. Same rule as on Android: the large screen stands in place of D1 and D2; a
+   * hologram stands where the large screen stands and collects the steps that follow it.
+   */
   function reveal(state, entry) {
     if (entry.slot === BOARD) state.board = entry.board;
-    else if (entry.slot === BIG) state.big = entry.display;
+    else if (entry.slot === BIG || entry.slot === SCENE) state.big = entry.display;
+    else if (entry.slot === ACT) {
+      if (state.big?.kind === 'scene' && state.big.acts.length < MAX_ACTS) state.big = {...state.big, acts: [...state.big.acts, entry.act]};
+    }
     else {state.displays.set(entry.slot, entry.display); if (entry.slot === 'D1' || entry.slot === 'D2') state.big = null;}
   }
   function screenOf(value) {
@@ -395,7 +418,7 @@
   let current = null, ambient = null, override = null, androidOpen = false, zoom = null, liveFocus = undefined, liveCaption = undefined;
   let typing = false;
   const signatures = new Map(), boardSignatures = [];
-  let bigSignature = '';
+  let bigSignature = '', sceneHost = null, picked = null;
   let beamFrame = 0, layoutFrame = 0;
 
   function build() {
@@ -446,7 +469,8 @@
     screenBox.appendChild(screenNote);
     // The large screen for one display; it shares the place of the video screen.
     const big = el('article', 'holo-pane holo-big'), bigHead = el('div', 'holo-head'), bigTitle = el('span', 'holo-title');
-    bigHead.append(el('span', 'holo-tag', 'GROSSBILD'), bigTitle, el('i', 'holo-led'));
+    const bigTag = el('span', 'holo-tag', 'GROSSBILD');
+    bigHead.append(bigTag, bigTitle, el('i', 'holo-led'));
     const bigBody = el('div', 'holo-body'), bigFoot = el('div', 'holo-foot'), bigNote = el('span');
     bigFoot.append(bigNote, el('i'));
     big.append(bigHead, bigBody, bigFoot, el('i', 'holo-scan'));
@@ -478,7 +502,7 @@
     root.append(back, beams, hud, ...[...slots.values()].map(entry => entry.slot), screen, caption, board, dock);
     stage.insertBefore(root, stage.firstChild);
     parts = {slots, topic, chip, clock, caption, captionText, board, boardTitle, boardCount, boardLines, beam, cone, lineA, lineB, lineC,
-      fill, stroke, stop, screen, screenBox, screenNote, big, bigTitle, bigBody, bigNote};
+      fill, stroke, stop, screen, screenBox, screenNote, big, bigTag, bigTitle, bigBody, bigNote};
     tick();
 
     // The way in, shown in the normal stage next to the room's headline.
@@ -575,7 +599,7 @@
    */
   function fitBig() {
     const content = parts.bigBody.firstElementChild;
-    if (!content || stage.dataset.holoMode !== 'big') return;
+    if (!content || stage.dataset.holoMode !== 'big') return;   // a hologram fits itself to its screen
     const width = parts.bigBody.clientWidth, height = parts.bigBody.clientHeight;
     if (width < 40 || height < 40) return;
     const fills = parts.bigBody.dataset.fill === 'true';
@@ -591,7 +615,7 @@
   }
   function placeBeam() {
     const focus = effectiveFocus();
-    const onBig = focus === BIG && stage.dataset.holoMode === 'big';
+    const onBig = (focus === BIG && stage.dataset.holoMode === 'big') || (focus === SCENE && stage.dataset.holoMode === 'scene');
     const target = onBig ? {pane: parts.big} : focus ? parts.slots.get(focus) : null;
     const system = stage.querySelector('.presence-system');
     if (!target || !system || (!onBig && (target.slot.dataset.live !== 'true' || (zoom && zoom !== focus)))) {
@@ -731,7 +755,7 @@
       lines: steps.map(step => ({text: step.label, state: step.state, kind: 'point'}))};
   }
   const effectiveFocus = () => liveFocus !== undefined ? liveFocus : current?.focus ?? null;
-  const modeOf = state => state?.cinema ? 'cinema' : state?.big ? 'big' : 'talk';
+  const modeOf = state => state?.cinema ? 'cinema' : state?.big?.kind === 'scene' ? 'scene' : state?.big ? 'big' : 'talk';
   function renderFocus() {
     const focus = effectiveFocus();
     if (focus) root.dataset.focus = focus; else delete root.dataset.focus;
@@ -758,10 +782,13 @@
     parts.screenNote.textContent = screen?.note ?? '';
     parts.screenBox.style.backgroundImage = screen?.thumb ? `url("${screen.thumb}")` : '';
     parts.screen.dataset.state = screen?.state ?? 'READY';
+    if (mode === 'scene') {renderScene(current.big); return;}
+    if (sceneHost) closeScene();
     const big = mode === 'big' ? current.big : null, signature = big ? JSON.stringify(big) : '';
     if (signature === bigSignature) return;
     bigSignature = signature;
     if (!big) {parts.bigBody.replaceChildren(); return;}
+    parts.bigTag.textContent = 'GROSSBILD';
     parts.bigBody.replaceChildren(drawBody(big));
     parts.bigBody.dataset.fill = String(['line', 'video', 'image'].includes(big.kind));
     parts.bigTitle.textContent = big.title || 'Großbild';
@@ -771,6 +798,55 @@
     restart(parts.big, 'enter');
     grow(parts.bigBody);
     scheduleLayout();
+  }
+
+  /**
+   * The hologram on the large screen. The drawer keeps one canvas for the whole stay; the scene and the steps reached
+   * are handed over as they are, and it plays only what is new.
+   */
+  function renderScene(big) {
+    const drawer = window.ContinuumHoloScene;
+    if (!drawer) return;
+    if (!sceneHost) {
+      sceneHost = el('div', 'holo-scene-host');
+      parts.bigBody.replaceChildren(sceneHost);
+      parts.bigBody.dataset.fill = 'true';
+      drawer.mount(sceneHost, {pick: pickPart});
+      delete parts.big.dataset.tone;
+      parts.bigTag.textContent = 'HOLOGRAMM';
+      restart(parts.big, 'enter');
+      bigSignature = ''; picked = null;
+    }
+    const signature = 'scene:' + JSON.stringify(big.scene);
+    if (signature !== bigSignature) {
+      bigSignature = signature; picked = null;
+      parts.bigTitle.textContent = big.title || 'Hologramm';
+      parts.bigNote.textContent = 'Ziehen dreht · Teil antippen';
+      parts.big.setAttribute('aria-label', 'Hologramm' + (big.title ? ' · ' + big.title : ''));
+    }
+    drawer.show(big.scene, big.acts);
+    scheduleLayout();
+  }
+  function closeScene() {
+    window.ContinuumHoloScene?.clear();
+    sceneHost = null; picked = null; bigSignature = '';
+    parts.bigBody.replaceChildren();
+    parts.bigTag.textContent = 'GROSSBILD';
+  }
+  /**
+   * A part of the hologram was tapped: the first tap names it, a second tap on the same part asks Android to have it
+   * explained. Android looks the part up in its own scene; only the part's name travels.
+   */
+  function pickPart(id, label) {
+    const now = typeof performance === 'object' ? performance.now() : Date.now();
+    if (picked && picked.id === id && now - picked.at < 8000) {
+      picked = null;
+      parts.bigNote.textContent = 'Frage zu „' + text(label, 40) + '“ gestellt';
+      host?.send?.('holo-part', id);
+      return;
+    }
+    picked = {id, at: now};
+    parts.bigNote.textContent = '„' + text(label, 40) + '“ – noch einmal antippen: genauer erklären';
   }
 
   /* ---------- Neigung des Geräts: leichte räumliche Verschiebung ---------- */
@@ -857,10 +933,13 @@
     if (!stage) return;
     const value = finite(level) === null ? 0 : clamp01(level);
     stage.style.setProperty('--holo-voice', value.toFixed(2));
+    // A hologram keeps moving while it is being explained.
+    if (sceneHost) window.ContinuumHoloScene?.voice(finite(level) !== null);
   }
   function reset() {
     current = null; liveFocus = undefined; liveCaption = undefined; signatures.clear(); boardSignatures.length = 0; bigSignature = '';
     if (parts) {
+      if (sceneHost) closeScene();
       parts.boardLines.replaceChildren(); parts.bigBody.replaceChildren();
       for (const part of parts.slots.values()) part.body.replaceChildren();
     }

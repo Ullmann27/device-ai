@@ -23,6 +23,11 @@ import org.json.JSONObject
  * D1–D4 are the four displays beside the head, TAFEL the board below it. GROSS is one large screen above the head
  * for what deserves room; it takes the place of D1 and D2 until the next directive for one of them closes it.
  *
+ * An answer may also draw a hologram of its own: a `[[SZENE …]]` block over several lines and steps on it
+ * (`[[ZEIGE …]]`, `[[BLICK …]]`, `[[ZERLEGE]]`, `[[ZUSAMMEN]]`, `[[EFFEKT …]]`, `[[WANDLE …]]`), see
+ * [Command03HoloScene]. The scene stands where the large screen stands; each step is a cue of its own, so it happens
+ * when the voice reaches its place.
+ *
  * A directive is never shown as text and never spoken: [parse] takes it out and returns it as a [Cue] together with
  * the place in the answer it stood at. Only the strict form above counts as a directive, so nested brackets in code
  * (`[[1, 2], [3, 4]]`) stay untouched. A directive that cannot be read is taken out and shows nothing – no value
@@ -37,8 +42,9 @@ object Command03HoloScript {
     val SLOTS = listOf("D1", "D2", "D3", "D4")
 
     /**
-     * One thing to show. [slot]: D1–D4, [BIG] or [BOARD]. [relative]: where in the answer it belongs (0 = start,
-     * 1 = end). [wire]: the display's JSON without `slot`/`live` (for the board: `{title, lines}`), already bounded.
+     * One thing to show. [slot]: D1–D4, [BIG], [BOARD], [Command03HoloScene.SCENE] or [Command03HoloScene.ACT].
+     * [relative]: where in the answer it belongs (0 = start, 1 = end). [wire]: the display's JSON without
+     * `slot`/`live` (for the board: `{title, lines}`; for a step: `{op, …}`), already bounded.
      * [anchor]: the words of the answer that follow the cue; the voice's place is found by them even when the spoken
      * form of the answer differs from the written one (numbers, abbreviations, lists).
      */
@@ -72,20 +78,43 @@ object Command03HoloScript {
         "nie erfundene Zahlen; Titel höchstens 40 Zeichen; bei kurzen Plauderantworten keine Anweisung. Sprich nicht " +
         "über die Anweisungen selbst, sondern beziehe dich natürlich auf das Gezeigte („links siehst du …“).\n"
 
-    private val DIRECTIVE = Regex("""\[\[[ \t]*(D[1-4]|TAFEL|GROSS)\b([^\[\]\n]{0,600})]]""")
-    /** The unfinished start of a directive at the end of a running draft (`[[D1 balken | Tit`). */
-    private val OPEN_TAIL = Regex("""\[\[[ \t]*(?:(?:D[1-4]|TAFEL|GROSS)(?![A-Za-z0-9_])[^\[\]\n]{0,600}|TAFE|TAF|TA|T|GROS|GRO|GR|G|D)?$""")
+    /** The words of the directives of one line: the displays, the board, the large screen and the hologram's steps. */
+    private val LINE_WORDS = "D[1-4]|" + (listOf(BOARD, BIG) + Command03HoloScene.ACT_WORDS).joinToString("|")
+    /**
+     * Group 1 and 2: word and body of a directive of one line. Group 3: the body of a hologram block, which runs over
+     * several lines up to the first `]]`.
+     */
+    private val DIRECTIVE = Regex("""\[\[[ \t]*(?:(""" + LINE_WORDS + """)\b([^\[\]\n]{0,600})|""" +
+        Command03HoloScene.SCENE + """\b([\s\S]{0,""" + Command03HoloScene.MAX_BODY + """}?))]]""")
+    /**
+     * The unfinished start of a directive at the end of a running draft (`[[D1 balken | Tit`, `[[ZEI`, `[[ZEIGE a]`
+     * with one of its two closing brackets, or a hologram block whose closing brackets have not arrived yet).
+     */
+    private val OPEN_TAIL = Regex("""\[\[[ \t]*(?:(?:""" + LINE_WORDS + """)(?![A-Za-z0-9_])[^\[\]\n]{0,600}|""" +
+        Command03HoloScene.SCENE + """(?![A-Za-z0-9_])[\s\S]{0,""" + Command03HoloScene.MAX_BODY + """}|""" +
+        (listOf("D1", BOARD, BIG, Command03HoloScene.SCENE) + Command03HoloScene.ACT_WORDS)
+            .flatMap { word -> (1 until word.length).map { word.substring(0, it) } }.distinct()
+            .sortedByDescending { it.length }.joinToString("|") + """)?]?$""")
     private val UNIT = Regex("""[%°€$\p{L}/²³]{0,10}""")
     private val NUMBER = Regex("""[-−]?\d[\d.]*(?:,\d+)?""")
 
-    /** Takes the directives out of [answer]. The returned text is what is shown, spoken and recorded. */
-    fun parse(answer: String): Parsed {
+    /**
+     * Takes the directives out of [answer]. The returned text is what is shown, spoken and recorded.
+     * [standing]: the parts of the hologram that still stands from the turn before; steps may go on with it.
+     */
+    fun parse(answer: String, standing: List<String> = emptyList()): Parsed {
         if (!answer.contains("[[")) return Parsed(answer, emptyList())
         val matches = DIRECTIVE.findAll(answer).toList()
         if (matches.isEmpty()) return Parsed(answer, emptyList())
         val out = StringBuilder(answer.length)
         val found = ArrayList<Pair<Int, Pair<String, String>>>()
         var last = 0
+        // Each kind has its own limit: displays, holograms and the steps on them.
+        var displays = 0
+        var scenes = 0
+        var acts = 0
+        // The parts of the hologram that is open; a step may only name those.
+        var ids: List<String> = standing
         for (match in matches) {
             out.append(answer, last, match.range.first)
             last = match.range.last + 1
@@ -99,8 +128,26 @@ object Command03HoloScript {
             else if (out.last() == ' ' && last < answer.length && (answer[last] == ' ' || answer[last] == '\n')) {
                 if (answer[last] == ' ') last++ else out.setLength(out.length - 1)
             }
-            if (found.size < MAX_DIRECTIVES) wire(match.groupValues[1], match.groupValues[2])
-                ?.let { found.add(out.length to (match.groupValues[1] to it)) }
+            val word = match.groupValues[1]
+            val cue: Pair<String, String>? = when {
+                word.isEmpty() -> {
+                    ids = emptyList()
+                    if (scenes >= Command03HoloScene.MAX_SCENES) null
+                    else Command03HoloScene.scene(match.groupValues[3])?.let { scenes++; ids = it.ids; Command03HoloScene.SCENE to it.wire }
+                }
+                word in Command03HoloScene.ACT_WORDS ->
+                    if (acts >= Command03HoloScene.MAX_ACTS || ids.isEmpty()) null
+                    else Command03HoloScene.act(word, match.groupValues[2], ids)?.let { acts++; Command03HoloScene.ACT to it }
+                else ->
+                    if (displays >= MAX_DIRECTIVES) null
+                    else wire(word, match.groupValues[2])?.let {
+                        displays++
+                        // The large screen and the two upper displays take the hologram's place.
+                        if (word == BIG || word == "D1" || word == "D2") ids = emptyList()
+                        word to it
+                    }
+            }
+            cue?.let { found.add(out.length to it) }
         }
         out.append(answer, last, answer.length)
         val leading = out.length - out.trimStart().length
@@ -343,6 +390,7 @@ object Command03HoloScript {
 /**
  * The state of the room for the snapshot's "holo" field:
  * `{revision, open, mode, title, focus, caption, displays: [{slot, live, kind, …}], board, big, screen, shown, queue}`.
+ * A hologram is `big` with `kind: "scene"`, its `parts` and, in `acts`, the steps reached so far; `mode` is "scene".
  *
  * It holds what was handed over and reveals it in the order of the spoken answer: a cue becomes visible when the
  * voice reaches its place ([advance]); without a voice everything is visible at once ([revealAll]).
@@ -362,6 +410,11 @@ class Command03HoloDeck(open: Boolean = true) {
     private var session: String? = null
     private var title = ""
     private var cues: List<Command03HoloScript.Cue> = emptyList()
+    /**
+     * The hologram that was visible when the owner asked again. It stays where it is while he asks and while the
+     * answer comes, so a follow-up question can go on with it; see [present] for when it leaves.
+     */
+    private var standing: Command03HoloScript.Cue? = null
     /** How many of [cues] are visible. They are ordered by their place, so these are always the first ones. */
     private var shown = 0
     private var lead = LEAD
@@ -381,25 +434,43 @@ class Command03HoloDeck(open: Boolean = true) {
         return true
     }
 
-    /** A new request of the owner: what the last answer showed makes room. */
+    /**
+     * A new request of the owner: what the last answer showed makes room – except a hologram, which stays as it was
+     * built (without the steps taken on it) so that the next answer can go on with it.
+     */
     @Synchronized fun beginTurn(sessionId: String): Boolean {
-        val changed = cues.isNotEmpty() || title.isNotEmpty() || caption.isNotEmpty() || session != sessionId
+        val kept = if (session == sessionId) visible().big?.takeIf { it.slot == Command03HoloScene.SCENE }
+            ?.let { if (it.relative == 0.0 && it.anchor.isEmpty()) it else it.copy(relative = 0.0, anchor = "") } else null
+        val changed = cues.isNotEmpty() || title.isNotEmpty() || caption.isNotEmpty() || session != sessionId || kept != standing
         session = sessionId; cues = emptyList(); title = ""; shown = 0; lead = LEAD; focus = null; caption = ""
+        standing = kept
         if (changed) revision++
         return changed
     }
 
+    /** The names of the parts of the hologram that still stands from the turn before, for [Command03HoloScript.parse]. */
+    @Synchronized fun standingIds(sessionId: String): List<String> =
+        standing?.takeIf { session == sessionId }?.let { Command03HoloScene.ids(it.wire) } ?: emptyList()
+
+    /** What a model with a large context is told about the hologram that still stands; null without one. */
+    @Synchronized fun standingNote(): String? = standing?.let { Command03HoloScene.standingNote(it.wire) }
+
     /**
      * The displays of an answer. [staged]: they appear one after the other as the voice reaches them ([advance]);
      * otherwise all at once. A running draft hands its finished directives over with [staged] = false.
+     * [finished]: this is the whole answer. A hologram standing from the turn before then stays only when the answer
+     * goes on with it or brings what takes its place in time (a step, a new hologram, the large screen, D1 or D2);
+     * an answer about something else lets it go at once.
      */
-    @Synchronized fun present(sessionId: String, heading: String, items: List<Command03HoloScript.Cue>, staged: Boolean): Boolean {
-        val next = items.filter { it.slot in TONES }.take(Command03HoloScript.MAX_DIRECTIVES).sortedBy { it.relative }
+    @Synchronized fun present(sessionId: String, heading: String, items: List<Command03HoloScript.Cue>, staged: Boolean,
+                              finished: Boolean = false): Boolean {
+        val next = bounded(items).sortedBy { it.relative }
         val nextTitle = plain(heading, 140)
         val nextShown = if (staged) next.count { it.relative <= LEAD } else next.size
-        if (session == sessionId && next == cues && nextTitle == title && nextShown == shown) return false
-        session = sessionId; cues = next; title = nextTitle; shown = nextShown; lead = LEAD
-        focus = if (staged) null else next.lastOrNull { it.slot != Command03HoloScript.BOARD }?.slot
+        val kept = standing?.takeIf { session == sessionId && (!finished || next.any { it.slot in TAKES_PLACE }) }
+        if (session == sessionId && next == cues && nextTitle == title && nextShown == shown && kept == standing) return false
+        session = sessionId; cues = next; title = nextTitle; shown = nextShown; lead = LEAD; standing = kept
+        focus = if (staged) null else next.lastOrNull { it.slot != Command03HoloScript.BOARD }?.let(::place)
         revision++
         return true
     }
@@ -432,7 +503,7 @@ class Command03HoloDeck(open: Boolean = true) {
         val reached = cues.count { it.relative <= next + lead }
         val revealed = reached > shown
         if (revealed) shown = reached
-        val nextFocus = cues.take(reached).lastOrNull { it.slot != Command03HoloScript.BOARD }?.slot ?: focus
+        val nextFocus = cues.take(reached).lastOrNull { it.slot != Command03HoloScript.BOARD }?.let(::place) ?: focus
         val moved = nextFocus != focus
         focus = nextFocus
         return when { revealed -> Change.SHOWN; moved -> Change.FOCUS; else -> Change.NONE }
@@ -473,24 +544,36 @@ class Command03HoloDeck(open: Boolean = true) {
     /** The "holo" field of the snapshot. Displays of another conversation are not shown. */
     @Synchronized fun snapshot(sessionId: String): JSONObject {
         val mine = session == sessionId
-        val scene = Scene()
-        if (mine) cues.take(shown).forEach(scene::put)
+        val scene = if (mine) visible() else Scene()
         val displays = JSONArray()
         Command03HoloScript.SLOTS.forEach { slot -> scene.displays[slot]?.let { displays.put(display(it)) } }
         val queue = JSONArray()
         if (mine) cues.drop(shown).forEach { cue ->
-            queue.put(if (cue.slot == Command03HoloScript.BOARD)
-                JSONObject().put("slot", Command03HoloScript.BOARD).put("board", JSONObject(cue.wire)) else display(cue))
+            queue.put(when (cue.slot) {
+                Command03HoloScript.BOARD -> JSONObject().put("slot", Command03HoloScript.BOARD).put("board", JSONObject(cue.wire))
+                Command03HoloScene.ACT -> JSONObject().put("slot", Command03HoloScene.ACT).put("act", JSONObject(cue.wire))
+                else -> display(cue)
+            })
         }
         val film = video
         return JSONObject().put("revision", revision).put("open", open)
-            .put("mode", when { film != null -> "cinema"; scene.big != null -> "big"; else -> "talk" })
+            .put("mode", when {
+                film != null -> "cinema"
+                scene.big?.slot == Command03HoloScene.SCENE -> "scene"
+                scene.big != null -> "big"
+                else -> "talk"
+            })
             .put("title", if (mine) title else "")
             .put("focus", (if (mine) focus else null) ?: JSONObject.NULL)
             .put("caption", if (mine) caption else "")
             .put("displays", displays)
             .put("board", scene.board?.let { JSONObject(it.wire) } ?: JSONObject.NULL)
-            .put("big", scene.big?.let(::display) ?: JSONObject.NULL)
+            .put("big", scene.big?.let { big ->
+                display(big).also { json ->
+                    if (big.slot == Command03HoloScene.SCENE)
+                        json.put("acts", JSONArray().also { list -> scene.acts.forEach { list.put(JSONObject(it.wire)) } })
+                }
+            } ?: JSONObject.NULL)
             .put("screen", film?.let { JSONObject().put("note", listOf(it.headline, it.channel, it.note)
                 .filter(String::isNotEmpty).joinToString(" · ")).put("state", it.state) } ?: JSONObject.NULL)
             .put("shown", if (mine) shown else 0)
@@ -498,24 +581,68 @@ class Command03HoloDeck(open: Boolean = true) {
     }
 
     /**
+     * The hologram that is visible for [sessionId] and its part [id]: the scene's title and the part's label (its
+     * name when it has none). Null when no hologram is visible or it has no such part.
+     */
+    @Synchronized fun part(sessionId: String, id: String): Pair<String, String>? {
+        if (session != sessionId) return null
+        val big = visible().big?.takeIf { it.slot == Command03HoloScene.SCENE } ?: return null
+        val json = JSONObject(big.wire)
+        val parts = json.optJSONArray("parts") ?: return null
+        for (index in 0 until parts.length()) {
+            val part = parts.optJSONObject(index) ?: continue
+            if (part.optString("id") == id) return json.optString("title") to part.optString("label").ifEmpty { id }
+        }
+        return null
+    }
+
+    /** What is visible now: the hologram standing from the turn before and, over it, the cues reached so far. */
+    private fun visible(): Scene = Scene().also { scene ->
+        scene.big = standing
+        cues.take(shown).forEach(scene::put)
+    }
+
+    /**
      * What the visible cues add up to: the newest cue of a slot is what the slot shows; the large screen stands in
-     * place of D1 and D2, so a newer cue for one of them closes it. The page folds its queue by the same rule.
+     * place of D1 and D2, so a newer cue for one of them closes it. A hologram stands where the large screen stands
+     * and collects the steps that follow it. The page folds its queue by the same rule.
      */
     private class Scene {
         val displays = HashMap<String, Command03HoloScript.Cue>()
         var board: Command03HoloScript.Cue? = null
         var big: Command03HoloScript.Cue? = null
+        val acts = ArrayList<Command03HoloScript.Cue>()
         fun put(cue: Command03HoloScript.Cue) {
             when (cue.slot) {
                 Command03HoloScript.BOARD -> board = cue
-                Command03HoloScript.BIG -> big = cue
-                else -> { displays[cue.slot] = cue; if (cue.slot == "D1" || cue.slot == "D2") big = null }
+                Command03HoloScript.BIG, Command03HoloScene.SCENE -> { big = cue; acts.clear() }
+                Command03HoloScene.ACT -> if (big?.slot == Command03HoloScene.SCENE) acts.add(cue)
+                else -> { displays[cue.slot] = cue; if (cue.slot == "D1" || cue.slot == "D2") { big = null; acts.clear() } }
             }
         }
     }
 
+    /** At most as many cues of each kind as an answer may bring; anything else is left out. */
+    private fun bounded(items: List<Command03HoloScript.Cue>): List<Command03HoloScript.Cue> {
+        var displays = 0
+        var scenes = 0
+        var acts = 0
+        return items.filter { cue ->
+            when (cue.slot) {
+                Command03HoloScene.SCENE -> scenes++ < Command03HoloScene.MAX_SCENES
+                Command03HoloScene.ACT -> acts++ < Command03HoloScene.MAX_ACTS
+                in TONES -> displays++ < Command03HoloScript.MAX_DIRECTIVES
+                else -> false
+            }
+        }
+    }
+
+    /** Where a cue is to be looked at: a step happens in the hologram. */
+    private fun place(cue: Command03HoloScript.Cue): String =
+        if (cue.slot == Command03HoloScene.ACT) Command03HoloScene.SCENE else cue.slot
+
     private fun display(cue: Command03HoloScript.Cue): JSONObject =
-        JSONObject(cue.wire).put("slot", cue.slot).put("live", true).put("tone", TONES.getValue(cue.slot))
+        JSONObject(cue.wire).put("slot", cue.slot).put("live", true).put("tone", TONES[cue.slot] ?: "cyan")
 
     private fun plain(text: String, max: Int): String {
         val clean = text.filter { !it.isISOControl() }.trim()
@@ -536,6 +663,8 @@ class Command03HoloDeck(open: Boolean = true) {
         /** Every place a cue can go to, with its colour; the board has none. */
         private val TONES = mapOf("D1" to "cyan", "D2" to "violet", "D3" to "amber", "D4" to "green",
             Command03HoloScript.BIG to "cyan", Command03HoloScript.BOARD to "")
+        /** The cues that go on with a hologram or stand where it stands. */
+        private val TAKES_PLACE = setOf(Command03HoloScene.SCENE, Command03HoloScene.ACT, Command03HoloScript.BIG, "D1", "D2")
         private val VIDEO_STATES = setOf("READY", "LOADING", "PLAYING", "PAUSED", "ERROR")
     }
 }

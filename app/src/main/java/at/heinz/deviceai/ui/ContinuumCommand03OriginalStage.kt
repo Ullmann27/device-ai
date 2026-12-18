@@ -56,6 +56,8 @@ internal class ContinuumCommand03OriginalStage(
             "holo-on", "holo-off")
         /** Where the room's cinema screen is on the page: "left,top,width,height" in CSS pixels, or empty when closed. */
         private val HOLO_SCREEN = Regex("(?:[0-9]{1,5},){3}[0-9]{1,5}")
+        /** A part of the visible hologram, by the name the page was given for it. */
+        private val HOLO_PART = Regex("[\\p{L}\\p{N}_]{1,24}")
         private fun denied(): WebResourceResponse = WebResourceResponse(
             "text/plain", "UTF-8", 403, "Forbidden", emptyMap(),
             ByteArrayInputStream(ByteArray(0))
@@ -518,6 +520,9 @@ internal class ContinuumCommand03OriginalStage(
                         // Geometry only: four bounded numbers of this page, or nothing.
                         if (value.isEmpty()) onHoloScreen(null)
                         else if (HOLO_SCREEN.matches(value)) onHoloScreen(value.split(',').map(String::toInt).toIntArray())
+                    } else if (command == "holo-part") {
+                        // Only the name of a part; whether such a hologram is visible and what is asked is decided natively.
+                        if (HOLO_PART.matches(value)) onNativeAction("holo-part", value)
                     }
                     return true
                 }

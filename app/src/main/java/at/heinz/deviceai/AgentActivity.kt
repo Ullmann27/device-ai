@@ -2502,7 +2502,7 @@ class AgentActivity : Activity() {
     private fun presentHoloAnswer(question: String, answer: String,
                                   directives: List<at.heinz.deviceai.ui.Command03HoloScript.Cue>) {
         val cues = directives.ifEmpty { at.heinz.deviceai.ui.Command03HoloScript.auto(answer) }
-        command03Holo.present(sessionId, question, cues, staged = !command03Holo.hasCues)
+        command03Holo.present(sessionId, question, cues, staged = !command03Holo.hasCues, finished = true)
         command03HoloSpeech.arm(if (cues.isEmpty()) null else at.heinz.deviceai.cognitive.ChatReplyFormatter.plain(answer))
     }
 
@@ -2876,6 +2876,19 @@ class AgentActivity : Activity() {
         refreshHologramState()
     }
 
+    /**
+     * Holo-Werkstatt: the owner tapped a part of the visible hologram twice. That is his question about this part;
+     * it goes the way every typed question goes. Nothing is sent while something runs or while he is writing.
+     */
+    private fun askAboutHoloPart(id: String?) {
+        if (!foregroundLearningActive || !::input.isInitialized || !::sendButton.isInitialized || !sendButton.isEnabled) return
+        if (busy || botLookupPending || pendingConversationSelection != null || pendingCommand03Input != null) return
+        if (input.text.isNotBlank()) return
+        val (title, label) = command03Holo.part(sessionId, id ?: return) ?: return
+        input.setText(at.heinz.deviceai.ui.Command03HoloScene.question(title, label))
+        sendButton.performClick()
+    }
+
     private fun routeCommand03HtmlAction(route: String, value: String?) {
         if (isFinishing || isDestroyed) return
         if (route == "holo-on" || route == "holo-off") {
@@ -2885,6 +2898,7 @@ class AgentActivity : Activity() {
             if (command03Holo.setOpen(open)) scheduleCommand03HtmlState()
             return
         }
+        if (route == "holo-part") { askAboutHoloPart(value); return }
         val stage = command03MainStage
         stage?.cancelComposerFocus()
         if (route == "device" && stage != null && command03ComputerVisible() && computerController?.active == true) {
@@ -13906,8 +13920,11 @@ class AgentActivity : Activity() {
         brain.ownerStyle = { OwnerTalk.cloudBlock(store, { memory.facts() }, conversation) { store.nameToCloud || brain.settings.shareLocalMemory } }
         // Holo-Deck: while the owner keeps the room on, the cloud brain is told how to put figures on its displays.
         val stageSwitches = applicationContext.getSharedPreferences("continuum-command03", MODE_PRIVATE)
+        // Holo-Werkstatt: the same block tells it how to draw a hologram of its own and which one still stands.
+        val holoDeck = command03Holo
         brain.stageDisplays = {
-            if (stageSwitches.getBoolean("holo_deck", true)) at.heinz.deviceai.ui.Command03HoloScript.INSTRUCTION else null
+            if (stageSwitches.getBoolean("holo_deck", true)) at.heinz.deviceai.ui.Command03HoloScript.INSTRUCTION +
+                at.heinz.deviceai.ui.Command03HoloScene.INSTRUCTION + holoDeck.standingNote().orEmpty() else null
         }
         // The cloud's own web search stays inside the app's internet consent (localmodel/ClaudeServerTools.kt).
         brain.webTurn.internetMode = { internetConsent.mode }
@@ -16060,7 +16077,7 @@ class AgentActivity : Activity() {
                         return@onSuccess
                     }
                     // Holo-Deck: display directives leave the answer here, once, before it is shown, spoken or recorded.
-                    val holoScript = at.heinz.deviceai.ui.Command03HoloScript.parse(run.response)
+                    val holoScript = at.heinz.deviceai.ui.Command03HoloScript.parse(run.response, command03Holo.standingIds(sessionId))
                     @Suppress("NAME_SHADOWING") val run =
                         if (holoScript.text == run.response) run else run.copy(response = holoScript.text)
                     if (at.heinz.deviceai.cognitive.TurnScopedInternetMode.discardAfterConsentChange(
@@ -17345,7 +17362,7 @@ class AgentActivity : Activity() {
         try { cancellation?.throwIfCancelled() }
         catch (_: java.util.concurrent.CancellationException) { return }
         // Holo-Deck: directives are no part of the visible draft; the finished ones already light their displays.
-        val holoDraft = at.heinz.deviceai.ui.Command03HoloScript.parse(draft)
+        val holoDraft = at.heinz.deviceai.ui.Command03HoloScript.parse(draft, command03Holo.standingIds(sessionId))
         @Suppress("NAME_SHADOWING") val draft = at.heinz.deviceai.ui.Command03HoloScript.strip(draft)
         if (holoDraft.cues.isNotEmpty() && selectedBot == null &&
             command03Holo.present(sessionId, "", holoDraft.cues, staged = false)) scheduleCommand03HtmlState()
