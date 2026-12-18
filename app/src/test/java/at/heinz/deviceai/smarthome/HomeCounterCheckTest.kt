@@ -75,6 +75,34 @@ class HomeCounterCheckTest {
         assertFalse(lane.awaitingAnswer())
     }
 
+    // ── recogniser: gaps the counter-check's sentence probe found ───────────────────────────────────────────
+
+    @Test fun anOrderAddressedByNameIsTakenLikeInTheOtherLanes() {
+        listOf("Continuum, schalte den Fernseher ein", "Jarvis, Fernseher aus", "Hey Continuum, mach den TV an",
+            "Hallo Jarvis, such meine Geräte im WLAN").forEach { assertTrue(it, lane.accepts(it)) }
+        // The name turns no question, no neighbour's sentence and not itself into an order.
+        listOf("Continuum, ist der Fernseher an?", "Continuum, wo ist Anna", "Continuum", "Continuum, auf Wiedersehen")
+            .forEach { assertFalse(it, lane.accepts(it)) }
+    }
+
+    @Test fun tvAfterTheVerbOfAnOrderIsTheTelevision() {
+        listOf("Schalte TV ein", "Mach TV aus", "Stell TV leiser").forEach { assertTrue(it, lane.accepts(it)) }
+        listOf("Schalte TV nicht ein", "Schalte den TV in zehn Minuten aus", "Mach TV Spielfilm auf")
+            .forEach { assertFalse(it, lane.accepts(it)) }
+    }
+
+    @Test fun nochLauterRightAfterATelevisionOrder() {
+        offered()
+        assertTrue(OwnerAreaLanes(listOf(lane)).serve("Ja"))
+        val more = listOf("Noch lauter", "Mach noch etwas leiser", "Noch ein bisschen leiser", "Viel lauter")
+        more.forEach { assertFalse("ohne Befehl davor: $it", lane.accepts(it)) }
+        assertTrue(lane.accepts("Fernseher lauter") && lane.handle("Fernseher lauter"))
+        more.forEach { assertTrue(it, lane.accepts(it)) }
+        assertTrue(lane.handle("Noch lauter"))
+        assertEquals(listOf("KEY_VOLUP", "KEY_VOLUP"), samsung.keys)
+        assertFalse(lane.accepts("Noch"))
+    }
+
     // ── LG: the station list comes as one large message ─────────────────────────────────────────────────────
 
     /**

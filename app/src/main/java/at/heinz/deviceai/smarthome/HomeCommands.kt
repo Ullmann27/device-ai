@@ -71,6 +71,12 @@ internal object HomeCommandParser {
     private val televisions = setOf("fernseher", "fernsehgerät", "fernsehgeraet", "fernsehapparat", "glotze", "flimmerkiste")
     private val articles = setOf("den", "der", "dem", "das", "meinen", "mein", "meinem", "unseren", "unser", "unserem",
         "am", "beim", "im", "vom")
+    /**
+     * „TV“ is the television at the start, after an article („Mach den TV an“) or after the verb of an order
+     * („Schalte TV ein“) – not after another word, where it is part of a station's name („Schalte auf Servus TV“).
+     */
+    private val beforeTv = articles + setOf("schalte", "schalt", "schalten", "mach", "mache", "machen", "stell", "stelle",
+        "stellen", "dreh", "drehe", "drehen")
     /** „schalte auf …“ with one of these is another lane's order (phone sound mode, flight mode), never a station. */
     private val notStations = setOf("stumm", "lautlos", "laut", "leise", "leiser", "lauter", "flugmodus", "pause",
         "standby", "vibration", "aus", "ein", "an", "ab", "um", "weiter", "zurück", "zurueck", "hdmi")
@@ -96,8 +102,10 @@ internal object HomeCommandParser {
         "(?:quelle|quellen|eingang|eingänge|eingaenge)(?: (?:wechseln|wählen|waehlen|menü|menue|auswahl|auswählen|auswaehlen))?")
     private val channelUp = Regex("(?:$GO )?(?:einen |ein )?$STATION (?:weiter|vor|rauf|hoch)|(?:nächster|nächsten|nächstes|naechster|naechsten|naechstes) $STATION")
     private val channelDown = Regex("(?:$GO )?(?:einen |ein )?$STATION (?:zurück|zurueck|runter)|(?:vorheriger|vorherigen|vorheriges) $STATION")
-    private val volumeUp = Regex("(?:$VERB )?(?:etwas |ein bisschen |bisschen )?lauter")
-    private val volumeDown = Regex("(?:$VERB )?(?:etwas |ein bisschen |bisschen )?leiser")
+    /** „lauter“, „etwas lauter“, „noch lauter“, „noch ein bisschen leiser“, „viel lauter“. */
+    private const val AMOUNT = "(?:noch )?(?:etwas |ein bisschen |bisschen |ein wenig |ein stück |ein stueck |viel |deutlich )?"
+    private val volumeUp = Regex("(?:$VERB )?${AMOUNT}lauter")
+    private val volumeDown = Regex("(?:$VERB )?${AMOUNT}leiser")
     private val volumeSet = Regex("(?:$VERB )?(?:die )?(?:lautstärke|lautstaerke) (?:auf )?(\\d{1,3})(?: prozent)?")
     private val muteOn = Regex("(?:$VERB )?(?:den )?ton (?:aus|ab|weg)|(?:$VERB )?stumm|stummschalten")
     private val muteOff = Regex("(?:$VERB )?(?:den )?ton (?:an|ein)")
@@ -126,7 +134,7 @@ internal object HomeCommandParser {
         val polite = words.size >= 3 && words[0] in setOf("kannst", "könntest", "koenntest", "würdest", "wuerdest") && words[1] == "du"
         if (!polite && (raw.contains('?') || words[0] in questionWords)) return null
         for (word in if (polite) words.drop(2) else words) {
-            val television = word in televisions || (word == "tv" && (kept.isEmpty() || kept.last() in articles))
+            val television = word in televisions || (word == "tv" && (kept.isEmpty() || kept.last() in beforeTv))
             when {
                 television -> {
                     named = true

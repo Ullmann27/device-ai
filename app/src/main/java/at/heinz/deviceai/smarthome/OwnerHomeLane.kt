@@ -1,6 +1,7 @@
 package at.heinz.deviceai.smarthome
 
 import at.heinz.deviceai.briefing.ContinuumNextSteps
+import at.heinz.deviceai.cognitive.OwnerAppLookupIntent
 import at.heinz.deviceai.lanes.OwnerAreaHost
 import at.heinz.deviceai.lanes.OwnerAreaLane
 import at.heinz.deviceai.understanding.OwnerIntentLane
@@ -69,10 +70,10 @@ internal class OwnerHomeLane(
     private var lastOrderSession: String? = null
     private var lastCommand: HomeCommand? = null
 
-    override fun accepts(request: String): Boolean = classify(request) != null
+    override fun accepts(request: String): Boolean = classify(addressed(request)) != null
 
     override fun handle(request: String): Boolean {
-        val turn = classify(request) ?: return false
+        val turn = classify(addressed(request)) ?: return false
         question = null
         host.acceptOwnerTurn(request)
         when (turn) {
@@ -131,6 +132,9 @@ internal class OwnerHomeLane(
     override fun reset() {
         question = null
     }
+
+    /** „Continuum, schalte den Fernseher ein“ reads like „Schalte den Fernseher ein“, as in the other lanes. */
+    private fun addressed(request: String): String = OwnerAppLookupIntent.stripAddress(request.trim(), host.assistantName)
 
     // ---- recogniser -------------------------------------------------------------------------------------------------
 
