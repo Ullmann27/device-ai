@@ -2780,13 +2780,16 @@
   // show(record) answers true while it draws the whole figure, hide() ends it. Without the drawer the head stays,
   // whatever the record says. The drawer plays a clip as its own `loop` says – a pointing occasion may carry the
   // looping explain clip in its place, so the occasion never decides how a clip plays.
+  // Only in the open deck (cross-check 18.12.2026): the head gives way only there (holo-deck.css), so a body record
+  // that is still in the snapshot when the deck closes – or the owner closed it on the page – never puts a drawn
+  // figure beside the head; renderHolo has set the deck for this state already.
   const figureModes = Object.freeze({head:true,body:true});
   let figureShown = 'head';
   function renderFigure(state) {
     const record = state.figure, drawer = window.ContinuumFigure;
     const valid = !!record && typeof record==='object' && own(figureModes,record.mode);
     let body = false;
-    if(valid && record.mode==='body' && typeof drawer?.show==='function') {
+    if(valid && record.mode==='body' && document.body.classList.contains('holo-on') && typeof drawer?.show==='function') {
       try {body = drawer.show(record)===true;}
       catch(_) {body = false;}
     }
