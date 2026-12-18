@@ -22,8 +22,10 @@ internal class PlaceNotFoundException(message: String) : Exception(message)
 
 /**
  * Finding the destination: a named place with Nominatim (the request form of [PlaceSearch], shared with Welt-Blick),
- * and "the nearest …" as a bounded box search for the kind's special phrase. Only the destination words and, for a
- * nearest search, a box around the position leave the device – no other data of the owner.
+ * and "the nearest …" as a bounded box search for the kind's special phrase. Only the destination words and a box
+ * around a ROUNDED position leave the device for Nominatim (about 10 km for a named place, about 1 km for the
+ * nearest search) – never the position itself and no other data of the owner. The exact position goes only to the
+ * route service, which needs it as the start.
  */
 internal object NavPlaces {
     /** First box for a nearest search: about ±7 km; the second about ±30 km. */
@@ -32,6 +34,15 @@ internal object NavPlaces {
     const val MAX_CANDIDATES = 20
     /** How many of the nearest by air are compared by driving time. */
     const val TIME_COMPARED = 4
+    /** The centre of the preference box of a named search: 0.1° (about 10 km). */
+    const val NAMED_ROUNDING_DEGREES = 0.1
+    /** The centre of a nearest box: 0.01° (about 1 km), small against the box of ±7 km. */
+    const val NEAREST_ROUNDING_DEGREES = 0.01
+
+    /** [point] on a grid of [step] degrees: what leaves the device instead of the position. */
+    fun rounded(point: GeoPoint, step: Double): GeoPoint =
+        GeoPoint((Math.round(point.latitude / step) * step).coerceIn(-90.0, 90.0),
+            (Math.round(point.longitude / step) * step).coerceIn(-180.0, 180.0))
 
     /** `lon1,lat1,lon2,lat2` around [center], about [degrees] of latitude to each side. */
     fun viewbox(center: GeoPoint, degrees: Double): String {
@@ -46,12 +57,14 @@ internal object NavPlaces {
 
     /** The place search for a named destination; the box around [near] only prefers close matches (not bounded). */
     fun placeUrl(endpoint: MapEndpoint, request: PlaceSearch.Request, near: GeoPoint?): String =
-        PlaceSearch.url(endpoint, request) + (near?.let { "&viewbox=" + viewbox(it, 1.0) } ?: "")
+        PlaceSearch.url(endpoint, request) +
+            (near?.let { "&viewbox=" + viewbox(rounded(it, NAMED_ROUNDING_DEGREES), 1.0) } ?: "")
 
     /** The bounded box search for the nearest places of [kind]. */
     fun nearestUrl(endpoint: MapEndpoint, kind: PoiKind, center: GeoPoint, degrees: Double): String =
         endpoint.url + "?q=" + URLEncoder.encode(kind.phrase, "UTF-8") + "&format=jsonv2&addressdetails=1&limit=" +
-            MAX_CANDIDATES + "&accept-language=de&bounded=1&viewbox=" + viewbox(center, degrees)
+            MAX_CANDIDATES + "&accept-language=de&bounded=1&viewbox=" +
+            viewbox(rounded(center, NEAREST_ROUNDING_DEGREES), degrees)
 
     /**
      * The destination among [places] for what the owner said. First Welt-Blick's strict name match; for an address

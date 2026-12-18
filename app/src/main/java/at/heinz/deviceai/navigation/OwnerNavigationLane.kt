@@ -848,8 +848,9 @@ internal class OwnerNavigationLane(
     companion object {
         const val GRANT_LABEL = "Route und Ziel (FOSSGIS-Valhalla und Nominatim, OpenStreetMap)"
         const val STAGE_KEY = "navigation"
-        const val WEB_EXPLANATION = "Für die Route gehen dein Standort und das Ziel an den öffentlichen Routendienst " +
-            "FOSSGIS-Valhalla und der Zielname an die Ortssuche Nominatim, beide OpenStreetMap, kostenlos und ohne Konto."
+        const val WEB_EXPLANATION = "Für die Route gehen dein genauer Standort und das Ziel an den öffentlichen " +
+            "Routendienst FOSSGIS-Valhalla, der Zielname und ein gerundeter Bereich um deinen Standort (auf etwa einen " +
+            "Kilometer) an die Ortssuche Nominatim, beide OpenStreetMap, kostenlos und ohne Konto."
         const val WEB_REFUSED = "Ohne Internetfreigabe berechne ich keine Route."
         /** In the mode "Fragen" only "Ja, mach" or the button grants; a plain "Ja" closes the question unanswered. */
         const val WEB_ASK_HINT = "Für die Route brauche ich einmal deine Internetfreigabe: Tippe auf „Einmal erlauben“ " +
@@ -857,8 +858,9 @@ internal class OwnerNavigationLane(
         const val NO_INTERNET = "Für eine Route brauche ich das Internet, der Internetzugang ist aber ausgeschaltet. " +
             "Schalte ihn in den Einstellungen ein, dann berechne ich sie."
         const val PLACE_SEARCH_QUESTION = "Für die Zielsuche würde ich den öffentlichen Dienst Nominatim von " +
-            "OpenStreetMap nutzen: kostenlos und ohne Konto, höchstens eine Anfrage pro Sekunde, gesendet wird nur der " +
-            "Zielname; die Regeln stehen unter operations.osmfoundation.org/policies/nominatim. Soll ich ihn dafür verwenden?"
+            "OpenStreetMap nutzen: kostenlos und ohne Konto, höchstens eine Anfrage pro Sekunde. Gesendet werden der " +
+            "Zielname und ein gerundeter Bereich um deinen Standort (auf etwa einen Kilometer), damit nahe Treffer " +
+            "zuerst kommen; die Regeln stehen unter operations.osmfoundation.org/policies/nominatim. Soll ich ihn dafür verwenden?"
         const val HOME_UNKNOWN = "Deine Heimadresse habe ich nicht gespeichert. Sag mir Ort oder Adresse, zum Beispiel: " +
             "Navigiere nach Musterstraße 1, Graz."
         const val NO_PERMISSION = "Ohne Freigabe für den genauen Standort kann ich dich nicht führen. Du kannst sie in " +
