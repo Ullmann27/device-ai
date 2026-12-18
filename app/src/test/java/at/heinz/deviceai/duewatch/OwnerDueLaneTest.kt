@@ -174,7 +174,7 @@ class OwnerDueLaneTest {
         assertTrue(say("Ich hab einen Beschluss vom Gericht bekommen"))
         assertEquals(DueText.ASK_DELIVERY, host.replies.last())
         assertTrue(say("persönlich übernommen"))
-        assertEquals("An welchem Tag hast du es übernommen?", host.replies.last())
+        assertEquals(DueText.askDay(DueDelivery.PERSONAL), host.replies.last())
         assertTrue(say("Weiß ich nicht"))
         assertEquals(DueText.UNKNOWN_EXPLAINED + " " + DueText.G8, host.replies.last())
         assertFalse(lane.awaitingAnswer())
@@ -454,7 +454,7 @@ class OwnerDueLaneTest {
 
     @Test fun aLastDayThatHasPassedGetsSentenceJAndNoCalendar() {
         assertTrue(say("Ich habe einen Beschluss vom Gericht persönlich übernommen"))
-        assertEquals("An welchem Tag hast du es übernommen?", host.replies.last())
+        assertEquals(DueText.askDay(DueDelivery.PERSONAL), host.replies.last())
         assertTrue(say("Am 1. Dezember"))
         assertEquals(DueText.ASK_LENGTH, host.replies.last())
         assertTrue(say("Rekurs, vierzehn Tage"))
@@ -520,7 +520,7 @@ class OwnerDueLaneTest {
         assertTrue(say("Rechne die Frist Rekurs neu"))
         assertEquals("Gut, ich rechne die Frist Rekurs neu. " + DueText.ASK_DELIVERY, host.replies.last())
         assertTrue(say("persönlich übernommen"))
-        assertEquals("An welchem Tag hast du es übernommen?", host.replies.last())
+        assertEquals(DueText.askDay(DueDelivery.PERSONAL), host.replies.last())
         assertTrue(say("am Montag"))
         assertEquals(DueText.G2, host.replies.last())
         assertTrue(say("vierzehn Tage"))

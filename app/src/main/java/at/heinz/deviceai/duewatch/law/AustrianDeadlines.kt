@@ -265,7 +265,9 @@ internal object AustrianDeadlines {
         steps += DueStep("${numericDate(served)} + $count = ${shortDate(raw)}", lengthSource, length, formula = true)
 
         val result = DueStepPart.RESULT
-        val endSource = if (input.authority == DueAuthority.AUTHORITY) "§ 33 Abs 2 AVG" else "§ 126 Abs 2 ZPO"
+        // § 33 Abs 2 AVG never ends a deadline on the 24th of December: a recommended 24th stands on § 126 Abs 2 ZPO.
+        val endSource = if (input.authority == DueAuthority.AUTHORITY && !AustrianHolidays.closedForEnd(last, avg = true))
+            "§ 33 Abs 2 AVG" else "§ 126 Abs 2 ZPO"
         steps += if (raw == last) {
             DueStep("Letzter sicherer Tag: ${shortDate(last)} – kein Feiertag, kein Wochenende", endSource, result)
         } else {

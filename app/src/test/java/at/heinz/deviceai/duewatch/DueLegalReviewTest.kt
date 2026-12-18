@@ -112,6 +112,11 @@ class DueLegalReviewTest {
         assertTrue(book().isEmpty())
     }
 
+    /** § 16 Abs 1 ZustG (NOR40096030): a hand-over to an adult of the household serves the document that day. */
+    @Test fun theQuestionForTheDayOfAHandOverNamesTheHousehold() {
+        assertTrue(DueText.askDay(DueDelivery.PERSONAL), DueText.askDay(DueDelivery.PERSONAL).contains("Haushalt"))
+    }
+
     // --- Where the suspension of § 222 ZPO never applies -----------------------------------------------------------
 
     /**
@@ -170,5 +175,29 @@ class DueLegalReviewTest {
         assertTrue(say("Ich habe einen Einkommensteuerbescheid persönlich übernommen, am Montag, Beschwerde ein Monat"))
         assertEquals(DueText.G3, host.replies.last())
         assertTrue(book().isEmpty())
+    }
+
+    // --- Each step names the rule that carries it ------------------------------------------------------------------
+
+    /** § 33 Abs 2 AVG (NOR40254631) never ends a deadline on the 24th of December: that day stands on § 126 ZPO. */
+    @Test fun aRecommendedChristmasEveIsNeverAttributedToTheAvg() {
+        val v3 = compute(DueInput(LocalDate.of(2026, 12, 10), DueDelivery.PERSONAL, 2, DueUnit.WEEKS, DueAuthority.AUTHORITY,
+            DueRemedy.UNSURE))
+        assertEquals(LocalDate.of(2026, 12, 24), v3.lastDay)
+        val line = v3.steps.first { it.part == DueStepPart.RESULT }
+        assertFalse(line.source, line.source.contains("§ 33 Abs 2 AVG"))
+        assertEquals("§ 33 Abs 2 AVG", v3.steps.last().source)
+        // A day the AVG itself would end on keeps its source.
+        val v15 = compute(DueInput(LocalDate.of(2027, 3, 4), DueDelivery.PERSONAL, 4, DueUnit.WEEKS, DueAuthority.AUTHORITY,
+            DueRemedy.UNSURE))
+        assertEquals("§ 33 Abs 2 AVG", v15.steps.first { it.part == DueStepPart.RESULT }.source)
+    }
+
+    /** § 89 Abs 1 GOG, § 33 Abs 3 AVG: the post does not count for procedural deadlines only – not for a payment. */
+    @Test fun aFixedDayCarriesThePostOnlyForProceduralDeadlines() {
+        val fixed = DueEntry(id = "f1", kind = DueKind.DEADLINE, title = "Vignette", due = LocalDate.of(2027, 1, 15))
+        val text = DueText.calendarDescription(fixed, "kennung")
+        assertFalse(text, text.contains(DueText.POST))
+        assertTrue(text, text.contains("§ 89 Abs 1 GOG") && text.contains("Zahlung"))
     }
 }

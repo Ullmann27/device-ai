@@ -67,6 +67,13 @@ internal object DueText {
         "§ 33 Abs 3 AVG). Elektronisch bei Gericht zählt, wann es vollständig eingelangt ist (§ 89d Abs 1 GOG)."
 
     /**
+     * A fixed day of a letter may be no procedural deadline at all (a payment, a deadline of a contract): the post does
+     * not count only for procedural deadlines before a court (§ 89 Abs 1 GOG) or an authority (§ 33 Abs 3 AVG).
+     */
+    const val POST_FIXED = "Nur bei einer Verfahrensfrist gegenüber Gericht oder Behörde zählen die Tage des Postlaufs " +
+        "nicht (§ 89 Abs 1 GOG, § 33 Abs 3 AVG) – für Zahlungen und andere Fristen gilt das nicht."
+
+    /**
      * Where the suspension never applies: § 222 Abs 1 ZPO (NOR40124564) names only appeal proceedings; § 39 Abs 4 ASGG
      * (NOR40124905), § 78 Abs 2 Z 3 EO (NOR40233593) and § 254 Abs 1 Z 4 IO (NOR40254170) exclude it.
      */
@@ -83,7 +90,8 @@ internal object DueText {
         "vierzehn Tage."
 
     fun askDay(delivery: DueDelivery): String = when (delivery) {
-        DueDelivery.PERSONAL -> "An welchem Tag hast du es übernommen?"
+        // § 16 Abs 1 ZustG (NOR40096030): handed to an adult of the household, it is served that day.
+        DueDelivery.PERSONAL -> "An welchem Tag wurde es übergeben – dir oder jemandem aus deinem Haushalt?"
         DueDelivery.DEPOSITED -> "Ab welchem Tag war es abholbereit? Das steht auf dem gelben Zettel – nicht der Tag, " +
             "an dem du es geholt hast."
         DueDelivery.PLAIN_MAIL -> "Welches Datum steht auf dem Schreiben?"
@@ -611,7 +619,7 @@ internal object DueText {
         val lines = ArrayList<String>()
         if (e.kind == DueKind.DEADLINE && !e.computed) {
             lines += "Fester Tag laut Schreiben: " + SpokenDates.short(e.due)
-            lines += POST
+            lines += POST_FIXED
             lines += "Vorgemerkt mit Continuum, nicht berechnet, $NO_ADVICE_SHOWN."
         } else if (e.kind == DueKind.DEADLINE) {
             lines += "Letzter sicherer Tag: " + SpokenDates.short(e.due)
