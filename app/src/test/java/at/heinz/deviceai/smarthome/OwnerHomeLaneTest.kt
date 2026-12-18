@@ -5,6 +5,7 @@ import at.heinz.deviceai.lanes.OwnerAreaRegistry
 import at.heinz.deviceai.understanding.OwnerIntentLane
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -110,7 +111,8 @@ class OwnerHomeLaneTest {
         assertEquals(OwnerIntentLane.DEVICE_HOME, lanes.winner("Schalte den Fernseher ein"))
         assertEquals(OwnerIntentLane.DEVICE_HOME, lanes.winner("Such meine Geräte im WLAN"))
         // Without a store (no Android in the test) the lane still answers honestly and takes no neighbour sentence.
-        neighbours.forEach { assertNull(it, lanes.winner(it)) }
+        // Neighbour sentences may go to their own lane (e.g. NAVIGATION), never to this one.
+        neighbours.forEach { assertNotEquals(it, OwnerIntentLane.DEVICE_HOME, lanes.winner(it)) }
     }
 
     // ── first pairing: ask, confirm at the television, then act directly ────────────────────────────────────

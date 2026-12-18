@@ -43,7 +43,8 @@ internal class OwnerNavigationLane(
     // The Android parts are made on first use: building the area registry (app start, host tests) touches no Android.
     private val positionsMade = lazy { positions ?: AndroidNavPosition(host.context) }
     private val settingsMade = lazy { settings ?: AndroidNavSettings(host.context) }
-    private val voiceMade = lazy { backgroundVoice ?: AndroidNavBackgroundVoice(host.context) }
+    private val voiceMade: Lazy<NavBackgroundVoice> =
+        if (backgroundVoice != null) lazyOf(backgroundVoice) else lazy { AndroidNavBackgroundVoice(host.context) }
     private val positions: NavPositionSource by positionsMade
     private val settings: NavSettings by settingsMade
     private val backgroundVoice: NavBackgroundVoice by voiceMade
