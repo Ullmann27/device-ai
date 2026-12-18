@@ -49,6 +49,12 @@ internal class DueFakeHost : OwnerAreaHost {
         displayRequests += request
         super.replyWithDisplays(request, text)
     }
+    /** The deck's heading of each answer with displays handed over without a request (screen only, never recorded). */
+    val headings = mutableListOf<String>()
+    override fun replyWithDisplaysUnrecorded(heading: String, text: String) {
+        headings += heading
+        super.replyWithDisplaysUnrecorded(heading, text)
+    }
     override fun say(text: String) { said += text }
     override fun activity(line: String) { log += line }
     override fun idle(): Boolean = true
