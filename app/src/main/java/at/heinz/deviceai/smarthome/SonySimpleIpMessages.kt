@@ -41,6 +41,8 @@ internal object SonySimpleIpMessages {
     private const val IR_VOLUME_DOWN = 31
     private const val IR_CHANNEL_UP = 33
     private const val IR_CHANNEL_DOWN = 34
+    private const val IR_HOME = 6
+    private const val IR_INPUT = 101
 
     fun request(command: HomeCommand): SonyRequest = when (command) {
         HomeCommand.PowerOn -> one("POWR", number(1))
@@ -59,6 +61,8 @@ internal object SonySimpleIpMessages {
             "Fernsehers nicht; einen Sender beim Namen kann ich dort erst wählen, wenn seine Nummer bekannt ist.")
         // setInput: kind 1 = HDMI in the first eight characters, the port number in the last four.
         is HomeCommand.SourceHdmi -> one("INPT", "00000001" + "0000" + command.port.toString().padStart(4, '0'))
+        HomeCommand.HomeScreen -> one("IRCC", number(IR_HOME))
+        HomeCommand.SourceMenu -> one("IRCC", number(IR_INPUT))
     }
 
     /** The enquiry for the power state; the answer's parameter is 0 (standby) or 1 (on). */
@@ -66,7 +70,9 @@ internal object SonySimpleIpMessages {
 
     /**
      * Reads what one socket read delivered: whole 24-byte messages from the television, back to back. Null when the
-     * bytes are not exactly that – a partial message, a foreign type, a character outside the documented format.
+     * bytes are not exactly that – a partial message, a foreign type, a character outside the documented format. A
+     * transport reads the socket in steps of exactly [LENGTH] bytes and hands each message here on its own, so a
+     * TCP read that ends inside a message never throws away the whole message before it.
      */
     fun messages(bytes: ByteArray, length: Int = bytes.size): List<SonyMessage>? {
         if (length <= 0 || length > bytes.size || length % LENGTH != 0 || length / LENGTH > MAX_MESSAGES) return null

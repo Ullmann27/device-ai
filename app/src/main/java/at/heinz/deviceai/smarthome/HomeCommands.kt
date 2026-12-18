@@ -28,6 +28,10 @@ internal sealed interface HomeCommand {
     data class SourceHdmi(val port: Int) : HomeCommand {
         init { require(port in 1..9) }
     }
+    /** The television's home screen (key Home). */
+    data object HomeScreen : HomeCommand
+    /** The television's source menu (key Source/Input); the owner picks the input there himself. */
+    data object SourceMenu : HomeCommand
 }
 
 /** How sure the words alone are that a television is meant. The caller decides what it accepts in which situation. */
@@ -50,8 +54,12 @@ internal data class HomeOrder(val command: HomeCommand, val strength: HomeOrderS
  * nothing and is not hooked into any lane by itself.
  *
  * Fail closed: the whole utterance must fit one of the fixed forms. One word outside them – a negation („nicht“), a
- * question („ist der Fernseher an?“), a time („in zehn Minuten“) – means: not a television order, other lanes keep
- * their turn. Nothing is guessed from a part of the sentence.
+ * question („ist der Fernseher an?“, „Fernseher aus?“), a time („in zehn Minuten“) – means: not a television order,
+ * other lanes keep their turn. Nothing is guessed from a part of the sentence. A question mark is only allowed after
+ * the polite request form („Kannst du den Fernseher einschalten?“).
+ *
+ * Power orders keep the word order: the television comes first, the particle after it („schalte den Fernseher ein“,
+ * „Fernseher aus“). „Aus dem Fernseher“, „An den Fernseher“ or „Ein Fernseher“ are not orders.
  */
 internal object HomeCommandParser {
     const val MAX_TEXT = 160
@@ -72,8 +80,20 @@ internal object HomeCommandParser {
     private const val STATION = "(?:sender|kanal|programm)"
     private const val TO = "(?:auf|aufs|zu|zum)"
 
-    private val powerOn = Regex("(?:$VERB )?(?:ein|an)|einschalten|anschalten|anmachen|aufdrehen|(?:dreh|drehe|drehen) auf")
-    private val powerOff = Regex("(?:$VERB )?(?:aus|ab)|ausschalten|abschalten|ausmachen|abdrehen")
+    /** Articles that may stand before the television in a power order; „am/vom/im Fernseher“ never do. */
+    private const val POWER_ARTICLE = "(?:den|das|die|meinen|mein|meine|unseren|unser|unsere)"
+    /** Power forms over the sentence with the television as the placeholder `<tv>`, in the order the words came. */
+    private val powerOn = Regex("(?:$VERB )?(?:$POWER_ARTICLE )?<tv> (?:ein|an)|(?:$POWER_ARTICLE )?<tv> " +
+        "(?:einschalten|anschalten|anmachen|aufdrehen)|(?:dreh|drehe|drehen) (?:$POWER_ARTICLE )?<tv> auf")
+    private val powerOff = Regex("(?:$VERB )?(?:$POWER_ARTICLE )?<tv> (?:aus|ab)|(?:$POWER_ARTICLE )?<tv> " +
+        "(?:ausschalten|abschalten|ausmachen|abdrehen)")
+    /** A sentence that starts like a question is one, with or without its question mark. */
+    private val questionWords = setOf("ist", "sind", "läuft", "laeuft", "was", "wie", "warum", "wieso", "weshalb", "welche",
+        "welcher", "welches", "wo", "wer", "wann", "hat", "hast", "bist", "kann", "darf", "soll", "wird", "geht")
+    private val homeScreen = Regex("(?:(?:geh|gehe|zeig|zeige|öffne|oeffne) )?(?:(?:zur|zum|auf die|auf den|die|den) )?" +
+        "(?:startseite|startbildschirm|home|homescreen|hauptmenü|hauptmenue)")
+    private val sourceMenu = Regex("(?:(?:öffne|oeffne|zeig|zeige|wechsle|wechsel|wechseln) )?(?:(?:die|den) )?" +
+        "(?:quelle|quellen|eingang|eingänge|eingaenge)(?: (?:wechseln|wählen|waehlen|menü|menue|auswahl|auswählen|auswaehlen))?")
     private val channelUp = Regex("(?:$GO )?(?:einen |ein )?$STATION (?:weiter|vor|rauf|hoch)|(?:nächster|nächsten|nächstes|naechster|naechsten|naechstes) $STATION")
     private val channelDown = Regex("(?:$GO )?(?:einen |ein )?$STATION (?:zurück|zurueck|runter)|(?:vorheriger|vorherigen|vorheriges) $STATION")
     private val volumeUp = Regex("(?:$VERB )?(?:etwas |ein bisschen |bisschen )?lauter")
@@ -101,16 +121,20 @@ internal object HomeCommandParser {
         if (words.any { word -> word.first() == '-' || word.last() == '-' || word.any { !wordCharacter(it) } }) return null
         var named = false
         val kept = ArrayList<String>()
+        // The same words with the television as `<tv>` and its article kept, for the forms that depend on order.
+        val shape = ArrayList<String>()
         val polite = words.size >= 3 && words[0] in setOf("kannst", "könntest", "koenntest", "würdest", "wuerdest") && words[1] == "du"
+        if (!polite && (raw.contains('?') || words[0] in questionWords)) return null
         for (word in if (polite) words.drop(2) else words) {
             val television = word in televisions || (word == "tv" && (kept.isEmpty() || kept.last() in articles))
             when {
                 television -> {
                     named = true
                     if (kept.isNotEmpty() && kept.last() in articles) kept.removeAt(kept.size - 1)
+                    shape += "<tv>"
                 }
                 word in fillers -> Unit
-                else -> kept += GermanNumbers.digits(word) ?: word
+                else -> (GermanNumbers.digits(word) ?: word).let { kept += it; shape += it }
             }
         }
         val rest = kept.joinToString(" ")
@@ -118,9 +142,12 @@ internal object HomeCommandParser {
         fun order(command: HomeCommand, strength: HomeOrderStrength) =
             HomeOrder(command, if (named) HomeOrderStrength.NAMED else strength)
 
-        // Power needs the device in the sentence: „schalte ein“ alone could mean anything.
-        if (named && powerOn.matches(rest)) return HomeOrder(HomeCommand.PowerOn, HomeOrderStrength.NAMED)
-        if (named && powerOff.matches(rest)) return HomeOrder(HomeCommand.PowerOff, HomeOrderStrength.NAMED)
+        // Power needs the device in the sentence, before its particle: „schalte ein“ alone could mean anything.
+        val ordered = shape.joinToString(" ")
+        if (named && powerOn.matches(ordered)) return HomeOrder(HomeCommand.PowerOn, HomeOrderStrength.NAMED)
+        if (named && powerOff.matches(ordered)) return HomeOrder(HomeCommand.PowerOff, HomeOrderStrength.NAMED)
+        // Home screen and source menu only ever with the television named: „Geh zur Startseite“ is the app's own.
+        if (named && homeScreen.matches(rest)) return HomeOrder(HomeCommand.HomeScreen, HomeOrderStrength.NAMED)
         if (channelUp.matches(rest)) return HomeOrder(HomeCommand.ChannelUp, HomeOrderStrength.NAMED)
         if (channelDown.matches(rest)) return HomeOrder(HomeCommand.ChannelDown, HomeOrderStrength.NAMED)
         if (volumeUp.matches(rest)) return order(HomeCommand.VolumeUp, HomeOrderStrength.FOLLOW_UP)
@@ -132,6 +159,7 @@ internal object HomeCommandParser {
         if (muteOn.matches(rest)) return order(HomeCommand.Mute(true), HomeOrderStrength.FOLLOW_UP)
         if (muteOff.matches(rest)) return order(HomeCommand.Mute(false), HomeOrderStrength.FOLLOW_UP)
         hdmi.matchEntire(rest)?.let { return HomeOrder(HomeCommand.SourceHdmi(it.groupValues[1].toInt()), HomeOrderStrength.NAMED) }
+        if (named && sourceMenu.matches(rest)) return HomeOrder(HomeCommand.SourceMenu, HomeOrderStrength.NAMED)
         stationNumber.matchEntire(rest)?.let { return HomeOrder(number(it), HomeOrderStrength.NAMED) }
         switchNumber.matchEntire(rest)?.let { return order(number(it), HomeOrderStrength.SWITCH) }
         followNumber.matchEntire(rest)?.let { return order(number(it), HomeOrderStrength.FOLLOW_UP) }
@@ -140,6 +168,12 @@ internal object HomeCommandParser {
         switchName.matchEntire(rest)?.let { match -> return name(match)?.let { HomeOrder(it, HomeOrderStrength.SWITCH) } }
         followName.matchEntire(rest)?.let { match -> return name(match)?.let { HomeOrder(it, HomeOrderStrength.FOLLOW_UP) } }
         return null
+    }
+
+    /** true when the sentence names the television itself („Fernseher“, „TV“); pure, like [parse]. */
+    fun mentionsTelevision(raw: String?): Boolean {
+        if (raw == null || raw.length > MAX_TEXT) return false
+        return raw.lowercase(Locale.GERMAN).split(Regex("[^\\p{L}\\p{N}]+")).any { it in televisions || it == "tv" }
     }
 
     private fun wordCharacter(it: Char): Boolean = it in '0'..'9' || it == '-' ||

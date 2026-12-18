@@ -91,10 +91,12 @@ class TvAdapterMessagesTest {
         assertEquals(LgReply.Error("", "ohne Angabe"), LgWebOsMessages.reply("""{"type":"error"}"""))
         // A key that is not one, a missing payload, another type, no JSON, nothing, too much.
         listOf("""{"type":"registered","payload":{"client-key":"a b"}}""", """{"type":"registered","payload":{}}""",
-            """{"type":"registered"}""", """{"type":"response","id":"7"}""", """{"type":"hello","payload":{}}""",
+            """{"type":"registered"}""", """{"type":"response","id":"7"}""",
             """{"payload":{"client-key":"0123456789abcdef"}}""", "[]", "null", "", "{", "registered", "\u0000",
             """{"type":"registered","payload":"client-key"}""").forEach { assertEquals(it, LgReply.Unreadable, LgWebOsMessages.reply(it)) }
         assertEquals(LgReply.Unreadable, LgWebOsMessages.reply(null))
+        // The greeting LG's SDK exchanges before registering is known, and carries nothing the lane needs.
+        assertEquals(LgReply.Hello, LgWebOsMessages.reply("""{"type":"hello","payload":{}}"""))
         val tooMuch = """{"type":"response","id":"7","payload":{"x":"${"a".repeat(LgWebOsMessages.MAX_REPLY)}"}}"""
         assertEquals(LgReply.Unreadable, LgWebOsMessages.reply(tooMuch))
         // Identifier and error text are display data: bounded, no control characters.

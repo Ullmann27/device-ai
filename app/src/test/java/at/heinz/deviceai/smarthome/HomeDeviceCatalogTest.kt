@@ -51,14 +51,17 @@ class HomeDeviceCatalogTest {
         assertEquals("ip:192.168.1.60", HomeDeviceCatalog.fromSsdp(listOf(answer("192.168.1.60", "ssdp:all", "nothing-useful"))).single().id)
     }
 
-    @Test fun homeAssistantIsFoundByItsServiceTypeAndFallsBackToTheSender() {
+    @Test fun homeAssistantIsFoundByItsServiceTypeAndAlwaysAtTheSender() {
         val sender = local("192.168.1.5")
-        val own = MdnsService("Zuhause", "_home-assistant._tcp", "homeassistant.local", 8123, listOf(local("192.168.1.6")), emptyMap())
+        val own = MdnsService("Zuhause", "_home-assistant._tcp", "homeassistant.local", 8123,
+            listOf(local("192.168.1.5"), local("192.168.1.7")), emptyMap())
         val bare = MdnsService("Keller", "_home-assistant._tcp", "ha2.local", 8123, emptyList(), emptyMap())
+        // An answer may not point the app at a third host: an instance whose addresses leave out the sender is dropped.
+        val third = MdnsService("Fremd", "_home-assistant._tcp", "ha3.local", 8123, listOf(local("192.168.1.6")), emptyMap())
         val other = MdnsService("Drucker", "_ipp._tcp", "printer.local", 631, listOf(local("192.168.1.9")), emptyMap())
-        val devices = HomeDeviceCatalog.fromMdns(listOf(own, bare, other), sender)
+        val devices = HomeDeviceCatalog.fromMdns(listOf(own, bare, third, other), sender)
         assertEquals(listOf("Zuhause", "Keller"), devices.map { it.name })
-        assertEquals(listOf("192.168.1.6", "192.168.1.5"), devices.map { it.address.text })
+        assertEquals(listOf("192.168.1.5", "192.168.1.5"), devices.map { it.address.text })
         assertTrue(devices.all { it.kind == HomeDeviceKind.HOME_HUB && it.adapter == HomeAdapter.HOME_ASSISTANT && it.port == 8123 })
         assertEquals("mdns:_home-assistant._tcp:zuhause", devices[0].id)
     }

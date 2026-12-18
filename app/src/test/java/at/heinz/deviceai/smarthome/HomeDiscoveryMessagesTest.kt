@@ -45,10 +45,12 @@ class HomeDiscoveryMessagesTest {
     // ── SSDP ────────────────────────────────────────────────────────────────────────────────────────────────
 
     @Test fun theSearchIsTheMessageOfTheSpecification() {
-        val expected = "M-SEARCH * HTTP/1.1\r\nHOST: 239.255.255.250:1900\r\nMAN: \"ssdp:discover\"\r\nMX: 2\r\nST: ssdp:all\r\n\r\n"
+        // UPnP Device Architecture 2.0 asks a control point to name itself in CPFN.UPNP.ORG.
+        val expected = "M-SEARCH * HTTP/1.1\r\nHOST: 239.255.255.250:1900\r\nMAN: \"ssdp:discover\"\r\nMX: 2\r\nST: ssdp:all\r\n" +
+            "CPFN.UPNP.ORG: Continuum\r\n\r\n"
         assertEquals(expected, String(SsdpMessages.search(SsdpMessages.ALL), Charsets.US_ASCII))
         val lg = String(SsdpMessages.search(HomeDeviceCatalog.LG_SECOND_SCREEN, 5), Charsets.US_ASCII)
-        assertTrue(lg.contains("\r\nMX: 5\r\nST: urn:lge-com:service:webos-second-screen:1\r\n\r\n"))
+        assertTrue(lg.contains("\r\nMX: 5\r\nST: urn:lge-com:service:webos-second-screen:1\r\nCPFN.UPNP.ORG: Continuum\r\n\r\n"))
     }
 
     @Test fun aSearchTargetCannotSmuggleHeadersAndTheWaitStaysInTheSpecifiedRange() {
