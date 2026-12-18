@@ -9,6 +9,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.util.Locale
 
 class CodingWorkSplitTest {
     private fun files(vararg paths: String) = paths.map { CodingOrderFile(it) }
@@ -125,7 +126,7 @@ class CodingWorkSplitTest {
     @Test
     fun theLimitsCutNothingSilently() {
         // More files than an order may name: the rest is counted, not looked at.
-        val tooMany = CodingWorkSplitter.split("Ziel", (0..300).map { CodingOrderFile("tools/f%03d.py".format(it)) })
+        val tooMany = CodingWorkSplitter.split("Ziel", (0..300).map { CodingOrderFile(String.format(Locale.ROOT, "tools/f%03d.py", it)) })
         assertEquals(100, tooMany.packages.size)
         assertEquals(300, tooMany.files.size)
         assertEquals(1, tooMany.omittedFiles)
@@ -135,7 +136,7 @@ class CodingWorkSplitTest {
 
         // More packages than the limit: the files of the packages that were not built are counted.
         val tooManyPackages = CodingWorkSplitter.split("Ziel",
-            (0 until 298).map { CodingOrderFile("tools/f%03d.py".format(it)) } + files("a.css", "b.html"))
+            (0 until 298).map { CodingOrderFile(String.format(Locale.ROOT, "tools/f%03d.py", it)) } + files("a.css", "b.html"))
         assertEquals(CodingWorkSplitter.MAX_PACKAGES, tooManyPackages.packages.size)
         assertEquals(listOf("tools/f297.py"), tooManyPackages.packages.last().files)
         assertEquals(listOf(CodingLanguage.PYTHON), tooManyPackages.languages)
@@ -143,7 +144,7 @@ class CodingWorkSplitTest {
         assertTrue(tooManyPackages.unassigned.isEmpty())
 
         // More refusals than are listed: the rest is counted.
-        val refused = CodingWorkSplitter.split("Ziel", (0 until 150).map { CodingOrderFile("notes/x%03d.txt".format(it)) })
+        val refused = CodingWorkSplitter.split("Ziel", (0 until 150).map { CodingOrderFile(String.format(Locale.ROOT, "notes/x%03d.txt", it)) })
         assertTrue(refused.packages.isEmpty())
         assertEquals(CodingWorkSplitter.MAX_UNASSIGNED_REPORTED, refused.unassigned.size)
         assertEquals(50, refused.omittedFiles)
@@ -172,7 +173,7 @@ class CodingWorkSplitTest {
         assertEquals(40, split.unassigned.size)
         assertEquals(setOf("NO_EXPERT", "PROTECTED_GENERATED_OR_DEPENDENCY"), split.unassigned.map { it.reason }.toSet())
         // Ids are consecutive and no package mixes languages, generated files or M8 eligibility.
-        assertEquals((1..split.packages.size).map { "P%02d".format(it) }, split.packages.map { it.id })
+        assertEquals((1..split.packages.size).map { String.format(Locale.ROOT, "P%02d", it) }, split.packages.map { it.id })
         for (pkg in split.packages) {
             assertTrue(pkg.files.all { split.languageOf(it) == pkg.language })
             assertEquals(pkg.generatedFiles, pkg.files.all { it.endsWith(".tscn") })

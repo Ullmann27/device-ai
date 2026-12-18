@@ -1229,6 +1229,7 @@ class AgentActivity : Activity() {
             activeOrchestrator?.cancel()
             activeChatCancellation?.cancel()
             activeDevCoordinator?.cancel()
+            activeCodingPlan?.cancel()
             activeResearchCancellation?.cancel()
             localRuntime.cancel()
             // A kept dialogue conversation belongs to this window's dialogue state; it is never carried over.
@@ -14263,7 +14264,50 @@ class AgentActivity : Activity() {
             say = { addAssistantMessage(it.take(8_000), preserveLocalContext = true, keepCockpit = activeWorkArea == ContinuumWorkArea.START) },
             log = ::addToolActivity, idle = { !busy && !botLookupPending }, ownerTurn = ::showOwnerLaneTurn,
             assistantName = { continuumState?.archive?.identityState?.chosenName },
-            runStartedHook = ownerSharedWorkFeed::codingAgentStarted, runEndedHook = ownerSharedWorkFeed::codingAgentEnded)
+            runStartedHook = ownerSharedWorkFeed::codingAgentStarted, runEndedHook = ownerSharedWorkFeed::codingAgentEnded,
+            planner = ::runCodingPlan)
+    }
+
+    /** The coding workshop's plan on the device's model while it runs; the owner's STOP ends it (cancelLocalRequest). */
+    @Volatile private var activeCodingPlan: at.heinz.deviceai.codingagents.CodingAgentPlanJob? = null
+
+    /**
+     * Runs the coding workshop's plan in the one assistant lane with the on-device model – never with the cloud brain –
+     * and answers [done] exactly once. Whatever stands in the way is the answer, and the order goes out without a plan.
+     */
+    private fun runCodingPlan(job: at.heinz.deviceai.codingagents.CodingAgentPlanJob,
+                              done: (at.heinz.deviceai.codingagents.CodingAgentPlanEnd) -> Unit) {
+        val texts = at.heinz.deviceai.codingagents.CodingAgentTexts
+        val refusal = when {
+            claudeBrain?.claudeSelected == true -> texts.PLAN_CLOUD_BRAIN
+            !::localRuntime.isInitialized || !localModelReady() -> texts.PLAN_NO_MODEL
+            busy || botLookupPending || activeLocalRequest || localAgentExecutor.isShutdown -> texts.PLAN_BUSY
+            else -> null
+        }
+        val model = if (refusal != null) null
+            else at.heinz.deviceai.coding.CodingPlanModels.onDevice(localRuntime) { claudeBrain?.claudeSelected != true }
+        if (model == null) return done(at.heinz.deviceai.codingagents.CodingAgentPlanEnd.NotRun(refusal ?: texts.PLAN_NO_MODEL))
+        activeCodingPlan = job
+        activeLocalRequest = true
+        setBusy(true)
+        try {
+            localAgentExecutor.execute {
+                val end = job.run(model)
+                runOnUiThread {
+                    if (activeCodingPlan === job) activeCodingPlan = null
+                    // The controller hears the end first, whatever became of this window.
+                    done(end)
+                    if (isFinishing || isDestroyed) return@runOnUiThread
+                    activeLocalRequest = false
+                    setBusy(false)
+                }
+            }
+        } catch (rejected: java.util.concurrent.RejectedExecutionException) {
+            activeCodingPlan = null
+            activeLocalRequest = false
+            setBusy(false)
+            done(at.heinz.deviceai.codingagents.CodingAgentPlanEnd.NotRun(texts.PLAN_BUSY))
+        }
     }
 
     /** An order for the cloud coding agents, the answer to their one confirmation, an approval or their stop. */
@@ -17805,6 +17849,12 @@ class AgentActivity : Activity() {
             stopDevelopmentJob()
             return
         }
+        activeCodingPlan?.let {
+            // The coding workshop's plan: the lane stays busy until the cancelled loop has returned.
+            it.cancel()
+            addToolActivity("CODING-WERKSTATT · Abbruch angefordert · tatsächliches Modellende wird abgewartet")
+            return
+        }
         activeResearchCancellation?.cancel()
         input.hint = "Was soll ich auf deinem Gerät tun?"
         activeChatCancellation?.cancel()
@@ -19304,7 +19354,7 @@ class AgentActivity : Activity() {
 
     private fun conversationLaneOccupied(): Boolean = busy || activeLocalRequest || botLookupPending ||
         activeChatCancellation != null || activeResearchCancellation != null || activeOrchestrator != null ||
-        activeDevCoordinator != null || activeBotTask != null || botTeamOwnsLane ||
+        activeDevCoordinator != null || activeCodingPlan != null || activeBotTask != null || botTeamOwnsLane ||
         (::localRuntime.isInitialized && localRuntime.state == LocalModelState.GENERATING)
 
     private fun drainConversationSelection() {

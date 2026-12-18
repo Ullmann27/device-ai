@@ -25,6 +25,7 @@ import org.junit.Assert.assertSame
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.util.Locale
 import kotlin.random.Random
 
 class CodingPlanLoopTest {
@@ -195,7 +196,7 @@ class CodingPlanLoopTest {
 
     // ---------------------------------------------------------------- review
 
-    private fun gd(vararg files: String, action: String = "Add a dash move", check: String = "godot --check-only") =
+    private fun gd(vararg files: String, action: String = "Add a dash move", check: String = "godot --check-only on the script") =
         CodingPlanStep(CodingLanguage.GDSCRIPT, files.toList(), action, check)
 
     @Test
@@ -251,7 +252,8 @@ class CodingPlanLoopTest {
     fun aRepeatedStepAndACheckThatChecksNothingAreOpenPoints() {
         val repeated = CodingPlanReviewer.review(CodingPlan(listOf(
             gd("game/player.gd", "game/enemy.gd"),
-            gd("game/enemy.gd", "game/player.gd", action = "ADD A DASH MOVE", check = "another check")
+            // A check of its own does not make a repeated step new (long enough not to be a vague check as well).
+            gd("game/enemy.gd", "game/player.gd", action = "ADD A DASH MOVE", check = "another check of the dash move")
         )), split)
         assertEquals(listOf(
             CodingPlanFinding(CodingPlanFindingCode.DUPLICATE_STEP, "Step 2 repeats an earlier step."),
@@ -435,7 +437,7 @@ class CodingPlanLoopTest {
     }
 
     private fun outOfScopePlan(steps: Int, pathLength: Int): String = plan(*Array(steps) { s ->
-        step("GDSCRIPT", (0..2).map { f -> "x/" + "p".repeat(pathLength - 8) + "%02d%d.gd".format(s, f) }, "Change part $s", "Check part $s")
+        step("GDSCRIPT", (0..2).map { f -> "x/" + "p".repeat(pathLength - 8) + String.format(Locale.ROOT, "%02d%d.gd", s, f) }, "Change part $s", "Check part $s")
     })
 
     @Test
@@ -657,8 +659,9 @@ class CodingPlanLoopTest {
             "{\"schema\":\"continuum-coding-expert-plan\",\"version\":1,\"steps\":[{\"expert\":\"KOTLIN\",\"files\":[\"path/of/file\"]," +
             "\"action\":\"what changes\",\"check\":\"how it is verified\"}]}\n" +
             "Rules: 1 to 12 steps. Each step names one expert and 1 to 3 of that expert's files from the packages; no other files. " +
-            "Every file of the packages appears in a step. `action` says what changes, `check` says how the result is verified; " +
-            "both are one line of at most 300 characters and differ. Write them in the language of the owner's goal."
+            "Every file of the packages appears in a step. `action` names the concrete change, `check` how the result is verified " +
+            "(a command, a test or an observable result); each says it in at least 3 words, is one line of at most 300 characters, " +
+            "and the two differ. Write them in the language of the owner's goal."
         assertEquals(expected, CodingPlanPrompt.render(goal, split))
         assertTrue(LocalChatPromptBudget.acceptsCompleteTask(expected))
 
@@ -680,20 +683,136 @@ class CodingPlanLoopTest {
         assertNull(CodingPlanPrompt.render("g".repeat(CodingExpertBrief.MAX_GOAL_CHARS + 1), split))
         assertNull(CodingPlanPrompt.render("bell\u0007", split))
 
-        // A hundred packages do not fit the default budget: no prompt, instead of a list cut somewhere.
-        val big = CodingWorkSplitter.split(goal, (0 until 300).map { CodingOrderFile("tools/f%03d.py".format(it)) })
+        // A hundred packages cannot be covered by one plan of twelve steps: no prompt, whatever the budget (review
+        // finding: the loop could never end clean for more than 36 files).
+        val big = CodingWorkSplitter.split(goal, (0 until 300).map { CodingOrderFile(String.format(Locale.ROOT, "tools/f%03d.py", it)) })
         assertEquals(100, big.packages.size)
         assertNull(CodingPlanPrompt.render(goal, big))
-        val whole = CodingPlanPrompt.render(goal, big, maxChars = LocalChatPromptBudget.MAX_TASK_CHARACTERS)!!
-        assertTrue(whole.contains("- P100 PYTHON: tools/f297.py, tools/f298.py, tools/f299.py\n"))
+        assertNull(CodingPlanPrompt.render(goal, big, maxChars = LocalChatPromptBudget.MAX_TASK_CHARACTERS))
+        // The largest order one plan can cover still gets its whole prompt; the exact size is the border.
+        val full = CodingWorkSplitter.split(goal, (0 until 36).map { CodingOrderFile(String.format(Locale.ROOT, "tools/f%03d.py", it)) })
+        val whole = CodingPlanPrompt.render(goal, full)!!
+        assertTrue(whole.contains("- P12 PYTHON: tools/f033.py, tools/f034.py, tools/f035.py\n"))
         assertTrue(LocalChatPromptBudget.acceptsCompleteTask(whole))
-        // The exact size is the border.
-        assertEquals(whole, CodingPlanPrompt.render(goal, big, maxChars = whole.length))
-        assertNull(CodingPlanPrompt.render(goal, big, maxChars = whole.length - 1))
+        assertEquals(whole, CodingPlanPrompt.render(goal, full, maxChars = whole.length))
+        assertNull(CodingPlanPrompt.render(goal, full, maxChars = whole.length - 1))
 
         assertThrows(IllegalArgumentException::class.java) { CodingPlanPrompt.render(goal, split, maxChars = 0) }
         assertThrows(IllegalArgumentException::class.java) {
             CodingPlanPrompt.render(goal, split, maxChars = LocalChatPromptBudget.MAX_TASK_CHARACTERS + 1)
+        }
+    }
+
+    // ---------------------------------------------------------------- review findings of wave 2
+
+    @Test
+    fun aTrivialPlanIsNeverClean() {
+        // Formally complete, but it says nothing: before, this ended the loop as DONE_CLEAN with score 1.0.
+        val trivial = plan(step("GDSCRIPT", listOf("game/player.gd", "game/enemy.gd"), "x", "y"),
+            step("HTML", listOf("web/index.html"), "fix it", "ok"), step("CSS", listOf("web/site.css"), "Style", "looks good"))
+        val review = CodingPlanReviewer.review(CodingPlanCodec.decode(trivial)!!, split)
+        assertEquals(listOf(
+            CodingPlanFinding(CodingPlanFindingCode.VAGUE_ACTION, "Step 1: the action is too short; name the concrete change."),
+            CodingPlanFinding(CodingPlanFindingCode.VAGUE_CHECK, "Step 1: the check is too short; name a command, a test or an observable result."),
+            CodingPlanFinding(CodingPlanFindingCode.VAGUE_ACTION, "Step 2: the action is too short; name the concrete change."),
+            CodingPlanFinding(CodingPlanFindingCode.VAGUE_CHECK, "Step 2: the check is too short; name a command, a test or an observable result."),
+            CodingPlanFinding(CodingPlanFindingCode.VAGUE_ACTION, "Step 3: the action is too short; name the concrete change."),
+            CodingPlanFinding(CodingPlanFindingCode.VAGUE_CHECK, "Step 3: the check is too short; name a command, a test or an observable result.")
+        ), review.findings)
+        assertFalse(review.clean)
+        assertEquals(0, review.blocking)
+        val refinement = CodingPlanRefinement(split)
+        assertEquals(continueStatus, refinement.offer(trivial).status)
+        // The real plan then wins and ends the loop.
+        assertEquals(CodingPlanRefinement.Status.DONE_CLEAN, refinement.offer(clean).status)
+        // Three words with ten letters or digits are the least a text must say.
+        assertTrue(CodingPlanCodec.saysEnough("Run unit tests"))
+        assertTrue(CodingPlanCodec.saysEnough("node --check src/app.mjs"))
+        // Three words, but eight letters; „Run the test“ has exactly ten and passes – a minimum, not a judgement.
+        assertFalse(CodingPlanCodec.saysEnough("Run a test"))
+        assertTrue(CodingPlanCodec.saysEnough("Run the test"))
+        assertFalse(CodingPlanCodec.saysEnough("a b c d e f g"))
+        assertFalse(CodingPlanCodec.saysEnough("- - -"))
+    }
+
+    @Test
+    fun invisibleAndLineBreakingCharactersAreNoPartOfAPlanText() {
+        listOf("\u2028", "\u2029", "\u0085", "\u202e", "\u202a", "\u2066", "\u200b", "\u200f", "\u061c", "\ufeff", "\u009b")
+            .forEach { ch ->
+                assertNull(ch, CodingPlanCodec.decode(plan(step("CSS", listOf("web/site.css"), "Style the score$ch panel", "The panel matches the rest"))))
+                assertNull(ch, CodingPlanCodec.decode(plan(step("CSS", listOf("web/site.css"), "Style the score panel", "The panel$ch matches the rest"))))
+            }
+        // Letters of every script stay allowed.
+        assertNotNull(CodingPlanCodec.decode(plan(step("CSS", listOf("web/site.css"), "Ändere die Farbe der Anzeige", "\u0627\u062e\u062a\u0628\u0627\u0631 der Seite im Browser"))))
+    }
+
+    @Test
+    fun aLoopIsOnlyStartedWhereACleanEndIsReachableAndThereItIsReached() {
+        fun files(count: Int, extension: String = "py", directory: String = "tools") =
+            (0 until count).map { CodingOrderFile(String.format(Locale.ROOT, "%s/f%03d.%s", directory, it, extension)) }
+        val exactlyFull = CodingWorkSplitter.split(goal, files(36))
+        assertEquals(12, CodingPlanCodec.minimumSteps(exactlyFull))
+        assertTrue(CodingPlanCodec.fits(exactlyFull))
+        val oneMore = CodingWorkSplitter.split(goal, files(37))
+        assertEquals(13, CodingPlanCodec.minimumSteps(oneMore))
+        assertFalse(CodingPlanCodec.fits(oneMore))
+        assertNull(CodingPlanPrompt.render(goal, oneMore, maxChars = LocalChatPromptBudget.MAX_TASK_CHARACTERS))
+        assertThrows(IllegalArgumentException::class.java) { CodingPlanRefinement(oneMore) }
+        assertFalse(CodingPlanCodec.fits(CodingWorkSplitter.split(goal, emptyList())))
+        // Every expert needs its own steps: thirteen languages with one file each do not fit twelve steps.
+        val extensions = listOf("kt", "java", "js", "ts", "html", "css", "gd", "py", "sh", "json", "xml", "yml", "md")
+        val everyLanguage = CodingWorkSplitter.split(goal, extensions.map { CodingOrderFile("mix/file.$it") })
+        assertEquals(13, everyLanguage.languages.size)
+        assertFalse(CodingPlanCodec.fits(everyLanguage))
+        assertTrue(CodingPlanCodec.fits(CodingWorkSplitter.split(goal, extensions.drop(1).map { CodingOrderFile("mix/file.$it") })))
+
+        // For every order that fits, the plan "one step per three files of one expert" ends the loop clean in round 1.
+        val random = Random(36)
+        var checked = 0
+        repeat(400) { round ->
+            val order = ArrayList<CodingOrderFile>()
+            repeat(1 + random.nextInt(30)) { n ->
+                val ext = extensions[random.nextInt(extensions.size)]
+                order += CodingOrderFile(String.format(Locale.ROOT, "d%d/f%03d.%s", random.nextInt(4), n, ext))
+            }
+            val candidate = CodingWorkSplitter.split(goal, order)
+            if (!CodingPlanCodec.fits(candidate)) {
+                assertNull(CodingPlanPrompt.render(goal, candidate, maxChars = LocalChatPromptBudget.MAX_TASK_CHARACTERS))
+                return@repeat
+            }
+            val steps = candidate.files.groupBy { candidate.languageOf(it)!! }.flatMap { (language, paths) ->
+                paths.chunked(CodingPlanCodec.MAX_STEP_FILES).mapIndexed { index, chunk ->
+                    step(language.name, chunk, "Apply the goal to part ${index + 1} of the ${language.name} files",
+                        "Run the ${language.name} checks on part ${index + 1}")
+                }
+            }
+            assertTrue(steps.size <= CodingPlanCodec.MAX_STEPS)
+            assertEquals(CodingPlanCodec.minimumSteps(candidate), steps.size)
+            val refinement = CodingPlanRefinement(candidate)
+            val verdict = refinement.offer(plan(*steps.toTypedArray()))
+            assertEquals("round $round", CodingPlanRefinement.Status.DONE_CLEAN, verdict.status)
+            assertEquals(1, verdict.round)
+            assertNotNull(CodingPlanPrompt.render(goal, candidate, maxChars = LocalChatPromptBudget.MAX_TASK_CHARACTERS))
+            checked++
+        }
+        assertTrue("checked=$checked", checked >= 100)
+    }
+
+    @Test
+    fun theFingerprintAndThePackageIdsStayAsciiInEveryLocale() {
+        val saved = Locale.getDefault()
+        val reference = CodingPlanCodec.decode(clean)!!.fingerprint()
+        try {
+            for (tag in listOf("ar-EG", "ar", "ar-SA", "fa-IR", "hi-IN-u-nu-deva", "th-TH-u-nu-thai", "de-AT")) {
+                Locale.setDefault(Locale.forLanguageTag(tag))
+                assertEquals(tag, reference, CodingPlanCodec.decode(clean)!!.fingerprint())
+                val ids = CodingWorkSplitter.split(goal, (0 until 12).map { CodingOrderFile(String.format(Locale.ROOT, "tools/f%02d.py", it)) })
+                    .packages.map { it.id }
+                assertEquals(tag, listOf("P01", "P02", "P03", "P04"), ids)
+                assertNotNull(tag, CodingPlanPrompt.render(goal, split))
+            }
+        } finally {
+            Locale.setDefault(saved)
         }
     }
 }

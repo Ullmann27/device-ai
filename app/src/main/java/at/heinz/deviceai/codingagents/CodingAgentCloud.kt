@@ -61,7 +61,10 @@ interface CodingAgentCloud {
     fun deleteSession(sessionId: String)
 }
 
-/** What the app itself asks GitHub with the owner's token: facts for the confirmation and for the report. */
+/**
+ * What the app itself asks GitHub with the owner's token: facts for the confirmation and for the report, and – for
+ * the coding workshop – the file list and the beginning of a few files of the base commit. Read-only, always.
+ */
 interface CodingAgentGitHub {
     class Repository(val defaultBranch: String, val canPush: Boolean, val archived: Boolean)
     class PullRequest(val number: Int, val url: String, val draft: Boolean, val state: String, val merged: Boolean)
@@ -72,6 +75,18 @@ interface CodingAgentGitHub {
     fun branchHead(repository: String, branch: String, token: OwnerSecret): String?
     fun pullRequest(repository: String, headBranch: String, token: OwnerSecret): PullRequest?
     fun compare(repository: String, baseSha: String, headSha: String, token: OwnerSecret): Comparison
+
+    /**
+     * Every file path of commit [sha], for the coding workshop. Null when this client does not list files or the
+     * list is larger than it reads; a refusal of GitHub is a [CodingAgentException].
+     */
+    fun tree(repository: String, sha: String, token: OwnerSecret): CodingAgentRepositoryFiles? = null
+
+    /**
+     * The beginning of [path] at commit [sha] as text: at most [maxBytes] bytes, cut after the last full line when the
+     * file is longer. Null when the file does not exist or this client does not read files.
+     */
+    fun fileHead(repository: String, sha: String, path: String, token: OwnerSecret, maxBytes: Int): String? = null
 }
 
 /** The existing Claude account of the app: key, consent and the one monthly counter. Nothing is duplicated here. */

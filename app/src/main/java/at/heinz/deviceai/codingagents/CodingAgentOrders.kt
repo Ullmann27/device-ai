@@ -1,5 +1,6 @@
 package at.heinz.deviceai.codingagents
 
+import at.heinz.deviceai.ContinuumWorkerChatRouter
 import at.heinz.deviceai.cognitive.OwnerAppLookupIntent
 
 /** What a cloud coding agent can be asked to do. [label] is the owner-facing name. */
@@ -88,6 +89,31 @@ object CodingAgentOrderParser {
     private val SECURITY_NOUN = rx("sicherheitslück|schwachstell|sicherheitsproblem|sicherheitsfehler|angreifbar|verwundbar|" +
         "(?<![\\p{L}\\p{N}])sicherheit(?![\\p{L}\\p{N}])")
 
+    /**
+     * „Programmiere mir eine App für …“ – the owner's own words for the coding workshop, addressed to no one. Only the
+     * imperative of „programmieren“ or „entwickeln“ whose object is software, or a sentence that names a programming
+     * language. „Programmiere den Wecker“, „… die Heizung“, „… das Navi“, „… den Code der Alarmanlage“ are no software.
+     */
+    private val PROGRAM = rx("^(?:bitte\\s+)?(?:programmiere?|entwickle|entwickel)\\s+" +
+        "(?:(?:bitte|mal|doch|kurz|schnell|mir|uns|noch|endlich)\\s+)*(.+)$")
+    /** Heads of the object („Einkaufslisten-App“ → „app“) that name software. Not „Code“, „Bot“, „Szene“, „Routine“. */
+    private val SOFTWARE_WORDS = setOf("app", "apps", "programm", "programme", "programms", "skript", "skripte", "skripts",
+        "script", "scripte", "scripts", "software", "webseite", "webseiten", "website", "websites", "homepage", "homepages",
+        "webapp", "webapps", "webanwendung", "webanwendungen", "anwendung", "anwendungen", "seite", "seiten", "startseite",
+        "internetseite", "internetseiten", "unterseite", "unterseiten", "landingpage", "onlineshop", "webshop", "spiel", "spiele",
+        "game", "games", "level", "levels", "funktion", "funktionen", "methode", "methoden", "klasse", "klassen",
+        "bibliothek", "bibliotheken", "library", "libraries", "plugin", "plugins", "modul", "module", "komponente",
+        "komponenten", "quellcode", "algorithmus", "algorithmen", "parser", "api", "apis", "schnittstelle", "schnittstellen",
+        "test", "tests", "unittest", "unittests", "datenbank", "datenbanken", "server", "webserver", "backend", "frontend",
+        "oberfläche", "benutzeroberfläche", "gui", "tool", "tools", "widget", "widgets", "shader", "chatbot", "chatbots",
+        "taschenrechner")
+    /** A software word right after one of these is the purpose, not the object: „einen Timer für das Spiel“. */
+    private val PREPOSITIONS = setOf("für", "zu", "zum", "zur", "bei", "beim", "vom", "von", "im", "am", "an", "auf", "über",
+        "nach", "mit", "ohne", "gegen", "aus", "in", "ins", "fürs", "ans", "aufs")
+    private val LANGUAGE = rx("(?<![\\p{L}\\p{N}])(?:kotlin|java|javascript|typescript|html5?|css3?|gdscript|godot[0-9]?|" +
+        "python[0-9]?|node\\.?js)(?![\\p{L}])")
+    private val ENDS_NEGATED = rx("(?<![\\p{L}\\p{N}])(?:nicht|nie|niemals)$")
+
     private val REPO_MARKER = rx("(?<![\\p{L}\\p{N}])(?:im|in|ins|vom|von|für|des|aus|am|an)\\s+(?:(?:das|dem|den|der)\\s+)?(?:github[- ])?" +
         "(?:repo|repository|repositorium|projekt|projekts)\\s+([A-Za-z0-9][A-Za-z0-9._/-]*)")
     private val REPO_URL = rx("github\\.com/([A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9._-]+)")
@@ -108,7 +134,7 @@ object CodingAgentOrderParser {
             ?: SHALL.matchEntire(text)?.let { Triple(it.groupValues[1], it.groupValues[2], false) }
             ?: ADDRESSED.matchEntire(text)?.let { Triple(it.groupValues[1], it.groupValues[2], false) }
             ?: ADDRESSED_PLAIN.matchEntire(text)?.let { Triple(it.groupValues[1], it.groupValues[2], true) }
-            ?: return null
+            ?: return program(text, spoken, allowed)
         val explicit = said.lowercase() !in setOf("agent", "agenten")
         val task = rawTask.trim().replace(Regex("(?i)^bitte\\s+"), "").trimEnd('.', '!', ' ').trim()
         if (task.isEmpty() || NEGATED.containsMatchIn(task)) return null
@@ -123,6 +149,30 @@ object CodingAgentOrderParser {
         // The bare word „Agent“ is the local team unless an allowed repository is named with it.
         if (!explicit && choice !is CodingAgentRepoChoice.Named) return null
         return CodingAgentCommand.Order(kind(task), choice, task)
+    }
+
+    /**
+     * The bare order („Programmiere mir …“). The whole sentence is the owner's order. A repository counts only when it
+     * is named with a preposition („in device-ai“); otherwise the only allowed one is proposed or the owner is asked.
+     */
+    private fun program(text: String, spoken: String, allowed: List<String>): CodingAgentCommand? {
+        val match = PROGRAM.matchEntire(text) ?: return null
+        // „Jarvis, programmiere …“ is the M8 worker's sentence (ContinuumWorkerChatRouter): it keeps that route.
+        if (ContinuumWorkerChatRouter.parse(spoken.trim()) != null) return null
+        val rest = match.groupValues[1].trim()
+        val task = text.trimEnd('.', '!', ' ').trim()
+        if (rest.isEmpty() || NEGATED.containsMatchIn(rest) || ENDS_NEGATED.containsMatchIn(task)) return null
+        if (!namesSoftware(rest.substringBefore(',')) && !LANGUAGE.containsMatchIn(task)) return null
+        return CodingAgentCommand.Order(kind(task), resolve(task, allowed, requireLocative = true), task)
+    }
+
+    /** True when a word of [objectPart] is software and not only the purpose of something else. */
+    private fun namesSoftware(objectPart: String): Boolean {
+        val words = objectPart.split(Regex("\\s+")).map { it.trim('.', ',', ';', ':', '!', '„', '“', '"', '(', ')').lowercase() }
+        return words.indices.any { index ->
+            words[index].substringAfterLast('-') in SOFTWARE_WORDS &&
+                (1..2).none { back -> index - back >= 0 && words[index - back] in PREPOSITIONS }
+        }
     }
 
     fun kind(task: String): CodingAgentTaskKind =

@@ -68,28 +68,41 @@ data class CodingStyleFingerprint(
             }
         }
 
-    /** Columns of one indentation step when the code is indented with spaces and the step is clear. */
+    /**
+     * Columns of one indentation step when the code is indented with spaces and the step is clear: the step with the
+     * most votes, and only when it holds at least [INDENT_SHARE] of all votes. A plurality without such a majority
+     * (two projects with different steps, aligned continuation lines) is "not clear", never a guess.
+     */
     val indentWidth: Int?
         get() {
             if (indentKind != CodingIndentKind.SPACES) return null
             // Most votes win; with equal votes the smaller step.
             val best = (1..MAX_INDENT_WIDTH).maxByOrNull { indentWidthVotes[it].toLong() * 16 - it } ?: return null
-            return best.takeIf { indentWidthVotes[it] >= MIN_VOTES }
+            val votes = indentWidthVotes[best].toLong()
+            val total = indentWidthVotes.sumOf { it.toLong() }
+            return best.takeIf { votes >= MIN_VOTES && votes >= total * INDENT_SHARE }
         }
 
-    /** The column 95 % of the measured lines stay within; null without lines. */
+    /**
+     * The column 95 % of the measured lines stay within; null without lines, and null when that column lies beyond
+     * the histogram ([HISTOGRAM_COLUMNS]) – then it is not known, and [longLines] says so.
+     */
     val columnsP95: Int?
         get() {
             val total = columnHistogram.sumOf { it.toLong() }
             if (total == 0L) return null
             val needed = (total * 95 + 99) / 100
             var seen = 0L
-            for (columns in columnHistogram.indices) {
+            for (columns in 0 until HISTOGRAM_COLUMNS) {
                 seen += columnHistogram[columns]
-                if (seen >= needed) return if (columns == HISTOGRAM_COLUMNS) maxColumns else columns
+                if (seen >= needed) return columns
             }
-            return maxColumns
+            return null
         }
+
+    /** More than 5 % of the measured lines are longer than [HISTOGRAM_COLUMNS] columns. */
+    val longLines: Boolean
+        get() = columnHistogram.sumOf { it.toLong() } > 0L && columnsP95 == null
 
     val braceStyle: CodingBraceStyle
         get() {
@@ -200,12 +213,14 @@ data class CodingStyleFingerprint(
         out += "Measured style of the existing ${language.label} code ($files file(s), $lines lines):"
         when (indentKind) {
             CodingIndentKind.TABS -> out += "- Indentation: tabs."
-            CodingIndentKind.SPACES -> out += indentWidth?.let { "- Indentation: $it spaces, no tabs." }
+            CodingIndentKind.SPACES -> out += indentWidth?.let { "- Indentation: $it " + (if (it == 1) "space" else "spaces") + ", no tabs." }
                 ?: "- Indentation: spaces (step width not clear; copy the surrounding lines)."
             CodingIndentKind.MIXED -> out += "- Indentation: tabs and spaces are both in use; copy the file you edit exactly."
             CodingIndentKind.UNKNOWN -> Unit
         }
         columnsP95?.let { out += "- Line length: 95 % of the lines stay within $it columns (longest: $maxColumns)." }
+        if (longLines) out += "- Line length: more than 5 % of the lines are longer than $HISTOGRAM_COLUMNS columns " +
+            "(longest: $maxColumns); keep the length of the lines around your change."
         when (braceStyle) {
             CodingBraceStyle.SAME_LINE -> out += "- Braces: the opening brace ends the line that starts the block."
             CodingBraceStyle.NEXT_LINE -> out += "- Braces: the opening brace stands on its own line."
@@ -240,6 +255,8 @@ data class CodingStyleFingerprint(
         const val MIN_VOTES = 3
         const val CLEAR_SHARE = 0.9
         const val NAME_SHARE = 0.75
+        /** The indentation step must hold this share of all step votes. */
+        const val INDENT_SHARE = 0.6
         const val QUOTE_SHARE = 0.8
         const val COMMENT_SHARE = 0.7
         const val DEFAULT_DESCRIPTION_CHARS = 900
@@ -411,6 +428,9 @@ internal class CodingStyleMeter(private val expert: CodingExpert) {
         var lf = 0; var crlf = 0
         var trailing = 0
         var previousSpaceIndent = -1
+        // Kotlin: a @Composable function is named UpperCamelCase by the Compose convention; it says nothing about
+        // how the project names its other functions. The annotation may stand on the lines before `fun`.
+        var composablePending = false
         val lineCount = minOf(rawLines.size, CodingStyleFingerprint.MAX_LINES)
         if (rawLines.size > CodingStyleFingerprint.MAX_LINES) truncated = true
 
@@ -464,7 +484,9 @@ internal class CodingStyleMeter(private val expert: CodingExpert) {
                     else if (last.isLetterOrDigit() || last == ')' || last == ']' || last == '\'' || last == '"' || last == '`' || last == '_') noSemicolon++
                 }
             }
-            collectNames(code, trimmed, ::vote)
+            val composable = language == CodingLanguage.KOTLIN && (composablePending || trimmed.contains("@Composable"))
+            collectNames(code, trimmed, ::vote, skipFunctions = composable)
+            composablePending = composable && trimmed.startsWith("@") && !KOTLIN_FUN_KEYWORD.containsMatchIn(trimmed)
         }
 
         var german = 0; var english = 0; var other = 0
@@ -497,13 +519,13 @@ internal class CodingStyleMeter(private val expert: CodingExpert) {
         )
     }
 
-    private fun collectNames(code: String, trimmed: String, vote: (CodingNameKind, String) -> Unit) {
+    private fun collectNames(code: String, trimmed: String, vote: (CodingNameKind, String) -> Unit, skipFunctions: Boolean = false) {
         fun all(pattern: Regex, kind: CodingNameKind, skip: (MatchResult) -> Boolean = { false }) {
             for (match in pattern.findAll(code)) if (!skip(match)) vote(kind, match.groupValues[1])
         }
         when (language) {
             CodingLanguage.KOTLIN -> {
-                all(KOTLIN_FUN, CodingNameKind.FUNCTION)
+                if (!skipFunctions) all(KOTLIN_FUN, CodingNameKind.FUNCTION)
                 all(KOTLIN_CONST, CodingNameKind.CONSTANT)
                 all(KOTLIN_VAL, CodingNameKind.VARIABLE) { precededByConst(code, it.range.first) }
                 all(KOTLIN_TYPE, CodingNameKind.TYPE)
@@ -557,6 +579,7 @@ internal class CodingStyleMeter(private val expert: CodingExpert) {
     private companion object {
         val STATEMENT_START = Regex("^(?:const|let|var|return|import|throw)\\b")
 
+        val KOTLIN_FUN_KEYWORD = Regex("\\bfun\\b")
         val KOTLIN_FUN = Regex("\\bfun\\s+(?:<[^>]{0,80}>\\s*)?(?:[A-Za-z_][\\w.<>?, ]{0,80}\\.)?([A-Za-z_]\\w*)\\s*\\(")
         val KOTLIN_CONST = Regex("\\bconst\\s+val\\s+([A-Za-z_]\\w*)")
         val KOTLIN_VAL = Regex("\\b(?:val|var)\\s+([A-Za-z_]\\w*)")
