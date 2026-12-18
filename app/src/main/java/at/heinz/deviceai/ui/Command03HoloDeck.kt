@@ -423,6 +423,12 @@ class Command03HoloDeck(open: Boolean = true) {
     private var video: Video? = null
     /** The standing instrument of an area lane (navigation, computer); it stands behind an answer's own large display. */
     private var panel: JSONObject? = null
+    /**
+     * The window of a running computer task (kind "computer"). It stands in front of another area's instrument, which
+     * waits behind it and comes back when the window leaves: the page confirms the task's live picture as visible
+     * before every input, and a covered picture stops the task at once.
+     */
+    private var desk: JSONObject? = null
     var revision = 0L; private set
 
     @get:Synchronized val isOpen: Boolean get() = open
@@ -539,10 +545,17 @@ class Command03HoloDeck(open: Boolean = true) {
     /**
      * The standing instrument of an area lane: a display of kind "navigation" or "computer" (holo-deck.js), or null
      * to take it away. It is shown on the large screen while no answer brings its own large display or hologram.
+     * A computer window stands in front of another area's instrument, which comes back after it; null takes away only
+     * that instrument, never the window of a running computer task (it leaves with [clearPanel]).
      * @return true when it changed.
      */
     @Synchronized fun panel(next: JSONObject?): Boolean {
         val bounded = next?.takeIf { it.optString("kind") in PANEL_KINDS }?.let { JSONObject(it.toString()) }
+        if (bounded?.optString("kind") == COMPUTER) {
+            if (bounded.toString() == desk?.toString()) return false
+            desk = bounded; revision++
+            return true
+        }
         if (bounded?.toString() == panel?.toString()) return false
         panel = bounded; revision++
         return true
@@ -550,6 +563,11 @@ class Command03HoloDeck(open: Boolean = true) {
 
     /** Takes the standing instrument away only when it is of [kind]; another area's instrument stays. */
     @Synchronized fun clearPanel(kind: String): Boolean {
+        if (kind == COMPUTER) {
+            if (desk == null) return false
+            desk = null; revision++
+            return true
+        }
         if (panel?.optString("kind") != kind) return false
         panel = null; revision++
         return true
@@ -570,8 +588,7 @@ class Command03HoloDeck(open: Boolean = true) {
         // and a covered picture stops the task at once. So it takes the large screen from a hologram that only stands
         // from an earlier turn; that hologram comes back when the window leaves. This answer's own displays and steps
         // still stand in front of it.
-        if (panel?.optString("kind") == COMPUTER && scene.big != null && scene.big === standing && scene.acts.isEmpty())
-            scene.big = null
+        if (desk != null && scene.big != null && scene.big === standing && scene.acts.isEmpty()) scene.big = null
         val displays = JSONArray()
         Command03HoloScript.SLOTS.forEach { slot -> scene.displays[slot]?.let { displays.put(display(it)) } }
         val queue = JSONArray()
@@ -583,7 +600,7 @@ class Command03HoloDeck(open: Boolean = true) {
             })
         }
         val film = video
-        val instrument = panel
+        val instrument = desk ?: panel
         return JSONObject().put("revision", revision).put("open", open)
             .put("mode", when {
                 film != null -> "cinema"

@@ -128,7 +128,30 @@ class DeskPanelTest {
         assertEquals("computer", big.getString("kind"))
         assertTrue(big.getBoolean("standing"))
         assertTrue(deck.clearPanel(DeskPanel.KIND))
-        assertTrue(deck.snapshot("s").isNull("big"))
+        // Gegenprüfung: the navigation display waited behind the window and stands again (before, it was gone for good).
+        assertEquals("navigation", deck.snapshot("s").getJSONObject("big").getString("kind"))
         assertFalse(deck.clearPanel(DeskPanel.KIND))
+        assertTrue(deck.panel(null))
+        assertTrue(deck.snapshot("s").isNull("big"))
+    }
+
+    @Test fun anotherAreasInstrumentNeitherReplacesNorRemovesTheWindowOfARunningTask() {
+        // Gegenprüfung: the navigation lane offers its display again on every guidance update and ends with panel(null).
+        // Both replaced or removed the window of a running computer task; its live picture was then covered, reported
+        // hidden, and the task stopped without a word.
+        val deck = Command03HoloDeck()
+        fun navigation(eta: String) = JSONObject().put("kind", "navigation").put("title", "Navigation").put("note", eta)
+        assertTrue(deck.panel(navigation("12 min")))
+        assertTrue(deck.panel(DeskPanel.display("Beispiel-App", DeskStatus.LIVE)))
+        assertTrue(deck.panel(navigation("11 min")))
+        assertEquals("computer", deck.snapshot("s").getJSONObject("big").getString("kind"))
+        assertTrue(deck.panel(null))
+        assertEquals("computer", deck.snapshot("s").getJSONObject("big").getString("kind"))
+        assertTrue(deck.panel(navigation("10 min")))
+        assertEquals("big", deck.snapshot("s").getString("mode"))
+        assertTrue(deck.clearPanel(DeskPanel.KIND))
+        val back = deck.snapshot("s").getJSONObject("big")
+        assertEquals("navigation", back.getString("kind"))
+        assertEquals("10 min", back.getString("note"))
     }
 }
