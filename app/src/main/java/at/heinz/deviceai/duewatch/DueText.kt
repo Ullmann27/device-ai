@@ -113,23 +113,27 @@ internal object DueText {
     /**
      * The spoken result with its displays: the earliest safe day, at most one later day with its condition, the board
      * with the calculation, the hint that this is no legal advice (spoken on [firstOfSession], shown always) and the
-     * question about the calendar. A last day that has passed gets sentence J and no calendar question.
+     * question about the calendar – or [closing] instead of it (the list is full, nothing was stored). A last day that
+     * has passed gets sentence J and no calendar question.
      */
-    fun result(r: DueResult, delivery: DueDelivery, today: LocalDate, firstOfSession: Boolean): String {
+    fun result(r: DueResult, delivery: DueDelivery, today: LocalDate, firstOfSession: Boolean, closing: String? = null): String {
         val days = ChronoUnit.DAYS.between(today, r.lastDay)
         val vorfrist = AustrianDeadlines.vorfrist(r.lastDay, today)
         val displays = displays(r, delivery, today, vorfrist)
         val lines = ArrayList<String>()
         if (days < 0) {
+            // Every display stands before a sentence of its own, so the voice brings it (none waits for the end).
             lines += "Nach meiner Rechnung war der letzte Tag schon am " + SpokenDates.spoken(r.lastDay, today) +
                 ". Prüf bitte das Datum – vielleicht habe ich es falsch verstanden."
             lines += displays[0]
             lines += "Ob noch etwas geht, kann dir nur ein Anwalt oder die Stelle sagen, die das Schreiben geschickt hat."
             lines += displays[1]
-            lines += "Den Rechenweg siehst du auf der Tafel."
             lines += displays[2]
-            if (firstOfSession) lines += NO_ADVICE
-            if (today.isAfter(G13_AFTER)) lines += G13
+            val tail = ArrayList<String>()
+            tail += "Den Rechenweg siehst du auf der Tafel."
+            if (firstOfSession) tail += NO_ADVICE
+            if (today.isAfter(G13_AFTER)) tail += G13
+            lines += tail.joinToString(" ")
             return lines.joinToString("\n")
         }
         lines += "Dein letzter sicherer Tag ist " + lastDayWords(r.lastDay, today) + "."
@@ -141,10 +145,53 @@ internal object DueText {
         val tail = ArrayList<String>()
         if (firstOfSession) tail += NO_ADVICE
         if (today.isAfter(G13_AFTER)) tail += G13
-        tail += "Soll ich den ${SpokenDates.dayAndMonth(r.lastDay)} in deinen Kalender eintragen?"
+        tail += closing ?: askCalendar(r.lastDay)
         lines += tail.joinToString(" ")
         return lines.joinToString("\n")
     }
+
+    /** „Soll ich den 4. Jänner in deinen Kalender eintragen?“ */
+    fun askCalendar(day: LocalDate): String = "Soll ich den ${SpokenDates.dayAndMonth(day)} in deinen Kalender eintragen?"
+
+    /** Before a result that joins the facts said earlier in this conversation. */
+    const val JOINED = "Zum Schreiben von vorhin: "
+
+    /** § 5.4 Nr 5 (F3, § 125 Abs 3 ZPO): a fixed day is taken as it is, never moved; shown as „fester Tag laut Schreiben“. */
+    fun fixedNoted(e: DueEntry, today: LocalDate, closing: String? = null): String {
+        val days = ChronoUnit.DAYS.between(today, e.due)
+        val lines = ArrayList<String>()
+        lines += "Notiert: " + named(e) + " bis " + SpokenDates.spoken(e.due, today) + " – " + SpokenDates.distance(e.due, today) + "."
+        lines += stat("Letzter Tag", daysValue(days), "fester Tag laut Schreiben, " + SpokenDates.short(e.due))
+        lines += "Den Tag nehme ich, wie er im Schreiben steht – verschoben oder gerechnet habe ich nichts. " +
+            (closing ?: askCalendar(e.due))
+        return lines.joinToString("\n")
+    }
+
+    /** The day of service cannot lie ahead (except the first day of a pick-up period). */
+    fun dayAhead(date: LocalDate, today: LocalDate, delivery: DueDelivery): String =
+        SpokenDates.spoken(date, today) + " liegt noch vor uns. " + askDay(delivery)
+
+    const val CASE_DROPPED = "Gut, dann rechne ich jetzt nicht."
+    const val GONE = "Den Eintrag finde ich nicht mehr in meiner Liste."
+    const val DROPPED = "Gut, dann lasse ich es."
+    const val NOT_SAVED = "Speichern ging gerade nicht – in meiner Liste steht es nicht. Versuch es bitte gleich noch einmal."
+    const val NO_VORFRIST = "Gut, kein Vorfrist-Eintrag."
+
+    /** „Rechne die Frist neu“: the questions again; the new result replaces the old entry. */
+    fun recalcStart(e: DueEntry): String = "Gut, ich rechne die " + named(e) + " neu. " + ASK_DELIVERY
+
+    /** The old entry was replaced; its calendar entry stays where it is. */
+    fun replaced(hadCalendar: Boolean): String = "Die alte Rechnung habe ich ersetzt." +
+        if (hadCalendar) " Den alten Kalendereintrag lösche ich nicht – den löschst du dort selbst." else ""
+
+    /** „Steht der Rekurs im Kalender?“ when the editor was never opened for it. */
+    fun calendarNever(e: DueEntry): String = "Für " + (if (e.kind == DueKind.DEADLINE) "die " + named(e) else "‚${e.title}‘") +
+        " habe ich den Kalender noch nicht geöffnet. " +
+        (if (e.kind == DueKind.DEADLINE) askCalendar(e.due) else "Soll ich es in deinen Kalender eintragen?")
+
+    /** The pick-up noted after the key hint of a yellow slip. */
+    fun pickupNoted(title: String, day: LocalDate, today: LocalDate): String =
+        "Notiert: " + planDay(day, null, today) + " – " + title + ". " + AFTER_PICKUP
 
     /** „Montag, der 4. Jänner – in 17 Tagen“, „heute, Freitag, 18. Dezember“. */
     private fun lastDayWords(day: LocalDate, today: LocalDate): String = when (ChronoUnit.DAYS.between(today, day)) {
@@ -337,6 +384,7 @@ internal object DueText {
     const val RECURRING_OPEN = "Der Kalender ist offen. Stell dort die Wiederholung ein und tipp auf Speichern – " +
         "eingetragen ist erst dann etwas."
     const val RECURRING_NO = "Gut, dann lasse ich es."
+    const val RECURRING_FAILED = "Ich konnte den Kalender nicht öffnen."
 
     // § 4 D–G: list, keeping, calculation.
     const val EMPTY = "Es laufen keine Fristen und du hast nichts vorgemerkt."
@@ -363,19 +411,22 @@ internal object DueText {
         val number = stat(if (next.kind == DueKind.DEADLINE) "Nächste Frist" else "Nächstes Vorhaben",
             daysValue(ChronoUnit.DAYS.between(today, next.due)), shortTitle(next) + ", " + SpokenDates.short(next.due).dropLast(4))
         val points = open.take(5).map { (SpokenDates.dotted(it.due) + (it.time?.let { t -> " " + hhmm(t) } ?: "")) to shortTitle(it) }
+        // Every display stands before a sentence of its own: the board with „Alle siehst du …“, the number and the time
+        // line with the first item – none waits for the end of the answer.
         val lines = ArrayList<String>()
-        lines += "Du hast $head: $spoken."
+        lines += "Du hast $head."
+        if (open.size > 5) {
+            lines += board(open.take(MAX_BOARD_LINES).map { boardLine(it, today) }, "Fristen und Vorhaben")
+            lines += "Alle siehst du auf der Tafel."
+        }
         lines += number
         lines += timeline("Fristen und Vorhaben", points)
-        if (open.size > 5) {
-            lines += "Alle siehst du auf der Tafel."
-            lines += board(open.take(MAX_BOARD_LINES).map { boardLine(it, today) }, "Fristen und Vorhaben")
-        }
+        lines += (if (open.size > 3) "Die nächsten: " else "") + spoken.replaceFirstChar { it.titlecase(Locale.GERMAN) } + "."
         return lines.joinToString("\n")
     }
 
     private fun boardLine(e: DueEntry, today: LocalDate): String =
-        bounded(SpokenDates.short(e.due) + " · " + (if (e.kind == DueKind.DEADLINE) "Frist " else "") + shortTitle(e) + " · " +
+        bounded(SpokenDates.short(e.due) + " · " + (if (e.kind == DueKind.DEADLINE) shortNamed(e) else shortTitle(e)) + " · " +
             countdown(e, today), MAX_LINE)
 
     private fun countdown(e: DueEntry, today: LocalDate): String {
@@ -390,10 +441,19 @@ internal object DueText {
 
     private fun shortTitle(e: DueEntry): String = bounded(sanitize(e.title), 40)
 
+    /** A deadline without the name of a remedy is just „Frist“ – never „Frist Frist“. */
+    private fun untitled(e: DueEntry): Boolean = e.kind == DueKind.DEADLINE && e.title.trim().equals("Frist", ignoreCase = true)
+
+    /** „Frist Rekurs“, or „Frist“ alone (spoken). */
+    private fun named(e: DueEntry): String = if (untitled(e)) "Frist" else "Frist ${e.title}"
+
+    /** „Frist Rekurs“, or „Frist“ alone (a display or card line). */
+    private fun shortNamed(e: DueEntry): String = if (untitled(e)) "Frist" else "Frist " + shortTitle(e)
+
     /** „Rekurs bis Montag, 4. Jänner – in 17 Tagen“, „die Vignette am Freitag, 25. Dezember um 9 Uhr“. */
     fun item(e: DueEntry, today: LocalDate): String = if (e.kind == DueKind.DEADLINE) {
-        if (e.due.isBefore(today)) "Frist ${e.title}, schon vorbei seit " + SpokenDates.spoken(e.due, today)
-        else "Frist ${e.title} bis " + SpokenDates.spoken(e.due, today) + " – " + SpokenDates.distance(e.due, today)
+        if (e.due.isBefore(today)) named(e) + ", schon vorbei seit " + SpokenDates.spoken(e.due, today)
+        else named(e) + " bis " + SpokenDates.spoken(e.due, today) + " – " + SpokenDates.distance(e.due, today)
     } else {
         e.title + " am " + planDay(e.due, e.time, today)
     }
@@ -413,8 +473,10 @@ internal object DueText {
     const val NOT_REMOVED = "Gut, ich lösche nichts."
     const val LIST_FULL = "Meine Liste ist voll (100 offene Einträge). Hak erst etwas ab."
 
-    fun moved(e: DueEntry, today: LocalDate): String = "Verschoben: ${e.title} auf " + planDay(e.due, e.time, today) + "." +
-        if (e.calendar != DueCalendarState.NONE) " Den Kalendereintrag verschiebe ich nicht – den änderst du dort selbst." else ""
+    /** [hadCalendar]: the plan had a calendar entry before it was moved – that one stays where it is. */
+    fun moved(e: DueEntry, today: LocalDate, hadCalendar: Boolean): String = "Verschoben: ${e.title} auf " +
+        planDay(e.due, e.time, today) + "." +
+        if (hadCalendar) " Den Kalendereintrag verschiebe ich nicht – den änderst du dort selbst." else ""
 
     fun notFound(ref: String, kind: DueKind?): String = when (kind) {
         DueKind.DEADLINE -> "Eine Frist ‚$ref‘ habe ich nicht in meiner Liste."
@@ -435,7 +497,7 @@ internal object DueText {
     fun explain(e: DueEntry, today: LocalDate): String {
         if (!e.computed) return G14
         val lines = ArrayList<String>()
-        lines += "So habe ich die Frist ${e.title} gerechnet."
+        lines += "So habe ich die " + named(e) + " gerechnet."
         lines += board(e.steps)
         val tail = ArrayList<String>()
         tail += POST
@@ -467,7 +529,7 @@ internal object DueText {
         val tomorrowPlans = plans.filter { it.due != today }
         if (todayPlans.isNotEmpty()) parts += "Vorgenommen für heute: " + todayPlans.take(3).joinToString(", ") { it.title } + "."
         if (tomorrowPlans.isNotEmpty()) parts += "Für morgen: " + tomorrowPlans.take(3).joinToString(", ") { it.title } + "."
-        val cards = deadlines.map { "Frist ${shortTitle(it)} · ${SpokenDates.short(it.due).dropLast(4)} · ${countdown(it, today)}" } +
+        val cards = deadlines.map { "${shortNamed(it)} · ${SpokenDates.short(it.due).dropLast(4)} · ${countdown(it, today)}" } +
             todayPlans.map { "Heute: ${shortTitle(it)}" } + tomorrowPlans.map { "Morgen: ${shortTitle(it)}" }
         return parts.joinToString(" ") to cards.take(4)
     }
@@ -505,11 +567,13 @@ internal object DueText {
         val open = entries.filter { !it.done }.sortedWith(compareBy({ it.due }, { it.time ?: LocalTime.MIN }))
         open.firstOrNull { it.kind == DueKind.DEADLINE && ChronoUnit.DAYS.between(today, it.due) in 0L..3L }?.let { e ->
             val days = ChronoUnit.DAYS.between(today, e.due)
+            val name = if (untitled(e)) "die Frist" else "die Frist ‚${shortTitle(e)}‘"
+            val subject = name.replaceFirstChar { it.titlecase(Locale.GERMAN) }
             val text = when (days) {
-                0L -> "Übrigens: Heute endet die Frist ‚${shortTitle(e)}‘."
-                1L -> "Übrigens: Die Frist ‚${shortTitle(e)}‘ endet morgen, am ${SpokenDates.spoken(e.due, today)}."
-                2L -> "Übrigens: Die Frist ‚${shortTitle(e)}‘ endet übermorgen, am ${SpokenDates.spoken(e.due, today)}."
-                else -> "Übrigens: Die Frist ‚${shortTitle(e)}‘ endet in $days Tagen, am ${SpokenDates.spoken(e.due, today)}."
+                0L -> "Übrigens: Heute endet $name."
+                1L -> "Übrigens: $subject endet morgen, am ${SpokenDates.spoken(e.due, today)}."
+                2L -> "Übrigens: $subject endet übermorgen, am ${SpokenDates.spoken(e.due, today)}."
+                else -> "Übrigens: $subject endet in $days Tagen, am ${SpokenDates.spoken(e.due, today)}."
             }
             return OwnerSuggestion(OwnerSuggestionKind.DUE_SOON, text, subject = "${e.id}:$today")
         }
@@ -538,7 +602,11 @@ internal object DueText {
     /** The description: the calculation, the post, no legal advice, the rules' date and the marker. */
     fun calendarDescription(e: DueEntry, marker: String): String {
         val lines = ArrayList<String>()
-        if (e.kind == DueKind.DEADLINE) {
+        if (e.kind == DueKind.DEADLINE && !e.computed) {
+            lines += "Fester Tag laut Schreiben: " + SpokenDates.short(e.due)
+            lines += POST
+            lines += "Vorgemerkt mit Continuum, nicht berechnet, $NO_ADVICE_SHOWN."
+        } else if (e.kind == DueKind.DEADLINE) {
             lines += "Letzter sicherer Tag: " + SpokenDates.short(e.due)
             e.later?.let { lines += "Später nur " + (e.laterIf ?: "unter einer Bedingung").removePrefix("nur ") + ": " + SpokenDates.short(it) }
             e.steps.filter { !it.startsWith("#") }.forEach { lines += it.removePrefix("=") }

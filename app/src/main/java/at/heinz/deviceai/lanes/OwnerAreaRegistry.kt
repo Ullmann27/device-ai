@@ -13,5 +13,6 @@ internal object OwnerAreaRegistry {
         add(at.heinz.deviceai.media.hub.OwnerMediaLane(host))
         add(at.heinz.deviceai.worldview.OwnerWorldLane(host))
         add(at.heinz.deviceai.car.OwnerCarLane(host))
+        add(at.heinz.deviceai.duewatch.OwnerDueLane(host))
     }
 }

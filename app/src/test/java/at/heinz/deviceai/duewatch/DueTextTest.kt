@@ -42,6 +42,8 @@ class DueTextTest {
         assertFalse(answer, parsed.text.contains("[["))
         assertFalse(answer, parsed.text.contains("]]"))
         assertTrue("no display before the first sentence: $answer", parsed.cues.all { it.relative > 0.0 })
+        // A sentence follows every display: the voice brings it, none waits for the end of the answer.
+        assertTrue("a sentence after every display: $answer", parsed.cues.all { it.anchor.isNotBlank() })
         assertTrue(parsed.cues.size <= 3)
         for (line in answer.lines().filter { it.startsWith("[[") }) {
             assertTrue(line, line.endsWith("]]"))
@@ -154,10 +156,15 @@ class DueTextTest {
                 title = if (i % 2 == 0) "Rekurs" else "die Vignette", due = today.plusDays(3L + i))
         }
         val answer = DueText.list(entries, today, DueFilter.ALL)
-        assertEquals(listOf("D2", "D3", "TAFEL"), checkedSlots(answer))
+        assertEquals(listOf("TAFEL", "D2", "D3"), checkedSlots(answer))
         val spoken = Command03HoloScript.parse(answer).text
-        assertTrue(spoken, spoken.startsWith("Du hast vier Fristen und drei Vorhaben: Frist Rekurs bis Montag, 21. Dezember – in 3 Tagen"))
-        assertTrue(spoken, spoken.contains("und vier weitere."))
+        assertTrue(spoken, spoken.startsWith("Du hast vier Fristen und drei Vorhaben.\nAlle siehst du auf der Tafel.\n" +
+            "Die nächsten: Frist Rekurs bis Montag, 21. Dezember – in 3 Tagen, die Vignette am Dienstag, 22. Dezember"))
+        assertTrue(spoken, spoken.endsWith("und vier weitere."))
+        // Up to three: no board, the items follow the displays.
+        val three = Command03HoloScript.parse(DueText.list(entries.take(2), today, DueFilter.ALL)).text
+        assertEquals("Du hast eine Frist und ein Vorhaben.\nFrist Rekurs bis Montag, 21. Dezember – in 3 Tagen, " +
+            "die Vignette am Dienstag, 22. Dezember.", three)
         assertEquals(DueText.EMPTY, DueText.list(emptyList(), today, DueFilter.ALL))
         assertEquals(DueText.EMPTY_PLANS, DueText.list(emptyList(), today, DueFilter.PLANS))
     }

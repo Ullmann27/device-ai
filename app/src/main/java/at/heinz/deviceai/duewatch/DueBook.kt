@@ -124,6 +124,24 @@ internal class DueBook(private val store: DueStore, private val today: () -> Loc
         return AddResult.Added(stored)
     }
 
+    /**
+     * „Rechne die Frist neu“: [entry] takes the place of [id] in one write (the old one goes, the new one keeps its own
+     * id and marker, so the old calendar entry is never taken for the new one).
+     */
+    fun replace(id: String, entry: DueEntry): AddResult {
+        if (broken) return AddResult.Broken
+        val rest = entries.filter { it.id != id }
+        if (rest.count { !it.done } >= MAX_OPEN) return AddResult.Full
+        val fresh = if (rest.any { it.id == entry.id } || entry.id == id) entry.copy(id = newId(entries)) else entry
+        val stored = fresh.copy(
+            title = DueText.sanitize(fresh.title).take(80).trim(),
+            marker = DueEntry.markerOf(fresh.kind, fresh.id),
+            steps = fresh.steps.take(MAX_STEPS).map { it.take(MAX_STEP_CHARS) },
+        )
+        save(rest + stored)
+        return AddResult.Added(stored)
+    }
+
     /** Marks [id] done; null when there is no such open entry or the book is broken. */
     fun done(id: String): DueEntry? = change(id) { if (it.done) null else it.copy(done = true, doneAt = today()) }
 

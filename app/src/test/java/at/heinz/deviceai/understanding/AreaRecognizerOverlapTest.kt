@@ -82,6 +82,7 @@ class AreaRecognizerOverlapTest {
         OwnerIntentLane.CAR -> "auto"
         OwnerIntentLane.MEDIA -> "medien"
         OwnerIntentLane.NAVIGATION -> "navigation"
+        OwnerIntentLane.DUE_WATCH -> "waechter"
         OwnerIntentLane.CASEFILE -> "akte"
         OwnerIntentLane.DOCUMENT -> "dokumente"
         OwnerIntentLane.CODING -> "coding"
