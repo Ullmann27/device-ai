@@ -344,3 +344,92 @@ Gerät, Seitentext, Bild)? Ich brauche je Schriftstück die Seiten in Reihenfolg
 
 **An koordinator:** Anschluss 4 (RIS-Abfrage) betrifft eine Datei des Bestands; der Befund gilt unabhängig von
 diesem Gebiet, weil die Abfrage heute bei gängigen Paragraphen ins Leere läuft.
+
+## Anschluss Welle 3
+
+**Stand:** Zweig `claude/continuum-anschluss-akte-20261218`, Kopf `d72f91d8` (Basis `e4ce6e93`), Entwurfs-PR
+https://github.com/Ullmann27/device-ai/pull/911. Registry-Zeile:
+`add(at.heinz.deviceai.legal.casefile.OwnerCaseFileLane(host))`.
+
+**Gebaut (in der App angeschlossen):**
+
+- Spur `CASEFILE` (`legal/casefile/OwnerCaseFileLane.kt`) an der Gebiets-Weiche, eine Zeile in `OwnerAreaRegistry`.
+- „Leg eine Akte aus den Dokumenten an“ (auch „Werte die Akte aus“, „Erstelle eine Akte aus den PDFs“): Die in diesem
+  Gespräch gelesenen Dokumente werden zuerst eingeordnet (Art, Verfasser, Datum aus Name und Titel,
+  `CaseFileRegistration`) und gezeigt. Der Besitzer bestätigt („ja“), verbessert („Das erste ist vom 20. März 2031“,
+  „Lass das letzte weg“) oder sagt „nein“. Dann liest das Modell AM GERÄT die Seiten auf der einen Arbeitsspur
+  (`runDeviceJob` nach dem Muster des Dokumentenpults: belegt, STOPP bricht ab), Stück für Stück über
+  `BoundedAgentOrchestrator` mit höchstens zwei Nachfragen. In die Akte kommt nur, was wörtlich auf der Seite steht
+  (`QuoteVerifier`), dazu die Bezüge (bestreitet, gesteht zu, widerspricht).
+- „Zeig mir die Akte“, „Was steht in der Akte?“: Zusammenfassung mit Zahlen und Einstufung.
+- „Zeig mir die Widersprüche“, „Such in der Akte nach Widersprüchen“, „Stell die Aussagen der Parteien gegenüber“:
+  jeder Widerspruch als Vorbringen der einen und Entgegnung der anderen Partei, je mit Fundstelle (Dokument, Datum,
+  Seite, Absatz) und den abweichenden Angaben (z. B. Betrag). Ohne Akte wird sie zuerst angelegt, mit derselben
+  Rückfrage.
+- „Mach eine Zeitleiste“: mit Akte die Zeitleiste der Akte; ohne Akte die Daten, die wörtlich in den Dokumenten stehen
+  (ohne Modell).
+- „Prüf dieses Zitat: „…““, „Steht „…“ wörtlich in der Klage?“, „Wo steht „…“?“: Wort für Wort gegen alle Dokumente
+  des Gesprächs, ohne Modell. Ergebnis: wörtlich, nur Zeichen abweichend, gleiche Wörter anders geschrieben (dann mit
+  dem Wortlaut des Schriftstücks) oder nicht gefunden.
+- Kurz gesprochen und auf dem Holo-Deck gezeigt (D1 Zahl, D2 Tabelle der Einstufung, D3 Zeitachse, Tafel) über
+  `replyPrivateWithDisplays`: Gerätestimme, nicht im Verlauf gespeichert, nicht im Modellkontext.
+- Ehrlich statt vorgetäuscht: Mit Claude als Gehirn sagt die Spur in einem Satz, dass sie nichts anlegt (der
+  Akteninhalt ginge sonst ins Netz); ohne geladenes Modell ebenso. Zitatprüfung und Daten gehen trotzdem. Scans ohne
+  Text bleiben draußen, die Spur nennt sie. Antwortet das Modell zu keinem Abschnitt, gibt es keine Akte, mit Grund;
+  Abschnitte ohne verwertbare Antwort heißen „Nicht ausgewertet: …“. Behauptungen bleiben Behauptungen, keine
+  Bewertung, keine Rechtsberatung.
+- Die Akte lebt nur im Arbeitsspeicher dieses Gesprächs; ein anderes Gespräch beginnt ohne sie.
+
+**Getestet:**
+
+- `bauen.sh` mit 14 Testquellen, Klassen `at.heinz.deviceai.legal.casefile.*` und
+  `at.heinz.deviceai.lanes.OwnerAreaLanesTest`, auf `d72f91d8`: `ERGEBNIS tests=122 failures=0 errors=0 skipped=0`,
+  `gradle rc=0`.
+- Neu: `CaseFileWishesTest`, `CaseFileRegistrationTest`, `CaseFileReadingTest`, `OwnerCaseFileLaneTest` (16 Fälle gegen
+  einen Fake-Host mit geskriptetem Modell; erfundener Testfall Lastenfahrrad 2031, keine echten Namen, keine
+  Aktenzeichen). Gegenbeispiele der Nachbargebiete: handy, zuhause, auto/navigation, medien (auch „Akte X“), dokumente,
+  JustizOnline, coding, avatar, weltblick, Wetter, Kalender, Nachrichten, Alltagssätze mit „Akt“, „Zitat“,
+  „Zeitleiste“, „Widerspruch“, „nach“.
+- Probe-Zusammenführung in den lokalen Sammelstand `9d40240f` (mit Dokumente; nicht gepusht, danach gelöscht):
+  `AreaRecognizerOverlapTest` 5/5, `OwnerIntentOrderTest` 11/11, `OwnerAreaLanesTest` 6/6, alle casefile-Tests grün.
+  Keine neue Überschneidung; „Such in der Akte nach Widersprüchen“ nimmt nur die Akte. Mit allen 8 Spuren und offenen
+  Dokumenten gehen die 21 eigenen Sätze an `CASEFILE`, keiner der 92 fremden. Zeile dieses Probelaufs:
+  `ERGEBNIS tests=139 failures=1 errors=0 skipped=0` – die eine Störung war meine eigene, zu streng formulierte
+  Probe-Behauptung „gar kein Spurkonflikt“, gescheitert am bekannten DEVICE_HOME/MEDIA-Satz „Spiel das neueste Video
+  von Kurzgesagt am Fernseher“.
+- Bild: Die Antworten liefen über den echten `Command03HoloDeck` in einen Snapshot und wurden im Browser
+  (Playwright/Chromium, swiftshader) auf der Bühnenseite angesehen: Fold hoch und quer, Telefon; keine Seitenfehler, kein
+  seitliches Scrollen. Bühnendateien unverändert.
+
+**Nicht geprüft:**
+
+- Fold7 mit echtem Modell: Geschwindigkeit, Wärme, ob das Modell das strenge Antwortformat einhält, Dauer bei 30 Seiten.
+- Der ganze Sendepfad der App auf dem Gerät. Geprüft sind die Gebiets-Weiche und die Erkenner davor als JVM-Tests;
+  Mail-, Werkzeug-, Benachrichtigungs- und Bot-Weg nur im Code gelesen.
+- Gerätestimme bei langen Fundstellen; Trennstriche aus dem PDF-Text („über- geben“) werden so gezeigt, wie sie im Text
+  stehen.
+- Kein APK gebaut, nichts signiert, keine Actions.
+
+**Geteilte Dateien (nur hinzugefügt):**
+
+- `lanes/OwnerAreaHost.kt`: `replyPrivate` und `replyWithDisplays` wortgleich wie in der Sammlung; neu mit Vorgabe für
+  Test-Hosts `replyPrivateWithDisplays`, `sessionDocuments`, `deviceModel`, `runDeviceJob`.
+- `lanes/OwnerAreaDeviceJob.kt` (neu): gemeinsame Typen für Gerätearbeit von Spuren (Dokument, Seite, Modellzustand,
+  Auftrag).
+- `AgentActivity.kt` (+138, nur im `OwnerAreaAdapter`): die Overrides; `runDeviceJob` nach dem Muster des
+  Dokumentenpults (eine Arbeitsspur, STOPP, je Modellaufruf eigene Abbruchmarke ohne Entwurfsvorschau, Gehirn bei jedem
+  Aufruf neu geprüft).
+- `lanes/OwnerAreaRegistry.kt`: eine Zeile.
+
+**Zusammenführen:** Gegen `e92a67f7` (origin) konfliktfrei. Gegen `9d40240f` additive Konflikte in `AgentActivity.kt`
+und `OwnerAreaHost.kt`, beide hinter `runJob`: beide Seiten behalten. In `OwnerAreaHost.kt` gehört die gemeinsame Zeile
+`/**` zu `documentStudio()`; vor meinen KDoc („[replyPrivate] with display directives …“) gehört ein eigenes `/**`.
+
+**Vorschlag ToolRegistry (nicht eingetragen):** `casefile_quote_check` (nur lesend, ohne Modell, ohne Netz) und
+`casefile_build` (nur lesend, Modell am Gerät, mit Bestätigung der Einordnung durch den Besitzer) – nur falls der
+Koordinator Gebietswerkzeuge sammelt. Keine Berechtigung, keine Bibliothek, keine Kosten.
+
+**Offene Entscheidungen des Besitzers:** wie unter „Rückfragen“ 1 bis 7. Gebaut ist bis dahin: nur Modell am Gerät;
+Akte nur im Arbeitsspeicher; keine Texterkennung; kein Vollversions-Schalter; Umfang Zivilverfahren; keine Rechtsnormen.
+Neu dazu: Soll „Öffne die Akte Beispiel“ später eine gespeicherte, benannte Akte öffnen? Das hängt an Frage 2 und
+braucht eine Abgrenzung zu „Akte X“; bis dahin nimmt die Spur solche Sätze nicht an.

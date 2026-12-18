@@ -396,3 +396,77 @@ Alle Auswahl-Clips zum Vergleichen dazu: 18 Credits
 
 14. Der Körper läuft nur in Stufe `full`. Reicht das, oder soll er zusätzlich nach einer festen Zeit von selbst
     gehen?
+
+## Anschluss Welle 3
+
+**Stand:** Zweig `claude/continuum-anschluss-avatar-20261218`, Kopf `c7c52085` (Basis `e4ce6e93`), Entwurfs-PR
+https://github.com/Ullmann27/device-ai/pull/912. Registry-Zeile:
+`add(at.heinz.deviceai.avatar.stagecraft.OwnerFigureLane(host))`.
+
+**Gebaut (in der App angeschlossen):**
+
+- Spur `FIGURE` (`avatar/stagecraft/OwnerFigureLane.kt`) an der Gebiets-Weiche, eine Zeile in `OwnerAreaRegistry`. Sie
+  nimmt genau die Sätze von `FigureWishes` („Zeig dich ganz“, „Zeig nur deinen Kopf“, „Entscheide wieder selbst, wie
+  du dich zeigst“, auch „Kannst du dich ganz zeigen?“) und setzt den Wunsch. Er gilt, bis der Besitzer ihn ändert oder
+  die App neu startet; ein neues Gespräch ändert ihn nicht.
+- Die Entscheidung des Regisseurs geht als Feld `figure` (`Decision.wire()`) über `host.stage("figure", …)` an die
+  Bühne, nur wenn sie sich ändert. Neu entschieden wird bei jedem Bühnenbild (`FigureStageRelay`: `AgentActivity`
+  reicht es direkt nach `stage.present(data)` weiter), bei jedem Wort des Besitzers und nach `recheckInMillis` über
+  `host.afterMillis` – kein eigener Takt. Eine Nachfrage, die der Host verworfen hat (Activity pausiert), wird beim
+  nächsten Bild neu geplant.
+- Schmal heißt wie auf der Seite: Breite der Bühne unter 700 CSS-Pixel (Breite der Bühnen-Ansicht durch die Dichte).
+- Das Verzeichnis der Figur (`FigureShelf`) wird einmal aus `assets/continuum-command03/assets/figure/figure.json`
+  gelesen; jede genannte Datei muss im selben Ordner liegen. Heute gibt es den Ordner nicht: Kopf, Grund `NO_FIGURE`.
+  Unlesbares Verzeichnis oder fehlende Datei: Kopf und eine Zeile im Arbeitsprotokoll.
+- „Zeig dich ganz“ heute: „Meine Ganzkörper-Figur ist noch nicht eingebaut, deshalb bleibt es beim Kopf …“, dann die
+  Kostenliste aus `MeshyShoppingList` Zeile für Zeile (nötig 36, Zugaben 15, zusammen 51 Credits; nach dem
+  21.12.2026 06:22 UTC 41/56 mit neuem Skelett), dass die 3 Credits fürs Übertragen geschätzt sind (Befund 2 der
+  Prüfung), dass die Clips nur für diese Figur gelten, dass danach noch der Zeichner fehlt, und „Bestellt habe ich
+  nichts.“ Kein Aufruf bei Meshy, keine Rückfrage, nichts nach außen.
+- Mit installierter Figur (bisher nur im Test): Körper beim Erklären nach 700 ms, auf das Wort sofort; jede Sperre
+  (schmale Bühne, Deck zu, Film, Arbeitsszene, Ruhe, warm, unlesbar) mit einem wahren Satz. Zeige-Anlass ohne eigenen
+  Clip trägt den Erklär-Clip mit `loop: true` (Befund 3).
+- Wärme (Brett 050): `rest.level` ungleich „awake“ ruht die Figur, auch ein unlesbarer Eintrag; ohne Feld `rest`
+  ändert sich nichts.
+- Bühne: `native-bridge.js` `renderFigure` liest `state.figure` und setzt `body[data-figure]`. „body“ steht nur, wenn
+  ein Figur-Zeichner (`window.ContinuumFigure.show(record) === true`) wirklich zeichnet; `hide()` beim Zurück. Den
+  Zeichner gibt es nicht, also bleibt der Kopf. `holo-deck.css` blendet den Kopf nur bei `data-figure="body"` im
+  offenen Deck aus (opacity/visibility, keine Bewegung, kein Filter, kein Takt).
+
+**Getestet:**
+
+- `bauen.sh` mit 10 Testquellen (Klassen `at.heinz.deviceai.avatar.stagecraft.*` und
+  `at.heinz.deviceai.lanes.OwnerAreaLanesTest`) auf `c7c52085`: `ERGEBNIS tests=144 failures=0 errors=0 skipped=0`,
+  `gradle rc=0`.
+- Neu: `OwnerFigureLaneTest` (17 Fälle, Fake-Host mit Uhr von Hand; 30 Gegenbeispiele der Nachbargebiete: Telefon,
+  WhatsApp, Nachrichten, Fernseher, Licht, Auto, Musik/YouTube, Navigation, Akte, PDF, Brief, Coding, „Wo ist …“,
+  Wetter, Kalender, menschlicher Körper, Kopf einer Statue, „Entscheide selbst“, Fragen, Verneinung),
+  `FigureStageRelayTest` (5), `StageMomentTest` +1.
+- `check-visual-source.mjs`: PASS. `native-bridge-behavior.test.mjs`: 111/111.
+- Bild (Playwright/Chromium, swiftshader) 1280×900 und 412×915, Basis gegen neu: Kopf an derselben Stelle, sichtbar;
+  Feld `figure` „body“ ohne Zeichner: Kopf bleibt; nur mit einem Prüfstand-Zeichner im Prüfskript weicht der Kopf und
+  kommt danach zurück. Bilder selbst angesehen.
+- `git merge-tree` mit Integration `e1815554` und den Anschluss-Zweigen akte, coding, handy, medien, navigation-bild,
+  waerme, weltblick, zuhause und fernseher-apps: konfliktfrei.
+
+**Nicht geprüft:**
+
+- Kein Gerät: echter Ablauf, Schwelle 700 CSS-Pixel am Fold7 zu- und aufgeklappt, Nachfrage über den Handler, wie die
+  Stimme die lange Kostenliste vorliest (Zeilenumbrüche, „Nr.“, „–“).
+- Keine echte Figur und kein Zeichner; nicht die ganze Testsuite, kein Lint; `AreaRecognizerOverlapTest` der
+  Integration nicht auf diesem Zweig (die Spur nimmt genau die Sätze von `FigureWishes`, das dort schon steht).
+
+**Nicht gebaut, mit Grund:**
+
+- Anschluss 7 (Tafel als Fokus in `Command03HoloDeck.advance`): nicht klein und sicher. Ein festgeschriebener Test sagt
+  „die Tafel ist keine Anzeige zum Zeigen“, die Seite kennt als Fokus nur D1–D4/GROSS/SZENE (der Strahl verschwände),
+  und die Kostenliste hat keinen Zeige-Clip nach unten. Ohne Figur hätte es keinen Nutzen.
+- Zwei Figur-Zeichner nie zugleich (Brett 050): der Kopf-Zeichner `avatar3d.js` hat kein Pausieren; mit einem
+  künftigen Figur-Zeichner wird der Kopf nur ausgeblendet. Das muss der Zeichner lösen.
+
+**Offene Entscheidungen (Besitzer):** welche Figur (v1 oder Figur 2) – erst dann Clips; Freigabe der Kostenliste (51,
+36 oder 6 für Stehen und Erklären; Auswahl-Clips +18); Skelett läuft am 21.12.2026 06:22 UTC ab (danach +5); wer baut
+den Figur-Zeichner; Körper auf dem schmalen Bildschirm (gebaut: nein) und bei leicht warmem Gerät (gebaut: nein);
+Mund am Körper; Kundenversion mit oder ohne Körper; soll der Wunsch einen Neustart überdauern (gebaut: nein).
+
+**Vorschlag ToolRegistry:** keiner nötig – die Spur hat kein Werkzeug und keine Wirkung nach außen.

@@ -555,3 +555,173 @@ OkHttp begrenzt die Größe einer WebSocket-Nachricht nicht selbst. Bühne (cont
 5. Ein schlichtes „schalte auf 4“ geht an den Fernseher, sobald einer gekoppelt ist; „lauter“ nur 2 Minuten nach
    einem Fernseh-Befehl. Passt das?
 6. Koordinator: Vorschlag ToolRegistry `home_find_devices` (READ_ONLY) und `tv_control` (CONFIRM), siehe Bericht.
+
+## Fernseher-Erweiterung (Apps, Filmsuche)
+
+Auftrag des Besitzers vom 18.12.2026 (sinngemäß): Die App verbindet sich mit dem Fernseher, kennt seine Apps und weiß,
+was sie bedienen kann. Filme sucht sie per Sprachbefehl am Fernseher, in der App oder in bestimmten Apps. Zweig
+`claude/continuum-fernseher-apps-20261218` (von 5bc2071a), Stand ef7f8ba3, Entwurf
+https://github.com/Ullmann27/device-ai/pull/907 (Draft, Basis `claude/continuum-apk-integration-20261218`). Das ist
+eine Erweiterung der Spur DEVICE_HOME: keine neue Spur, keine zweite Registry-Zeile. Raum-Dateien sind nicht
+eingecheckt.
+
+**Gebaut (nur `smarthome/`):**
+
+- `TvApps.kt`:
+  - App-Liste des Fernsehers (`TvApp`, ohne Geheimnis) mit Herkunft: NONE, LISTED (vom Fernseher genannt) oder
+    CONFIRMED (einzeln vom Fernseher bestätigt).
+  - Den gesagten Namen löst die Spur gegen die eigene Liste des Fernsehers auf: „Disney Plus“/„Disney+“,
+    „Amazon Prime“/„Prime Video“, „ORF TVthek“/„ORF ON“, „Browser“/„Internet“.
+  - Mehrere Treffer werden eine Rückfrage mit höchstens 4 Möglichkeiten. Vorgelesen werden höchstens 12 Namen,
+    der Rest als „und N weitere“.
+  - Der Katalog liefert nur gesprochene Namen und Samsung-Kennungen zum Nachfragen; er ist nie die einzige Quelle
+    für einen Start.
+  - `TvTyping`: getippt wird nur Text mit Buchstaben, höchstens 80 Zeichen, nie reine Ziffern (PIN).
+- `SamsungTvMessages.kt`:
+  - App-Liste und App-Start: `ed.installedApp.get` und `ed.apps.launch` (DEEP_LINK für `app_type` 2 oder
+    unbekannt, sonst NATIVE_LAUNCH).
+  - Texteingabe: `custom.remote.textReceived` und `SendInputString` (Base64), Ereignisse `ms.remote.imeStart` und
+    `ms.remote.imeEnd`.
+  - Zustand einer App per REST `GET /api/v2/applications/<id>` (nur GET).
+- `LgWebOsMessages.kt`:
+  - `listLaunchPoints`, `system.launcher/launch` mit `contentId`, `getForegroundAppInfo`.
+  - Tastatur-Abo `registerRemoteKeyboard` und `insertText` (replace 0).
+  - Vier neue Rechte der Kopplung: LAUNCH, READ_INSTALLED_APPS, READ_RUNNING_APPS, CONTROL_INPUT_TEXT.
+- `DialMessages.kt`: DIAL-Start von YouTube (`Application-URL` aus der Gerätebeschreibung, POST `…/YouTube` mit
+  `pairingCode`, `v`, `t`, `text/plain; charset="utf-8"`). Er gilt nur für die eigene Adresse des Fernsehers.
+- `HomeTvAppControl.kt` (blockierend, nur auf der Arbeitsspur):
+  - Apps lesen: Samsung zuerst über den Kanal, sonst Katalog-Kennungen einzeln über REST; LG über listLaunchPoints.
+  - App öffnen: Eine Liste, die älter als 10 min ist und den Namen nicht enthält, wird vorher neu gelesen. Ein
+    Fernseher in Bereitschaft oder aus wird zuerst eingeschaltet (Samsung über die bestehende Steuerung, LG per WoL
+    mit gespeicherter MAC), jedes Warten ist begrenzt.
+  - „… ist offen“ heißt es nur, wenn der Fernseher die App vorne meldet. Sonst sagt die Spur „angenommen“ oder
+    „geschickt, meldet er nicht“.
+  - YouTube-Link über DIAL; ohne DIAL öffnet die Spur YouTube und sagt ehrlich, dass das Video nicht gestartet ist.
+    Bei LG startet YouTube mit `contentId`.
+  - Tippen nur in eine offen gemeldete Tastatur, höchstens 40 s gewartet, nie bestätigt. Nie in ein Feld, das LG als
+    Passwort- oder PIN-Feld meldet; Samsung meldet die Art des Feldes nicht (Berichtigung der Gegenprüfung, s. u.).
+  - Außerdem: laufende App und Fähigkeiten.
+- `TvWishes.kt`: reiner, abweisender Erkenner.
+  - Ein Satz zählt nur mit dem Fernseher als Ort („am Fernseher“, „auf dem TV“; „im Fernsehen“ zählt nicht).
+  - Suche, Spielen und neuestes Video mit Fernseher als Ort liest der Medien-Erkenner (`MediaWishes`); seine
+    Formen werden nicht wiederholt.
+  - Folgesätze „Tipp X ein“ und „Such dort nach X“ gelten nur 2 Minuten nach einem eigenen Auftrag.
+  - „Öffne Netflix am Fernseher und such nach X“ ist eine Form; zwei Aufträge in einem Satz werden nicht als ein
+    App-Name gelesen.
+- `OwnerHomeLane.kt`:
+  - Sätze: „Welche Apps hat der Fernseher?“, „Lies die Apps vom Fernseher neu ein“, „Öffne/Starte/Mach … am
+    Fernseher (auf)“, „Schalte den Fernseher auf Netflix“ (ein Name, der nur eine App ist), „Such X auf Netflix am
+    Fernseher“, „Spiel <YouTube-Link> am Fernseher“, „Spiel das neueste Video von <Kanal> am Fernseher“, „Welche App
+    läuft gerade am Fernseher?“, „Was kannst du am Fernseher?“, „Öffne die Suche am Fernseher“ (ehrlicher Satz).
+  - Ein App-Wunsch vor der ersten Kopplung wird nach dem Ja ausgeführt; nach der Kopplung liest die Spur die Apps.
+    Rückfrage „Welche meinst du: …?“ und „Gut, ich öffne nichts.“
+- `HomeTvStore.kt`: Apps, Lesezeit (Wanduhr) und Herkunft im Datensatz.
+- `HomeHttp.kt`, `HomeTransport.kt`, `AndroidHomeTransport.kt`: Anfrage mit Inhalt und Content-Type.
+- `HomeTvControl.kt`: Sätze als Konstanten, Verbindungsteile `internal`.
+
+**Getestet:** `bauen.sh /home/user/wt/a-fernseher meine-tests.txt 'at.heinz.deviceai.smarthome.*'
+'at.heinz.deviceai.lanes.OwnerAreaLanesTest'` (18 Testquellen, nur JVM):
+`ERGEBNIS tests=171 failures=0 errors=0 skipped=0` · `gradle rc=0` · BUILD SUCCESSFUL.
+
+- Neue Tests:
+  - `TvWishesTest`: Formulierungen und Gegenbeispiele (Medien ohne Fernseher, „im Fernsehen“, Telefon,
+    Navigation, Auto, Welt-Blick, Akte, Dokumente, Coding, Avatar, Wetter, Kalender, „Ruf Anna an“, Kauf und
+    Leihen).
+  - `TvAppsTest`: Namensauflösung.
+  - `TvAppMessagesTest`: genaue JSON-Nachrichten für Samsung und LG sowie DIAL-Bytes.
+  - `HomeTvAppControlTest` und `OwnerHomeLaneTvAppsTest`: Abläufe gegen Attrappen-Fernseher – Liste, öffnen,
+    mehrdeutig, fehlt, aus, Tastatur offen und nicht offen, Passwortfeld, DIAL mit und ohne, neuestes Video, nichts
+    vor dem Ja, Registry-Gewinner.
+
+**Nicht geprüft (am echten Fernseher zu bestätigen):**
+
+- Samsung:
+  - Ob das Modell des Besitzers `ed.installedApp.get` beantwortet.
+  - Ob `GET /api/v2/applications/<id>` erreichbar ist und `visible` liefert.
+  - Ob beim App-Start eine Rückfrage am Fernseher kommt.
+  - DEEP_LINK oder NATIVE_LAUNCH je App, und was der Code der Startantwort bedeutet.
+  - Ob `ms.remote.imeStart` in Netflix und YouTube kommt, auch bei schon offener Tastatur.
+  - Ob `textReceived` nötig ist.
+  - Ob DIAL vorhanden ist (Port, Parameter `v`).
+  - Wie lange es vom Aufwecken per WoL bis zum App-Start dauert.
+- LG:
+  - Erneute Rückfrage wegen der neuen Rechte (alte Kopplung).
+  - Erster Zustand des Tastatur-Abos.
+  - Ob YouTube den `contentId` annimmt.
+- Kein Fold7, keine APK.
+
+**Quellen** (abgerufen am 18.12.2026; nur Fakten nachgebaut, kein Code übernommen; Samsung dokumentiert nichts
+davon, daher „nicht offiziell, am Gerät zu bestätigen“):
+
+- `xchwarze/samsung-tv-ws-api` (LGPL-3.0), https://github.com/xchwarze/samsung-tv-ws-api:
+  - `samsungtvws/remote.py`: `get_installed_app`, `launch_app` mit DEEP_LINK/NATIVE_LAUNCH, `text_received`
+    („Some TVs require this broadcast before accepting text“), `SendInputString` Base64.
+  - `samsungtvws/event.py`: `ms.remote.imeStart` und `ms.remote.imeEnd`.
+  - `samsungtvws/rest.py`: `applications/<id>`.
+  - `APPLICATIONS.md` im Wurzelverzeichnis (nicht unter `docs/`):
+    https://github.com/xchwarze/samsung-tv-ws-api/blob/master/APPLICATIONS.md – nennt die tavicu-Liste als Quelle.
+- Home Assistant core, Integration samsungtv (Apache-2.0),
+  https://github.com/home-assistant/core/tree/dev/homeassistant/components/samsungtv: Warten auf die App-Liste („as
+  some TVs simply ignore the request“) und Start mit DEEP_LINK.
+- Liste der Samsung-Kennungen: https://tavicu.github.io/homebridge-samsung-tizen/extra/applications.html („IDs are
+  not guaranteed to work on your TV … In many cases IDs changed around 2020+“).
+- Connect SDK for Android (LG, Apache-2.0), https://github.com/ConnectSDK/Connect-SDK-Android-Core:
+  - `WebOSTVService`: `listLaunchPoints`, `launch` mit `contentId`, `launchYouTube` mit `contentId`
+    `<id>&pairingCode=<uuid>&t=<s>` für `youtube.leanback.v4`, `getForegroundAppInfo`, Tastatur-Abo und
+    `insertText`, Rechte-Listen.
+  - `DIALService`: Suchziel `urn:dial-multiscreen-org:service:dial:1`, `Application-URL`, POST mit Text-Inhalt,
+    Antwort 201/200.
+- YouTube: Es gibt keinen offiziellen Schlüssel. Der Kanal-Feed ist nach robots.txt und Nutzungsbedingungen nicht
+  automatisch abrufbar (Notiz in `media/hub/YouTubeChannelFeed.kt`). Deshalb wird das neueste Video nicht erfunden;
+  die Spur sucht den Kanal in YouTube am Fernseher.
+
+**Offene Punkte:**
+
+1. **Überschneidung mit MEDIA** (auf `claude/continuum-apk-integration-20261218`): `OwnerMediaLane` nimmt Wünsche
+   mit dem Fernseher als Ziel ebenfalls an (Suche, Spielen, neuestes Video, Link) und antwortet „das baut das Gebiet
+   Zuhause“. Nach der Reihenfolge gewinnt DEVICE_HOME, aber `OwnerAreaLanes` protokolliert einen Konflikt. Vorschlag
+   an medien: Fernseh-Ziele dieser Wünsche nicht annehmen. Die Telefon-Spur nimmt keinen dieser Sätze; das habe ich
+   im Code nachgelesen.
+2. **LG neu koppeln:** Ein schon gekoppelter LG-Fernseher fragt wegen der neuen Rechte vermutlich erneut. Die Spur
+   sagt dann „Koppel den Fernseher neu“.
+3. **Samsung-Tastatur:** Wenn die Tastatur schon offen ist, kommt `imeStart` vermutlich nicht noch einmal. Der
+   Besitzer sagt dann zuerst „Tipp X ein“ und öffnet danach die Suche. Das ist am Gerät zu prüfen.
+4. **Arbeitsspur belegt:** Während die Spur auf die Tastatur wartet (höchstens 40 s), bekommen andere Aufträge der
+   Gebiete „Ein anderer Auftrag läuft bereits“. Passt das?
+5. **Besitzer-Frage 016(2):** Das Öffnen einer App geht nach der Kopplung direkt (076). Auswählen, Abspielen, Kauf,
+   Leihen, Profil und Anmeldung bleiben immer beim Besitzer.
+
+### Gegenprüfung der Fernseher-Erweiterung (18.12.2026)
+
+Unabhängig geprüft auf ef7f8ba3. Die Protokollangaben habe ich selbst an den Quellen oben nachgelesen. Jeder Mangel
+wurde zuerst mit einem roten Test belegt und dann im selben Zweig behoben. Neuer Stand: **ee4d9609** (Commits
+ad5ab873, eada2b41, ee4d9609, gepusht). Der PR-Text von #907 hat einen Abschnitt „Gegenpruefung“.
+
+- **Behoben, mittel (Erkenner `TvWishes.kt`):**
+  - Fragen ohne Fragezeichen wurden zum App-Auftrag („Wie kann ich Netflix am Fernseher starten“). Jetzt gelten sie
+    wie in `HomeCommandParser` als Frage.
+  - Verneinte Sätze wurden ausgeführt: „Öffne Netflix am Fernseher nicht“ öffnete Netflix, „Gib am Fernseher nichts
+    ein“ tippte „nichts“.
+  - Zwei Aufträge in einem Suchsatz: Bei „… auf Netflix am Fernseher und mach lauter“ wurde der zweite Auftrag still
+    verworfen.
+  - Ein Folgesatz für ein anderes Gerät („Tipp Inception am Handy ein“) wurde in den Fernseher getippt.
+- **Behoben, niedrig:**
+  - „Ich möchte Netflix am Fernseher öffnen“ öffnet jetzt Netflix.
+  - LG sagt „ist offen“ jetzt erst nach `getForegroundAppInfo`, vorher genügte die Annahme des Starts.
+  - Samsung meldet eine App laufend, aber ausdrücklich nicht sichtbar: Die Spur sagt das jetzt so.
+  - „Welche App läuft?“ bei mehr als 30 Apps: Die Spur verneint nicht mehr alle Apps.
+  - Der Quellpfad `APPLICATIONS.md` ist berichtigt.
+- **Berichtigt:** Der Schutz vor Passwort- und PIN-Feldern gilt nur bei LG.
+- **Offen, niedrig:**
+  - Die Ziffern-Sperre greift nur bei reinen Ziffern („Tipp Code 1234 ein“ wird getippt).
+  - Das Tippen belegt die Arbeitsspur bis zu 40 s.
+  - Beim Zusammenführen kann „YouTube Music“ über den Teiltreffer als „YouTube“ gelesen werden.
+- **Am Gerät zu bestätigen (neu):** ob LG kurz nach dem Start die neue App über `getForegroundAppInfo` meldet. Wenn
+  nicht, sagt die Spur ehrlich „angenommen“.
+- **Tests:** `TvWishesGegenpruefungTest` (5), `HomeTvAppControlGegenpruefungTest` (3).
+  - Rot vor den Korrekturen: `ERGEBNIS tests=179 failures=8 errors=0 skipped=0` · `gradle rc=1`. Es scheiterten nur
+    die 8 neuen Tests.
+  - Grün auf ee4d9609 (20 Testquellen): `ERGEBNIS tests=179 failures=0 errors=0 skipped=0` · `gradle rc=0`.
+  - Geändert habe ich nur eine Zusicherung in `HomeTvAppControlTest`: Sie prüft jetzt die Nutzlast der
+    Start-Nachricht statt der letzten Nachricht.
+  - Geteilte Dateien sind nicht berührt.

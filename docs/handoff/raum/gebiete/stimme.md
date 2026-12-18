@@ -700,3 +700,108 @@ Brett-Einträge dieses Gebiets: 033 (Start), 037 und 064 (Rückfragen), 070 (Abs
 - Die Tests, die den heutigen Modus festschreiben, bleiben gültig, solange der alte Modus neben dem neuen Ablauf
   bestehen bleibt. Soll der neue Ablauf den alten ersetzen oder hinter einem Schalter daneben laufen? Mein Vorschlag:
   daneben, bis er am Gerät gemessen ist.
+
+## Anschluss Welle 3
+
+Zweig `claude/continuum-anschluss-stimme-20261218` (Basis `e4ce6e93`), Kopf `11af0eb4`, drei Commits, Entwurfs-PR
+https://github.com/Ullmann27/device-ai/pull/909 (Basis `claude/continuum-apk-integration-20261218`).
+
+**Gebaut (läuft in der App, im Gesprächsmodus)**
+
+Die Schichtung folgt Brett 071 („daneben“). `ContinuousConversationMode` behält Sitzung, Erkenner-Wiederanlauf und
+Antwort. Der neue reine `voice/dialog/DialogConductor` führt den Zug des Besitzers innerhalb von LISTENING.
+`AgentActivity.DialogHostAdapter` verbindet ihn mit dem vorhandenen Weg. In den Gesprächseinstellungen gibt es vier
+neue Einträge (`voice/DialogCourseAndroid`): Gesprächsführung (Vorgabe an; „klassisch“ = Verhalten von vorher),
+Denkpause, Rückfragen und eine Info zur festen Stimme.
+
+- Satzende mit Denkpause: Eine Erkenner-Runde ist ein Stück des Zuges. Die Stille am Rundenende ist die Denkpause
+  (1–3 s, Vorgabe 2 s). `onEndOfSpeech` markiert das Sprechende.
+  - Fertig klingender Satz: Er geht nach der Denkpause ab.
+  - Ohne Satzzeichen: Er geht nach der Denkpause plus 1 s ab.
+  - Hörbar unfertig: Ich warte bis 6 s, dann „War das schon alles?“.
+  - Stücke aus mehreren Runden werden zusammengefügt.
+  - Das Zuhörfenster ist das vorhandene Gesprächspausen-Fenster („Kurz“ = 20 s). Ist es verbraucht, ruht das
+    Gespräch bis zum Antippen (neues `ContinuousConversationMode.rest()`).
+  - Alle 6 stillen Runden startet ein frischer Erkenner.
+- Steuerworte:
+  - „Stopp“ verwirft den angefangenen Zug und beendet Nebenaufträge wie das klassische Stoppwort (Mission,
+    Dokumenten-Tisch). Das Gespräch bleibt an. Arbeitet oder spricht die Antwort gerade, bricht „Stopp“ sie ab.
+  - „Warte“/„Moment“ gibt 20 s Geduld.
+  - „Pause“ lässt das Gespräch ruhen; „Gespräch beenden“/„Ende“ beendet es.
+  - „Weiter“ allein geht sofort ab, auf den vorhandenen Weiter-Weg.
+  - „Sprich lauter/leiser“ (auch „ich hör dich nicht“, „du bist zu laut“): eine Stufe STREAM_MUSIC mit Systemregler,
+    dazu ein kurzer Satz. Feste Lautstärke oder Grenze sagt der Satz ehrlich.
+  - Nacktes „lauter/leiser“ bleibt bei Fernseher/Medien.
+  - Während die eigene Stimme spricht, kommen Steuerworte nur über die vorhandene Unterbrechung per Stimme (Vorgabe
+    aus) oder durch Antippen an. Eine Unterbrechung ohne Worte bietet „weiter“ an.
+- Rückfrage: Der Erkenner liefert jetzt CONFIDENCE_SCORES (`LocalSpeechSession.RoundEvents`).
+  - Leer oder niedriger Wert: „Wie bitte?“ bzw. „Sag das bitte nochmal.“
+  - Mittlerer Wert und Wirkung nach außen: `SpokenEffect` liest nur die vorhandenen Erkenner (Anruf, Nachricht,
+    Fernseher). Dann folgt „Ich hab verstanden: „…“. Stimmt das?“. Erst nach Ja geht der Zug den normalen Weg, wo die
+    Spur weiter „Soll ich …?“ fragt.
+  - Nach zwei Rückfragen in Folge unterbleibt die Wirkung nach außen.
+  - Rückfragen spricht immer die Offline-Gerätestimme. Ist die Stimme aus, erscheinen sie als Hinweis.
+- Ansagen zum richtigen Zeitpunkt: Benachrichtigungen und Nachrichten-Angebote kommen im Gespräch nur bei
+  `announceSlot == NOW` (niemand spricht, nach stiller Runde). Sonst warten sie in der vorhandenen Warteschlange.
+- Feste Stimme: nur der ehrliche Info-Eintrag. Das einmalige Erzeugen kostet ElevenLabs-Zeichen, deshalb ist
+  nichts erzeugt und nichts eingeschaltet.
+
+**Anschlussstellen in AgentActivity.kt (Zweig-Zeilen)**
+
+| Zeile | Stelle |
+| --- | --- |
+| 433 ff. | Felder |
+| 7054 | Einstellungen |
+| 12325 | speakNextChunk |
+| 13919 | quiet() |
+| 19485 | onChatMicrophoneTap |
+| 19530 | listenForConversationTurn |
+| 19546 | applyConversationSpeech |
+| 19630 | onConversationListenFailed |
+| 19728 | onVoiceBargeIn |
+| 19742 | onConversationSpeechFinished |
+| 19797 | speakDialogPrompt |
+| 19822 | DialogHostAdapter |
+| 19943, 19985, 20015, 20039 | Ansagen |
+| 20142/20205 | startVoiceInput |
+
+Weitere Dateien: `AndroidOnDeviceSpeechInput.kt` und `LocalSpeechSession.kt` mit optionalen Ereignissen und Stille je
+Runde (Diktat unverändert). `ContinuousConversationMode.rest()` und `VoiceCommands.resumePhrases` sind nur
+hinzugefügt.
+
+**Getestet**
+
+- `bauen.sh` mit 51 Klassen (neue Tests, alle ContinuousConversation*/Voice*/Speech*-Tests, Ansagen, festschreibende
+  Quelltext-Tests, OwnerAreaLanesTest): `ERGEBNIS tests=476 failures=0 errors=0 skipped=0`, `gradle rc=0`.
+- Probe-Merge mit der Integration `fdbb3472` (lokal, nicht gepusht): `ERGEBNIS tests=480 failures=0 errors=0
+  skipped=0`, `gradle rc=0`.
+- `git merge-tree` ohne Konflikt mit der Integration und allen Anschluss-Zweigen.
+
+**Nicht geprüft**
+
+- Kein Gerät: Sprechbeginn/-ende, die Stille-Extras und CONFIDENCE_SCORES hängen vom Erkenner ab. Ohne Wert gibt
+  es keine Rückfrage zur Wirkung.
+- Die Lücke zwischen zwei Runden kann erste Silben kosten.
+- „Wie bitte?“ bei Nebengeräuschen.
+- Ob STREAM_MUSIC auch die ElevenLabs-Wiedergabe (USAGE_ASSISTANT) regelt.
+- Lint/NewApi nicht gelaufen (nur APIs ≤ 26 verwendet).
+
+**Offene Entscheidungen des Besitzers**
+
+1. Denkpause 2 s (ohne Satzzeichen +1 s): passt das?
+2. „Stopp“ bricht ab, das Gespräch bleibt an; „Gespräch beenden“ beendet. Klassisch beendete „Stopp“ alles.
+3. Gesprächsführung standardmäßig an (klassisch per Schalter)?
+4. Die Rückfrage „Stimmt das?“ kommt nur bei gemessenem mittlerem Wert und Wirkung nach außen. Danach fragt die
+   Spur noch „Soll ich …?“. Zwei Fragen sind gewollt doppelt sicher; reicht eine?
+5. Ansagen im Gespräch nur nach stiller Runde?
+6. Unterbrechen per Stimme bleibt Vorgabe aus.
+7. Einmaliges Erzeugen der festen Sätze (kostet Zeichen) – ja oder nein?
+8. Rückfragen in der Gerätestimme, Antworten evtl. in der ElevenLabs-Stimme: zwei Stimmen im selben Gespräch.
+
+**An den Koordinator**
+
+- Keine Registry-Zeile, kein ToolRegistry-Eintrag nötig (die Gesprächsführung ist kein Werkzeug), keine
+  Berechtigung, keine Bibliothek.
+- Kommt ein neuer Halt für das klassische Stoppwort hinzu, gehört er auch in `DialogHostAdapter.haltJobs` (eine
+  Stelle). Der Computer-Halt aus 083 läuft schon mit, weil „Stopp“ während der Arbeit `cancelLocalRequest`
+  aufruft.

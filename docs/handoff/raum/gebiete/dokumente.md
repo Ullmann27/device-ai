@@ -419,3 +419,102 @@ An den Besitzer (über koordinator):
 An Gebiete: coding – Form der Bausteine für Quelltext und Änderungen bestätigen (Brett 025). akte – braucht ihr
 eine Einstufungs-Marke in Tabellenzellen (Brett 025)? koordinator – wem gehört `cognitive/OwnerExportCommand.kt`
 (Anschluss 4)?
+
+## Anschluss Welle 3
+
+Zweig `claude/continuum-anschluss-dokumente-20261218` (ab `e4ce6e93`), Kopf `be28913c`, fünf Commits.
+Entwurfs-PR https://github.com/Ullmann27/device-ai/pull/910 (Basis `claude/continuum-apk-integration-20261218`).
+Spur `documents/studio/OwnerDocumentLane.kt`, Gebiet `OwnerIntentLane.DOCUMENT`.
+Registry-Zeile: `add(at.heinz.deviceai.documents.studio.OwnerDocumentLane(host))`.
+
+### Gebaut
+
+- **Zahlen → Diagramm/Tabelle → PDF.**
+  - Beispiele: „Mach ein Balkendiagramm: Jänner 3, Februar 5, März 4“, „Erstelle eine Tabelle mit den Werten Wien 12, Graz 7 und Linz 5“, „Mach ein Kreisdiagramm mit dem Titel Musterhaushalt: Miete 800, Essen 300, Freizeit 150 in Euro“.
+  - Ablauf: `StudioWishes` → `StudioCompose` → `StudioDocument` → `StudioHtmlRenderer` (Welle 1) → Vorschau auf der Bühne → Druckdialog.
+  - Form: Zeitreihen werden Säulen, sonst Balken. Ein „Kreis“ wird als Anteilsbalken gezeichnet, viele Werte als Linie. Weicht die Form vom Wunsch ab, sagt die Antwort in einem Satz warum. Unter jedem Diagramm steht „Zahlen: deine Angaben, Datum“.
+  - Zahlen werden als Ziffern oder Zahlwörter gelesen, in deutscher Schreibweise, mit einer Einheit für die ganze Liste.
+  - Nicht geraten wird, nachgefragt wird bei: ungefähren Werten („über 3“), zwei Einheiten und einer Größenordnung, die nur bei einem Wert steht („Wien 2 Mio., Graz 300.000“).
+  - Zu viele Werte für eine Form: ein Satz, warum es nicht geht. Es entsteht kein Dokument.
+- **Letztes Ergebnis → Dokument.**
+  - Beispiele: „Mach daraus ein schönes PDF“, „Mach aus der letzten Antwort eine Präsentation“, „Mach daraus eine Projektmappe“, „Druck das aus“.
+  - „Mach daraus ein Diagramm“ geht nur, wenn die Antwort eine Zahlenliste hat. Aus Fließtext werden keine Zahlen geraten.
+  - Was „das“ ist, entscheidet `OwnerWorkTools.subjectFor` – dieselbe Wahl wie bei „Speichere das als PDF“.
+  - Die erste Überschrift einer Antwort wird zum Titel, wenn die Arbeitswerkzeuge nur „Continuum Notiz“ hätten.
+- **Thema → Bericht/Präsentation.**
+  - Beispiel: „Mach mir einen Bericht über die Geschichte der Eisenbahn“.
+  - Den Text schreibt das lokale Modell über den vorhandenen Weg des Schreibtischs (`OwnerDocumentDeskAdapter.runJob` + `job.generate`, mit STOPP, Wärmeschutz und 150 s). Es wurde kein neuer Modellweg gebaut.
+  - Der Auftrag an das Modell verbietet erfundene Zahlen, Namen, Zitate und Quellen.
+  - Das Dokument trägt „Entwurf, geschrieben vom Sprachmodell auf dem Gerät · vor der Verwendung prüfen“. Ist der Text abgeschnitten, steht das zusätzlich da.
+  - Themen, die nur ein anderes Gebiet oder der Besitzer kennt, nimmt die Spur nicht an: Nachrichten, Termine, Akte, Auto, Mails, „über mich“, heute/gestern/diese Woche, dieses Gespräch.
+- **Präsentationen:** Die Folien werden so geteilt, dass die große Schrift sie trägt. Lange Folien gehen unter „… (Fortsetzung)“ weiter, eine Tabelle bekommt eine eigene Folie. Kein Wort geht verloren. Text vor der ersten Überschrift steht unter „Überblick“.
+- **Vorschau auf der Bühne** über das Holo-Deck, auf demselben Weg wie eine Modellantwort:
+  - ein Diagramm mit bis zu 6 Werten als Balken im Großbild, bis 48 Werte als Verlauf
+  - eine Tabelle auf D4
+  - sonst die Gliederung oder die Zahlen auf der Tafel
+  - Jede Anweisung bleibt unter der 600-Zeichen-Grenze des Decks.
+- **PDF über Weg A** (Brett 031): `AndroidStudioPrinter` druckt aus einer unsichtbaren WebView (ohne JavaScript, Netz und Datei-/Content-Zugriff), im Format A4 oder als Folie 16:9.
+  - Der Besitzer wählt im Druckdialog „Als PDF speichern“ und den Ort, auch Drive, oder einen Drucker.
+  - Gemeldet wird, was Android meldet: abgeschlossen, abgebrochen (mit der Frage „noch einmal?“), noch in Arbeit, fehlgeschlagen oder Dialog nicht verfügbar.
+- **Das Dokument wird zum Ergebnis „das“ der Arbeitswerkzeuge** (`adoptDeliverable`). Danach nehmen „Speichere das als Word“ und „Schick das per Mail“ dieses Dokument (Text, ohne Diagrammbild).
+- **Rückfragen** über `awaitingAnswer`/`answer`, an das Gespräch gebunden, 3 Minuten lang: Zahlen fehlen, Thema fehlt, Dialog noch einmal öffnen. Läuft gerade ein anderer Auftrag, sagt die Spur das und tut nichts.
+- **Abgrenzung:**
+  - Die reinen Dateiaufträge bleiben bei den Arbeitswerkzeugen und beim Schreibtisch, z. B. „Speichere das als PDF“, „Mach mir daraus ein PDF“, „Erstelle bitte eine pdf“, „Öffne das PDF …“. Dafür gibt es den Wächter `OwnerExportCommand.parse/parseMake` im Erkenner.
+  - Getestet ist das mit allen Sätzen der Nachbargebiete, mit der gemeinsamen Satzliste aus Brett 029 (87 Sätze) und gegen jeden Erkenner, der vor der Weiche läuft (Stimme, Unterbrechung, Schalter, Coding-Agent, Bot-Anrede, Gesprächsbefehle).
+
+### Geteilte Dateien (nur hinzugefügt, `git diff --numstat`: 0 Zeilen entfernt)
+
+- `AgentActivity.kt` (+45):
+  - `OwnerAreaAdapter.documentStudio()`
+  - ein eigener Abschnitt `OwnerDocumentStudioAdapter` vor „Owner send lane“: Ergebnis der Arbeitswerkzeuge, Modellweg des Schreibtischs, Holo-Vorschau, Druckdialog
+- `OwnerWorkTools.kt` (+8): `subjectFor(unpointed)`.
+- `lanes/OwnerAreaHost.kt` (+6): `documentStudio()` mit Vorgabe `null`.
+- `lanes/OwnerAreaRegistry.kt` (+1): die Registry-Zeile.
+- Keine Berechtigung, keine Bibliothek, kein Eintrag in Manifest oder Gradle, kein `ToolRegistry`-/`DeviceToolPolicy`-Eintrag.
+
+### Getestet
+
+- `bauen.sh` mit 20 Testquellen (alle Studio-Tests, `OwnerAreaLanesTest`, `OwnerWorkToolsSubjectTest`, `OwnerExportCommandTest` und der neue `OwnerWorkToolsStudioSubjectTest`): `ERGEBNIS tests=240 failures=0 errors=0 skipped=0`, `gradle rc=0`.
+- `OwnerWorkToolsStudioSubjectTest` (neue Datei im Wurzelpaket neben den Tests der Arbeitswerkzeuge) prüft `subjectFor`/`adoptDeliverable` am echten `OwnerWorkTools`:
+  - Eine Absage der App oder eine vorgelesene Nachricht ist kein Ergebnis, die Modellantwort schon.
+  - Nach `adoptDeliverable` speichert „Speichere das als PDF“ das Studio-Dokument.
+  - Ein Zug einer anderen Spur beendet das wieder.
+- Bild:
+  - Die 10 Seiten, die der Test `theLanesPagesAreWrittenForPrintingOnTheDesk` genau so schreibt, wie die Spur sie dem Druckdialog gibt, mit Chromium als PDF gedruckt und selbst angesehen. Alle Schriften waren geladen, es gab keine Anfrage nach draußen.
+  - Die Bühnen-Vorschau (`*.stage.json` aus demselben Test) im echten `index.android.html` in Fold- und Handygröße angesehen: Großbild-Balken, Verlauf, D4-Tabelle, Tafel. Kein seitliches Scrollen.
+  - Dabei gefunden und behoben: Eine Folie ohne Überschrift bekommt jetzt „Überblick“.
+- `git merge-tree` gegen die Integration (`1b177a0b`, lokal `e92a67f7`): kein Konflikt.
+
+### Nicht geprüft
+
+- Gerät:
+  - Druckdialog und WebView-Druck
+  - ob die Schriften geladen sind, bevor gedruckt wird
+  - ob die Druckdienste das Folienformat 16:9 anbieten
+  - Bühne am Fold, Gleichlauf mit der Stimme
+- Echtes Modell: Inhalt und Länge der Entwürfe.
+- Kein Probe-Merge mit Bau auf der Integration.
+- Lint.
+
+### Ehrlich nicht möglich (die Spur sagt es in einem Satz)
+
+- Ohne bereites Modell schreibt die Spur keinen Bericht. Ist das Thema zu lang für das Modell, ebenfalls nicht.
+- Ohne Druckdialog entsteht kein PDF: Ein stilles Speichern (Weg B) gibt es nicht.
+- Was der Besitzer im Dialog abbricht, ist nicht gespeichert. Die Spur sagt das so.
+
+### Offene Entscheidungen und Hinweise
+
+- An den Besitzer:
+  - Weg B (Speichern ohne Dialog) und Drive bleiben wie oben offen (Punkte 1 und 2).
+  - Die Vorlage Schriftsatz bietet die Spur per Sprache nicht an.
+  - Mehrspaltige Tabellen per Sprache gibt es nicht.
+  - Word aus einem Studio-Dokument geht über die Arbeitswerkzeuge und enthält kein Diagramm.
+- An den Koordinator:
+  - Nach dem Zusammenführen tut `OwnerDocumentStudioAdapter.show()` dasselbe wie `replyWithDisplays` der Integration und kann darauf umgestellt werden.
+  - „Mach ein Balkendiagramm: …“ liest `ChiefBotAddressRouter` erst als Anrede an einen Bot namens „Mach ein Balkendiagramm“. Die Suche findet keinen, und der Satz kommt zur Weiche zurück. Das ist ein allgemeiner Umweg der Bot-Anrede für jeden Satz „X: …“.
+  - `applyOwnerUnderstanding` läuft vor der Weiche.
+- ToolRegistry-Vorschlag (nicht eingetragen):
+
+      ToolSpec("studio_document", "Dokument gestalten", "Gestaltet genannte Zahlen als Diagramm oder Tabelle oder das letzte Ergebnis als Bericht/Präsentation und öffnet den Druckdialog von Android (Als PDF speichern oder drucken); ohne den Dialog wird nichts gespeichert.", Risk.CONFIRM, required = setOf("kind"), optional = setOf("title", "data", "template"))
+
+  Die Ausführung ruft `StudioWishes`/`StudioCompose` wie die Spur auf. Der Vorschlag `create_document` + `template` aus Welle 1 bleibt gültig.

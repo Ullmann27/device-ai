@@ -230,3 +230,91 @@ AN DEN BESITZER (über koordinator):
    Lage (Akte/Recht förmlicher)?
 4. **Rückfrage-Themen:** Die Liste (Auto, Computer, Handy, Internet, KI) ist ein Starter – welche Themen fragst du
    oft so weit, dass eine Rückfrage sinnvoll ist?
+
+## Anschluss Welle 3
+
+Zweig `claude/continuum-anschluss-verstehen-20261218`, Stand `ab74e9f2` (Basis `e4ce6e93`), Entwurfs-PR
+https://github.com/Ullmann27/device-ai/pull/908 (Basis `claude/continuum-apk-integration-20261218`). Keine Registry-Zeile.
+
+### Gebaut
+
+- **Rückfrage statt Raten, vor dem Modell.**
+  - `understanding/OwnerQuestionClarity.kt`: Gefragt wird nur bei der nackten Erklärfrage („Wie funktioniert ein Auto?“, ebenso
+    Computer, Handy, Internet, KI). Jedes weitere Inhaltswort macht die Frage klar; Definitionen („Was ist KI?“) und
+    Zustandsfragen („Wie läuft der Computer?“) sind nicht mehr im Rahmen. Neu: `wideQuestion(...)` liefert die
+    Rückfrage samt beiden Seiten, `clarification(...)` liest die Antwort.
+  - Antworten, die zählen: eine Seite, ein Teilbereich, eine Ordnungszahl oder „beides“.
+  - Antworten, die nie zählen: ein Befehl, wo immer sein Verb steht, auch als Infinitiv; eine neue Frage; ein langer Satz.
+- **Die eine offene Rückfrage.** `understanding/OwnerClarityDialogue.kt` hält sie, gebunden an Chat und Besitzerzug;
+  sie gilt genau für den nächsten Zug. Darf die App gerade nicht fragen, sagt sie ihre Annahme („Ich gebe dir zuerst
+  einen kurzen Überblick über beides …“) und das Modell antwortet darunter.
+- **Antwort-Wächter.** `understanding/AreaOrders.kt` fragt 15 Gebiets-Erkenner nur lesend, damit nie ein Befehl als
+  Antwort gelesen wird.
+- **Anschluss in `AgentActivity.kt`.**
+  - Gefragt wird nur in `presentBootstrapDecision`, Zweig REPLY mit `allowNeuralRecall`, also dort, wo bisher
+    `runContinuumDialogue` lief. Das Modell muss bereit sein und die App darf nicht beschäftigt sein.
+  - Die Antwort wird nach `ownerOpenQuestions.serve` und `ownerAreaLanes.serve` gelesen. Nimmt eine Gebietsspur
+    (`winner`) oder `AreaOrders` den Satz, ist er keine Antwort.
+  - Wartet eine andere Spur oder läuft etwas (offene Frage, Mission, pausierte Kette, Auswahl, Bot, Coach, Computer),
+    wird nicht gefragt.
+- **Mitdenk-Budget im Modellzug.**
+  - `understanding/ThinkAlongTurn.kt`: `ThinkAlongLedger` führt `ThinkAlongBudget` über die Besitzerzüge; ein Zug
+    weniger als 2 min davor gilt als „mitten im Gespräch“. `ThinkAlongPrompt` liest offene Punkte des eigenen
+    Arbeitsjournals (`WorkDecisionRecall`: Entwurf nicht gespeichert oder Arbeit gestoppt, höchstens 3 Tage alt,
+    ohne sensible Wörter und ohne Anweisungs-Muster).
+  - Höchstens ein markierter, freiwilliger Block („MITDENKEN … ENDE MITDENKEN.“) kommt vor den Pflichtschluss des
+    Prompts aus `LocalDecisionPromptFrame`, und nur wenn er in dieselbe `promptCap` passt (Zeichen und UTF-8-Bytes).
+  - Nur im reinen Text-Zug, nur auf Initiativ-Stufe „Aktiv“, nie mit dem Cloud-Gehirn.
+  - Gezählt über `OwnerInitiative` (RESUME_WORK, gleiche Kennung wie das Begrüßungsangebot). Höchstens 3 pro Stunde,
+    10 min Abstand, kein Punkt zweimal. Nie im Fahrmodus, in der Ruhezeit (Einstellung der eingehenden Nachrichten,
+    Standard 22–7) oder während etwas läuft.
+- **Überschneidungstest (Brett 029).** `AreaRecognizerOverlapTest` läuft gegen 87 gemeinsame Sätze, davon 19
+  Grenzsätze. Er umfasst 15 reine Erkenner, verstehen selbst und alle Spuren aus `OwnerAreaRegistry`; Spuren
+  kommen nach dem Merge von selbst dazu. Den Bericht schreibt er nach
+  `app/build/reports/understanding/erkenner-ueberschneidungen.txt`. Eine neue Überschneidung lässt ihn
+  fehlschlagen; nur eine Zeile in `KNOWN` nimmt sie bewusst hin. Kein fremder Erkenner wurde geändert.
+
+### Überschneidungen (Stand 18.12., Bericht – nichts gelockert)
+
+1. „Schreib Anna auf WhatsApp, dass ich später komme“: computer (`OwnerComputerIntentParser`) und senden
+   (`OwnerSendIntentParser`). In der App gewinnt die Kette, weil senden vor computer steht.
+2. „Such in Gmail nach Rechnung“: computer (`OwnerComputerIntentParser`) und mail (`OwnerMailCommands`).
+3. Nur mit der Fernseher-Erweiterung (085, PR #907), im Probe-Merge gemessen: „Spiel das neueste Video von
+   Kurzgesagt am Fernseher“: medien (`MediaWishes` und Spur MEDIA) und zuhause (Spur DEVICE_HOME).
+4. Ein anderes Gebiet als gedacht, aber kein Doppel: „Wo ist Anna?“ nimmt weltblick (`WorldQuestions`), obwohl
+   046/047 die Frage nach einer Person bei den Kontakten sehen.
+5. Kein Erkenner nimmt 29 bis 38 der gemeinten Sätze (je nach Stand); die Liste steht im Bericht des Tests. Beispiele:
+   „Öffne YouTube“, „Fass mir die Nachrichten zusammen“, „Programmiere mir eine kleine App für Einkaufslisten“,
+   „Winke mal“.
+
+### Getestet
+
+- Zweig `ab74e9f2`, 13 Testklassen: `ERGEBNIS tests=132 failures=0 errors=0 skipped=0`, gradle rc=0.
+- Probe-Merge Integration `fdbb3472` + Zweig: `ERGEBNIS tests=136 failures=0 errors=0 skipped=0`, gradle rc=0.
+  `AgentActivity.kt` ließ sich ohne Konflikt zusammenführen.
+- Dazu noch mit Fernseher `ef7f8ba3`: `ERGEBNIS tests=136 failures=0 errors=0 skipped=0`, gradle rc=0.
+- Gegenprobe mit 4 absichtlichen Fehlern: `ERGEBNIS tests=85 failures=6 errors=0 skipped=0`, gradle rc=1. Jeder Fehler
+  wurde getroffen; danach zurückgesetzt, `git diff` leer.
+
+### Nicht geprüft
+
+- Nichts am Gerät: kein echtes Modell, keine Stimme. Es gibt keinen Bildbeleg; die Bühne ist unverändert.
+- Ungeprüft ist, wie das Modell mit „– gemeint: …“ und mit dem Mitdenk-Block wirklich antwortet.
+- Der Cloud-Weg wurde nicht geprüft; dort ist das Mitdenken aus.
+- Die übrigen Testklassen der App liefen nicht.
+- **Bekannt:** „Wie funktioniert das Internet?“ erreicht die Rückfrage nie. `BootstrapBrain.decide` fängt jeden Satz
+  mit „internet“/„recherch“ vorher ab und gibt den festen Freigabe-Satz aus. Das ist eine fremde Datei, nur gemeldet.
+
+### Offene Entscheidungen
+
+- Besitzer (Fragen 1–4 oben gelten weiter):
+  - Soll Mitdenken auf Stufe „Aktiv“ bleiben? Heute ist es auf der Standardstufe „Normal“ aus.
+  - Passen 3 pro Stunde und 10 min Abstand?
+  - Darf die Ruhezeit der eingehenden Nachrichten auch die Ruhezeit fürs Mitdenken sein?
+- Koordinator:
+  - Die Frage zum Gemeinten über `DialogFlow.ask(Prompt.MISSING, now)` stellen, sobald stimme angeschlossen ist
+    (075): Ein leeres Ergebnis gehört in `ownerClarityMayAsk()`. Dann gilt die Annahme, und es gibt keinen zweiten
+    Zähler.
+  - Vorschlag: eine eigene Art THINK_ALONG in `OwnerSuggestionKind`; heute läuft das Mitdenken unter RESUME_WORK.
+  - Überschneidungen 1–3 abgrenzen oder bewusst in `KNOWN` lassen.
+  - ToolRegistry: kein Eintrag nötig.
