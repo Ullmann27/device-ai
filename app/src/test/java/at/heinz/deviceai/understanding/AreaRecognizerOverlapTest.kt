@@ -331,7 +331,10 @@ class AreaRecognizerOverlapTest {
          */
         val KNOWN: Map<String, Set<String>> = mapOf(
             "Schreib Anna auf WhatsApp, dass ich später komme" to setOf("computer", "senden"),
-            "Such in Gmail nach Rechnung" to setOf("computer", "mail")
+            "Such in Gmail nach Rechnung" to setOf("computer", "mail"),
+            // Measured in a trial merge of the integration with the TV extension of "zuhause" (board 085, not yet
+            // merged): the TV lane and the media lane both take it; DEVICE_HOME wins by the order.
+            "Spiel das neueste Video von Kurzgesagt am Fernseher" to setOf("medien", "zuhause")
         )
     }
 }
