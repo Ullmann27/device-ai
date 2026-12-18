@@ -17171,6 +17171,8 @@ class AgentActivity : Activity() {
         // The owner's STOP also ends a mission: its remaining steps are not started.
         ownerMission.stopRequested()
         deepClean.stop()
+        // … and what an area lane has open (OwnerAreaLane.reset): its question, a read under way on the work lane.
+        runCatching { ownerAreaLanes.reset() }
         cancelPendingConversationSelection()
         cancelLocalRequest(preserveContinuousMode = false, announceDraftStop = true)
     }

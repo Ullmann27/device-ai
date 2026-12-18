@@ -29,6 +29,8 @@ internal class OwnerCarLane(
     /** Made on first use: building the lane touches no Android (the registry is also built in JVM tests). */
     private val port: CarAdapterPort by lazy(portFactory)
     private var reading = false
+    /** The STOP of the read under way; set and cleared on the UI thread, [CarReadStop.stop] works from there. */
+    private var running: CarReadStop? = null
     private var question: Question? = null
     /** The plug the owner chose among several; kept for this run of the app only, never stored. */
     private var chosen: String? = null
@@ -79,8 +81,13 @@ internal class OwnerCarLane(
         return false
     }
 
+    /**
+     * The owner's STOP or another conversation: the open question is dropped, and a read under way ends at its next
+     * step – the connection is closed now, nothing more is asked of the car, and its result is not reported.
+     */
     override fun reset() {
         question = null
+        running?.stop()
     }
 
     private fun wish(request: String): CarWish? =
@@ -141,13 +148,18 @@ internal class OwnerCarLane(
         val scope = CarReadScope.of(wish) ?: return host.reply(request, CarAnswers.CLEAR_NOT_BUILT)
         val turn = host.ownerTurn
         val started = AtomicBoolean(false)
+        val stop = CarReadStop()
         reading = true
+        running = stop
         host.activity("AUTO · liest über „${CarAnswers.quote(candidate.name)}“ · nur lesen")
         host.runJob(request, JOB_LABEL, work = {
             started.set(true)
-            readout().readFrom(port, candidate, scope)
+            readout().readFrom(port, candidate, scope, stop)
         }) { result ->
             reading = false
+            if (running === stop) running = null
+            // After the owner's STOP nothing more is said or shown; the log keeps that the read ended.
+            if (stop.stopped) return@runJob host.activity(CarAnswers.STOPPED_LOG)
             result.onSuccess { outcome -> deliver(request, wish, candidate, outcome, turn) }
                 .onFailure { error ->
                     when {

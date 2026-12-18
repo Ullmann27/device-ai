@@ -28,6 +28,9 @@ internal object CarAnswers {
     const val LINK_LOST = "Die Bluetooth-Verbindung zum Stecker ist abgerissen."
     const val SESSION_LOST = "Der Dialog mit dem Stecker ist unerwartet stehen geblieben; ich lese nichts weiter."
     const val FAILED = "Das Auslesen ist fehlgeschlagen; im Auto wurde nichts verändert."
+    /** Why a read ended on the owner's STOP. The lane says nothing more after a STOP; the log keeps [STOPPED_LOG]. */
+    const val STOPPED = "Das Auslesen ist mit STOPP beendet; die Verbindung zum Stecker ist getrennt."
+    const val STOPPED_LOG = "AUTO · mit STOPP beendet · keine Verbindung mehr offen · nichts geschrieben"
     const val NOTHING_CHANGED = "Nur gelesen – im Auto wurde nichts verändert."
     const val NO_EXPLANATIONS = "Erklärungen zu den Codes sind nicht eingebaut; ich nenne nur, was das Auto meldet."
     const val CONNECT_CLOSING = "Die Verbindung habe ich wieder getrennt. Sag „Lies die Fehler vom Auto aus“ oder „Zeig " +
@@ -76,6 +79,7 @@ internal object CarAnswers {
             CarReadFailure.LINK_LOST -> "Verbindung abgerissen"
             CarReadFailure.TOO_LONG -> "Zeitlimit"
             CarReadFailure.SESSION -> outcome.end.stop?.name ?: "Dialog beendet"
+            CarReadFailure.STOPPED -> "mit STOPP beendet"
         }
         is CarReadOutcome.Read -> "AUTO · " + (if (outcome.interruption == null) "ausgelesen" else "teilweise ausgelesen") +
             " · ${outcome.findings.faults.map { it.code }.distinct().size} Fehlercode(s) · " +

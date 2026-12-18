@@ -16,8 +16,20 @@ import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.File
 import java.io.IOException
 import java.util.concurrent.CancellationException
+
+/** A plug end that runs [onRead] before its [at]-th read: the owner's STOP arriving while the work thread reads. */
+internal class CarLinkStoppedWhileReading(private val inner: CarLink, private val at: Int, private val onRead: () -> Unit) :
+    CarLink by inner {
+    private var reads = 0
+
+    override fun read(waitMs: Long): String {
+        if (++reads == at) onRead()
+        return inner.read(waitMs)
+    }
+}
 
 /** A host without Android: everything the lane says, shows and starts is recorded. */
 internal class CarFakeHost : OwnerAreaHost {
@@ -340,6 +352,54 @@ class OwnerCarLaneTest {
         host.cancelJobs = false
         lane.handle("Lies die Fehler vom Auto aus")
         assertEquals(1, host.withDisplays.size)
+    }
+
+    @Test fun theOwnersStopBeforeTheReadStartsSendsNothingToThePlug() {
+        host.holdJobs = true
+        lane.handle("Lies die Fehler vom Auto aus")
+        lane.reset()
+        host.runJobs()
+        assertTrue("nothing is opened after STOP", port.opened.isEmpty())
+        assertTrue(host.replies.isEmpty())
+        assertTrue(host.said.isEmpty())
+        assertNull(host.staged[CarStageRecord.KEY])
+        assertEquals("AUTO · mit STOPP beendet · keine Verbindung mehr offen · nichts geschrieben", host.log.last())
+        // Free again: the next wish reads, with its displays.
+        host.holdJobs = false
+        lane.handle("Lies die Fehler vom Auto aus")
+        assertEquals(listOf(obd), port.opened)
+        assertEquals(1, host.withDisplays.size)
+    }
+
+    @Test fun theOwnersStopDuringTheReadEndsItAndClosesTheConnection() {
+        // The STOP arrives while the work thread waits for the plug (here: before its sixth read, in the setup).
+        port.opener = { CarLinkStoppedWhileReading(link(ConstructedAdapter()), at = 6) { lane.reset() } }
+        lane.handle("Lies die Fehler vom Auto aus")
+        val link = links.single()
+        assertTrue("the connection is closed", link.closed >= 1)
+        assertFalse("the read ended early: ${link.adapter.written}", "03\r" in link.adapter.written)
+        assertTrue(host.replies.isEmpty())
+        assertTrue(host.withDisplays.isEmpty())
+        assertTrue(host.said.isEmpty())
+        assertNull(host.staged[CarStageRecord.KEY])
+        assertEquals("AUTO · mit STOPP beendet · keine Verbindung mehr offen · nichts geschrieben", host.log.last())
+        everythingWrittenIsARead()
+        // The lane is free again.
+        port.opener = { link(ConstructedAdapter()) }
+        lane.handle("Lies die Fehler vom Auto aus")
+        assertEquals(1, host.withDisplays.size)
+        assertEquals(1, links.last().closed)
+    }
+
+    @Test fun theOwnersStopReachesTheAreaLanes() {
+        // AgentActivity's owner STOP (button, „■“ while busy, the stage's STOP) calls OwnerAreaLanes.reset(); without
+        // it a read under way would keep the plug connected and the work lane taken after STOP.
+        val main = listOf(File("src/main/java/at/heinz/deviceai"), File("app/src/main/java/at/heinz/deviceai")).first { it.isDirectory }
+        val activity = File(main, "AgentActivity.kt").readText()
+        val start = activity.indexOf("    private fun cancelLocalRequest() {")
+        assertTrue("owner STOP not found", start >= 0)
+        val body = activity.substring(start, activity.indexOf("\n    }\n", start))
+        assertTrue(body, body.contains("ownerAreaLanes.reset()"))
     }
 
     @Test fun aPlugThatDoesNotAnswerIsNamed() {

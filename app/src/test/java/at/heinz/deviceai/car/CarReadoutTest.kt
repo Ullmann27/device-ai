@@ -269,6 +269,76 @@ class CarReadoutTest {
         assertEquals(CarAnswers.PERMISSION_DENIED, denied.message)
     }
 
+    @Test fun aStopBeforeTheReadOpensNothing() {
+        val stop = CarReadStop().also { it.stop() }
+        val port = FakeCarPort(opener = { link() })
+        val end = failed(readout().readFrom(port, plug, CarReadScope.FAULTS, stop))
+        assertEquals(CarReadFailure.STOPPED, end.failure)
+        assertEquals(CarAnswers.STOPPED, end.message)
+        assertTrue(port.opened.isEmpty())
+    }
+
+    @Test fun aStopWhileConnectingIsTheStopAndNotAnUnreachablePlug() {
+        val stop = CarReadStop()
+        // The port closes the connection being made on STOP; connect() then fails like this.
+        val port = FakeCarPort(opener = { stop.stop(); throw IOException("socket closed") })
+        assertEquals(CarReadFailure.STOPPED, failed(readout().readFrom(port, plug, CarReadScope.FAULTS, stop)).failure)
+    }
+
+    @Test fun aStopRightAfterConnectingClosesTheLinkUnused() {
+        val stop = CarReadStop()
+        val wire = link()
+        val port = FakeCarPort(opener = { stop.stop(); wire })
+        assertEquals(CarReadFailure.STOPPED, failed(readout().readFrom(port, plug, CarReadScope.FAULTS, stop)).failure)
+        assertTrue(wire.closed >= 1)
+        assertEquals(0, wire.writes)
+    }
+
+    @Test fun aStopDuringTheReadClosesTheLinkAndAsksNothingMore() {
+        val stop = CarReadStop()
+        val wire = link()
+        // Shortly after the setup (one read drains, one per setup command), STOP comes from the UI thread.
+        val port = FakeCarPort(opener = { CarLinkStoppedWhileReading(wire, at = 17) { stop.stop() } })
+        val outcome = readout().readFrom(port, plug, CarReadScope.FAULTS, stop)
+        val ended = when (outcome) {
+            is CarReadOutcome.Read -> outcome.interruption
+            is CarReadOutcome.Failed -> outcome.end
+        }
+        assertEquals(outcome.toString(), CarReadFailure.STOPPED, ended?.failure)
+        assertTrue("the stop closed the link: ${wire.closed}", wire.closed >= 1)
+        assertTrue(wire.adapter.written.toString(), wire.adapter.written.size < setup.size + 4)
+        assertOnlyReads(wire)
+
+        // The same stop checked between the steps, without a link that throws: nothing is written after it.
+        val quiet = link()
+        val between = CarReadStop()
+        val counted = CarLinkStoppedWhileReading(object : CarLink by quiet {
+            override fun close() = Unit
+        }, at = 20) { between.stop() }
+        val stopped = readout().run(counted, CarReadScope.REPORT, stop = between)
+        assertTrue(stopped.toString(), stopped is CarReadOutcome.Read && stopped.interruption?.failure == CarReadFailure.STOPPED)
+        assertTrue(quiet.adapter.written.size < setup.size + 18)
+    }
+
+    @Test fun theStopHandleClosesWhatIsHeldOnceAndOnlyThat() {
+        val stop = CarReadStop()
+        val first = link()
+        val second = link()
+        assertTrue(stop.hold(first))
+        stop.release(first)
+        assertTrue(stop.hold(second))
+        stop.stop()
+        assertEquals(0, first.closed)
+        assertEquals(1, second.closed)
+        stop.stop()
+        assertEquals("closed once", 1, second.closed)
+        // Held after the STOP: closed at once, and the read must not use it.
+        val late = link()
+        assertFalse(stop.hold(late))
+        assertEquals(1, late.closed)
+        assertTrue(stop.stopped)
+    }
+
     @Test fun everyPlanOfEveryScopeIsReadOnly() {
         val identity = AdapterIdentity("2.1", "", AdapterVerdict.PLAUSIBLE, emptyList())
         val everything = AdapterProfile(identity, 12.0, 6, 3, mapOf(0x7E8 to (0x00..0xFF).toSet()), emptyList())
