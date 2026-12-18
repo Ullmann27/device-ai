@@ -1056,9 +1056,14 @@
     stage.style.setProperty('--holo-tilt-x', x.toFixed(2)); stage.style.setProperty('--holo-tilt-y', y.toFixed(2));
   }
   let tiltBound = false;
-  /** The motion sensor is only listened to while the room is open and the stage released its full effects. */
+  /**
+   * The motion sensor is only listened to while the room is open, the stage released its full effects and Android
+   * reports the stage awake (heat W3: a registered listener keeps the device's motion sensors running).
+   */
   function syncTilt() {
-    const wanted = isOpen() && document.body.dataset.nativeEffects === 'full' && document.body.dataset.nativeLightMotion !== 'off';
+    const rest = document.body.dataset.nativeRest;
+    const wanted = isOpen() && document.body.dataset.nativeEffects === 'full' && document.body.dataset.nativeLightMotion !== 'off' &&
+      (rest === undefined || rest === 'awake');
     if (wanted === tiltBound) return;
     tiltBound = wanted;
     if (wanted) window.addEventListener('deviceorientation', onTilt);
