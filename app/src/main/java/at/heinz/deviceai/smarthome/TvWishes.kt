@@ -36,7 +36,12 @@ internal sealed interface TvWish {
  * television must be named as the place („am Fernseher“, „auf dem TV“, „auf dem Fernseher im Wohnzimmer“) or, in a
  * question, as the subject („Welche Apps hat der Fernseher?“). „Im Fernsehen“ is the programme, not the device, and
  * is never taken. A sentence without the television is another lane's („Öffne Netflix“, „Spiel Queen auf Spotify“,
- * „Zeig mir das neueste Video von …“); only [followUp] takes two short forms right after this lane's own app order.
+ * „Zeig mir das neueste Video von …“); only [followUp] takes two short forms right after this lane's own television
+ * order, and not when they name another device („Tipp Inception am Handy ein“).
+ *
+ * Not an order: a sentence that starts like a question, with or without its question mark (as in [HomeCommandParser];
+ * speech input often has none), a negated one („Öffne Netflix am Fernseher nicht“) and two orders in one („… auf
+ * Netflix und mach lauter“). A title with „nicht“ or „kein“ in it is then left to the owner – failing closed.
  *
  * Media sentences with the television as the place are read by the media area's own recogniser ([MediaWishes], no
  * form is repeated here); only its search, play and newest-video wishes for a television are taken, with the
@@ -69,12 +74,15 @@ internal object TvWishes {
     private const val OPEN = "(?:öffnen|oeffnen|starten|aufmachen|aufrufen)"
     private const val ASK = "(?:kannst|könntest|koenntest|würdest|wuerdest)\\s+du"
     private const val TAIL = "(?:\\s+bitte)?"
+    /** „Ich möchte Netflix am Fernseher öffnen“: the owner's wish in the first person, not part of the app's name. */
+    private const val WANT = "(?:(?:ich|wir)\\s+(?:will|wollen|möchte|moechte|möchten|moechten|würde|wuerde|würden|wuerden)\\s+" +
+        "(?:(?:gern|gerne|jetzt|mal|bitte|kurz)\\s+){0,2})?"
 
     private val openForms = listOf(
         Regex("^$LEAD(?:öffne|oeffne|starte|start)\\s+$POLITE$THE_APP$APP$APP_WORD$TAIL$", options),
         Regex("^$LEAD(?:mach|mache)\\s+$POLITE$THE_APP$APP$APP_WORD\\s+(?:auf|an)$TAIL$", options),
         Regex("^$LEAD(?:ruf|rufe)\\s+$POLITE$THE_APP$APP$APP_WORD\\s+auf$TAIL$", options),
-        Regex("^$LEAD$THE_APP$APP$APP_WORD\\s+$OPEN$TAIL$", options))
+        Regex("^$LEAD$WANT$THE_APP$APP$APP_WORD\\s+$OPEN$TAIL$", options))
     private val politeOpen = Regex("^$LEAD$ASK\\s+$POLITE$THE_APP$APP$APP_WORD\\s+$OPEN$TAIL$", options)
     /** „Öffne Netflix am Fernseher und such nach Inception“: the app, then the search in it. */
     private val openThenSearch = Regex("^$LEAD(?:öffne|oeffne|starte|start)\\s+$POLITE$THE_APP$APP$APP_WORD\\s+und\\s+" +
@@ -105,6 +113,16 @@ internal object TvWishes {
     private val abilitiesWith = Regex("^$LEAD(?:was|welche\\s+sachen)\\s+(?:kannst|könntest|koenntest)\\s+du\\s+(?:alles\\s+)?" +
         "mit\\s+(?:dem|meinem|unserem)\\s+$ADJ$TV$ROOM\\s+(?:machen|tun|anfangen|steuern)$END$", options)
 
+    /** A sentence that starts like a question is one, with or without its question mark (the words of [HomeCommandParser]). */
+    private val questionStart = Regex("^$LEAD(?:ist|sind|läuft|laeuft|was|wie|warum|wieso|weshalb|welche|welcher|welches|wo|" +
+        "wer|wann|hat|hast|bist|kann|darf|soll|sollte|könnte|koennte|muss|wird|geht)$END", options)
+    /** A negation anywhere: „Öffne Netflix am Fernseher nicht“ must never open Netflix, „Gib nichts ein“ type nothing. */
+    private val negation = Regex("(?:^|\\s)(?:nicht|nichts|kein|keine|keinen|keinem|keiner|keines|keins|nie|niemals)$END", options)
+    /** Another device as the place („am Handy“, „ins Navi“, „auf dem Tablet“): a follow-up naming it is not for the television. */
+    private val elsewhere = Regex("(?:^|\\s)(?:am|aufm|im|ins|auf\\s+(?:dem|den|das|meinem|meinen|unserem|unseren)|" +
+        "in\\s+(?:das|den|die|dem|der|mein|meinem|meine|meinen|unser|unserem))\\s+[\\p{L}-]{0,20}(?:handy|telefon|smartphone|" +
+        "tablet|laptop|computer|rechner|browser|navi|navigationsgerät|navigationsgeraet|auto|radio|pc)$END", options)
+
     private val edge = Regex("^[\\s\"'„“”‚‘’«»]+|[\\s\"'„“”‚‘’«».!,;:]+$")
     private val spaces = Regex("\\s{2,}")
 
@@ -114,8 +132,8 @@ internal object TvWishes {
      * Deutsch am Fernseher“ is a search for „Filme auf Deutsch“, not one in an app „Deutsch“.
      */
     fun parse(raw: String?, knownApp: (String) -> Boolean = { TvApps.entry(it) != null }): TvWish? {
-        val asked = raw?.trimEnd()?.endsWith("?") == true
         val text = clean(raw) ?: return null
+        val asked = raw?.trimEnd()?.endsWith("?") == true || questionStart.containsMatchIn(text)
         if (listSubject.matches(text) || listShow.matches(text)) return TvWish.ListApps
         if (refresh.matches(text) || refreshUpdate.matches(text)) return TvWish.RefreshApps
         if (abilitiesWith.matches(text)) return TvWish.Abilities
@@ -125,6 +143,7 @@ internal object TvWishes {
         }
         val linked = link?.let { text.replace(it.first, "<link>") } ?: text
         val rest = withoutPlace(linked) ?: return null
+        if (negation.containsMatchIn(rest)) return null
         if (listAt.matches(rest)) return TvWish.ListApps
         if (runningAt.matches(rest)) return TvWish.RunningApp
         if (abilitiesAt.matches(rest)) return TvWish.Abilities
@@ -138,9 +157,12 @@ internal object TvWishes {
         searchThere.matchEntire(rest)?.let { return query(it)?.let { q -> TvWish.Search(null, q) } }
         (searchAppFirst.matchEntire(rest) ?: searchInApp.matchEntire(rest))?.let { match ->
             val app = TvApps.spokenName(match.groups["app"]!!.value)
+            // „Such Inception auf Netflix und mach lauter“: an app and a second order, not one app name (as in [open]).
+            val second = joined.find(app)
+            if (second != null && knownApp(app.substring(0, second.range.first).trim())) return null
             val q = query(match)
             val play = match.groups["verb"]?.value?.lowercase()?.startsWith("spiel") == true
-            if (q != null && app.isNotEmpty() && knownApp(app)) return TvWish.Search(app, q, play)
+            if (q != null && app.isNotEmpty() && second == null && knownApp(app)) return TvWish.Search(app, q, play)
             if (q != null && play) return null
         }
         searchAnywhere.matchEntire(rest)?.let { return query(it)?.let { q -> TvWish.Search(null, q) } }
@@ -153,12 +175,14 @@ internal object TvWishes {
     }
 
     /**
-     * The two short forms that follow this lane's own app order without the television named again: „Tipp
-     * Inception ein“, „Such dort nach Inception“. The caller decides whether such an order was just given.
+     * The two short forms that follow this lane's own television order without the television named again: „Tipp
+     * Inception ein“, „Such dort nach Inception“ – not negated, and not when they name another device („am Handy“).
+     * The caller decides whether such an order was just given.
      */
     fun followUp(raw: String?): TvWish? {
         if (raw?.trimEnd()?.endsWith("?") == true) return null
         val text = clean(raw) ?: return null
+        if (negation.containsMatchIn(text) || elsewhere.containsMatchIn(text)) return null
         typeForm.matchEntire(text)?.let { return query(it)?.let(TvWish::Type) }
         searchThere.matchEntire(text)?.let { return query(it)?.let { q -> TvWish.Search(null, q) } }
         return null
@@ -210,7 +234,7 @@ internal object TvWishes {
         return TvWish.OpenApp(app)
     }
 
-    private val joined = Regex("(?:^|\\s)(?:und|dann|danach|oder)(?:\\s|$)")
+    private val joined = Regex("(?:^|\\s)(?:und|dann|danach|oder)(?:\\s|$)", RegexOption.IGNORE_CASE)
 
     /** The search field or keyboard of an app: the owner opens it, this lane types into it. */
     private val searchWords = setOf("suche", "die suche", "suchfeld", "das suchfeld", "suchleiste", "die suchleiste",
