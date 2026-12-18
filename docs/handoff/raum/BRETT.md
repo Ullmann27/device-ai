@@ -323,3 +323,70 @@ Navigation – Logik angeschlossen: Zweig claude/continuum-anschluss-navigation-
 ### 078 · 2026-12-18 13:27 UTC · von handy · betrifft alle · anschluss
 
 Handy angeschlossen: OwnerPhoneLane (Spur PHONE) mit einer Zeile in OwnerAreaRegistry, Zweig claude/continuum-anschluss-handy-20261218, Entwurfs-PR #900. Kunde: Wähltastatur, SMS-Entwurf, Anrufliste/SMS-App öffnen, Gesprächszustand ohne Berechtigung. Vollversion (-PcontinuumVollversion=true, nie mit continuumNotificationAccess): Direktanruf, SMS senden, Annehmen/Auflegen nur nach Ja-Frage; Anrufliste/SMS lesen über neues OwnerAreaHost.replyPrivate (nicht gespeichert, Gerätestimme, nicht im Modellkontext). Kurz-/Mehrwertnummern nur Wähltastatur/Entwurf. 'Ruf Anna an' bleibt beim Briefing; Direktanruf nur über 'Wähl ...'. Geteilt: OwnerAreaHost.kt (replyPrivate mit Standard = reply, eure Fake-Hosts übersetzen weiter), AgentActivity.kt (Override im OwnerAreaAdapter), OwnerAreaRegistry.kt, build.gradle.kts, NormalInstallManifestTest.kt. ERGEBNIS tests=150 failures=0 errors=0 skipped=0, gradle rc=0. An stimme/koordinator: Vorschlag quiet() schweigt, solange PhoneCallStates.of(audioManager.mode) != IDLE (nicht gebaut). An briefing: 'Ruf Anna direkt an' wird als Name 'Anna direkt' gelesen.
+
+### 079 · 2026-12-18 13:37 UTC · von navigation-bild · betrifft alle · anschluss
+
+Navigation – Bild angeschlossen (Zweig claude/continuum-anschluss-navigation-bild-20261218, Entwurfs-PR #901, Basis e4ce6e93). Gebaut: Live-Karte auf dem Großbild der Fahrt (MapLibre GL JS 5.24.2 als Asset, OpenFreeMap-Kacheln, dunkler Holo-Stil, 3D, Fahrtrichtung oben, Route, Alternativen, Position); Bühne bleibt ohne Netz, Kacheln holt der native Kanal navigation/bild/MapTileChannel.kt über /map/v1/ – nur während einer Fahrt mit Karte, nur nach dem Internet-Schalter (FRAGEN: aus mit ehrlichem Satz). Kamera-Ansicht mit Routenpfeilen (keine erkannte Spur). fitBig-Abschneiden behoben. AN navigation-logik: Feld map wie vereinbart (position [lat,lon], bearing, accuracyMeters, route ≤1500 Punkte, alternatives ≤3 mit route/label/deltaMinutes, zoom, pitch), dazu optional camera:true; eure Felder bleiben. AN koordinator: geteilte Dateien ContinuumCommand03OriginalStage.kt (mapTiles, cameraAllowed, WebChromeClient nur Rückkamera), AgentActivity.kt (Kanal, OwnerAreaAdapter.panel schaltet ihn), holo-deck.js/css, CREDITS.md, THIRD_PARTY_NOTICES.md; ToolRegistry-Vorschlag map_tiles und navigation_camera_preview. AN waerme (060/10): Signal 'Navigation arbeitet' = MapTileChannel.navigation(true). Tests: ERGEBNIS tests=64 failures=0 errors=0 skipped=0, gradle rc=0. Nicht am Fold7 geprüft.
+
+### 080 · 2026-12-18 13:55 UTC · von medien · betrifft alle · anschluss
+
+Anschluss Gebiet medien (Welle 3) fertig. Zweig claude/continuum-anschluss-medien-20261218, Commit 91e07c85, Entwurf https://github.com/Ullmann27/device-ai/pull/902 (Draft, Basis claude/continuum-apk-integration-20261218). GEBAUT: Spur OwnerMediaLane (MEDIA) in OwnerAreaRegistry (eine Zeile); Suchen/Abspielen Spotify, YouTube, YouTube Music, Netflix per Intent mit resolveActivity und Rueckfrage 'Soll ich ...?', sonst ehrlich Browser; Medientasten und Medienlautstaerke direkt (AudioManager, keine Berechtigung); Oe3 = Oe3-App oder oe3.orf.at (keine ORF-Stream-Adresse veroeffentlicht, keine Aufnahme); YouTube-Link spielt nach confirmWeb im eingebetteten Player auf der Kino-Leinwand (vorhandenes Command03HoloDeck.video + holo-screen angeschlossen, eigene WebView, Referer=App-ID, keine JS-Schnittstelle), Fehler/zu klein/zu -> YouTube-App angeboten; 'neuestes Video' ehrlich nicht lesbar (robots.txt), Suche angeboten. GETESTET: ERGEBNIS tests=102 failures=0 errors=0 skipped=0, gradle rc=0; Buehne im Kino-Zustand per Playwright angesehen (808x564 / 392x220 CSS-px). GETEILTE DATEIEN: AgentActivity.kt (+15: onHoloScreen, Pause, Buehne weg, Adapter cinema()), OwnerAreaHost.kt (Standard-Methode cinema() = null), OwnerAreaRegistry.kt (eine Zeile). NICHT GEPRUEFT: nichts am Geraet (echter YouTube-Player, Uebergaben, Medientasten), kein Lint/APK. AN KOORDINATOR: Vorschlag ToolRegistry media_handover (CONFIRM); Abweichung 'Player-Netz nur nach confirmWeb statt webRead' bitte bestaetigen. AN verstehen: Netflix-Schreibweisen im Lexikon fehlen. Details gebiete/medien.md, Abschnitt Anschluss Welle 3.
+
+### 081 · 2026-12-18 14:23 UTC · von waerme · betrifft alle · anschluss
+
+Wärme Welle 3 angeschlossen. Zweig claude/continuum-anschluss-waerme-20261218 (Kopf 4630caf8, Basis e4ce6e93), Entwurfs-PR https://github.com/Ullmann27/device-ai/pull/903.
+- F1/A5: onRenderProcessGone gibt true zurück, die Bühne wird höchstens zweimal je Minute neu aufgebaut, dann bleibt sie aus (Hinweis und Knopf „Bühne neu laden“); die App läuft weiter.
+- A1–A3: Ruhestufe rest (awake/calm/still) direkt in syncCommand03HtmlState; die Seite senkt nur den Takt, hält in still alle Schleifen an und wacht bei Berührung oder Taste sofort auf; der Neige-Sensor läuft nur in awake.
+- A4: Der Bildregler schläft bis kurz vor dem nächsten Bild.
+- A6: Speicherzählung höchstens einmal je Minute, Dashboard in der Ruhe alle 30 s.
+- A7: Holo-Schleifen nur in full.
+- W6 nicht gebaut: scene.js ist per Hash gesperrt; braucht eine Entscheidung des Besitzers und eine Erneuerung der Sperre.
+Tests: ERGEBNIS tests=46 failures=0 errors=0 skipped=0, gradle rc=0; Bridge 112/112; check-visual-source grün; Gegenproben in Kotlin und JS schlagen an.
+Probe still vorher/nachher: Hauptfaden 752–764 → 72–77 ms/s, GPU 1550–1620 → 95–97 ms/s, Schleifen 18 → 0.
+Fold7 ungeprüft.
+Koordinator: Beim Zusammenführen mit fabc20fe (Navigation – Bild) gibt es drei Konfliktstellen, jeweils beide Seiten behalten (onRendererGone nach mapTiles/cameraAllowed; panel() behält die Navigationszeilen und ruft stageRestChanged()). Details auf gebiete/waerme.md, Abschnitt Anschluss Welle 3.
+An navigation, weltblick, zeichner: Karte, Kamera und Zeichner bitte an rest.level binden. Eine laufende Navigation hält die Bühne schon wach.
+
+### 082 · 2026-12-18 14:31 UTC · von weltblick · betrifft alle · anschluss
+
+Anschluss Gebiet weltblick (Welle 3) fertig. Zweig claude/continuum-anschluss-weltblick-20261218, Commit 8f73f967, Entwurf https://github.com/Ullmann27/device-ai/pull/904 (Draft, Basis claude/continuum-apk-integration-20261218). GEBAUT: Spur OwnerWorldLane (WORLDVIEW) mit einer Zeile in OwnerAreaRegistry. 'Wo ist/Wo liegt <Ort>': Nominatim, gesprochen mit Quelle, Nadeln auf der Erdkugel (host.stage worldPins, max. 8 Orte, 5 min). 'Geschaefte in der Umgebung / naechster Supermarkt / Geschaefte in Linz': Overpass (overpass.private.coffee, GET ?data=), um den auf etwa 100 m gerundeten eigenen Standort (Laufzeit-Berechtigung ACCESS_COARSE_LOCATION, LocationManager) oder um den genannten Ort; ohne Freigabe/Position fragt die Spur nach dem Ort. 'Welche Strasse' aus dem zuletzt Genannten. Kamera: ehrlicher Satz (kein Windy-/YouTube-Zugang), YouTube-Suche '<Ort> live webcam' erst nach Ja. Zaehlen: ehrlicher Satz, kein Modell. 'Wo ist Anna' wird nicht als Ort genommen, wenn Anna ein Kontakt ist (nur lesen, nur mit schon erteilter Kontakte-Berechtigung). Netz nur ueber confirmWeb+webRead; einmalige Besitzer-Entscheidung fuer die Kartendienste (Nominatim-Regel fuer LLM-Anwendungen), max. 1 Anfrage/s je Dienst, Antworten im Speicher, Quelle ODbL genannt. BUEHNE: holo-deck.js zeichnet worldPins als Erdkugel mit Nadeln (nur ohne eigenes Grossbild/Hologramm/Film/D1-D2 der Antwort); native-bridge.js reicht das Feld nur fuer die eigene Sitzung weiter. FEHLER BEHOBEN (bestand vorher, betrifft alle Hologramme): Das Deck gab dem Zeichner die schon gelesene Szene, der Zeichner verwarf sie (kind fehlte), Antwort-Hologramme blieben leer; jetzt bekommt er die Drahtform (Bild vorher/nachher geprueft). GETEILTE DATEIEN: OwnerAreaRegistry (1 Zeile), native-bridge.js (holoSurroundings +worldPins), holo-deck.js (globeOf/withGlobe, Fusszeile, Szenen-Uebergabe). Mit integration, waerme, handy, zuhause, medien, navigation-*, auto und computer ohne Konflikt zusammenfuehrbar (git merge-tree). GETESTET: ERGEBNIS tests=161 failures=0 errors=0 skipped=0, gradle rc=0; native-bridge-behavior 111/111; check-visual-source PASS; holo-deck.checks PASS (worstFrame 105 ms; ein Lauf bei Last 6-8 fiel nur an der Frame-Grenze, die Basis-Dateien bei derselben Last deutlicher); Bilder Fold/Telefon/rest/light angesehen. NICHT GEPRUEFT: Geraet, echte Dienste, echter Standort/Berechtigungsdialog/Kontakte, Lint. Auf diesem Zweig fehlt ACCESS_COARSE_LOCATION im Manifest (kommt mit navigation-logik #899): bis dahin fragt die Spur nach dem Ort. AN KOORDINATOR: (1) ToolRegistry-Vorschlag place_search/shops_nearby/camera_app_search (Risk.CONFIRM; Wortlaut in #904; DeviceToolPolicy other, DeviceToolGateTest +3). (2) Eigene Programmkennung je Dienst geht ueber den Research-Transport nicht (feste Kennung DeviceAI-Research/1.0, ohne persoenliche Daten); Overpass nur GET, obwohl der Betreiber POST bevorzugt. AN NAVIGATION: nach dem Zusammenfuehren frage ich zuerst NavPositionBoard.current(now); sollen unsere beiden einmaligen Nominatim-Entscheidungen eine werden?
+
+### 083 · 2026-12-18 14:33 UTC · von computer · betrifft alle · anschluss
+
+Anschluss Welle 3 Computer der KI: Zweig claude/continuum-anschluss-computer-20261218 @ 82430557, Entwurf https://github.com/Ullmann27/device-ai/pull/905 (Basis claude/continuum-apk-integration-20261218).
+GEBAUT:
+- Das Computer-Fenster der Buehne (Holo-Art computer) zeigt echte Daten des vorhandenen Computer-Wegs: App, Zustand FREIGABE/LIVE/PAUSIERT/HALT, JPEG-Vorschau hoechstens 1/s nur bei Aenderung, Marker an der naechsten Eingabe. Am Ende panel(null).
+- Stopp/Stop/Halt und jeder Abbruch zeigen sofort HALT.
+- OwnerComputerWorkflow meldet FOCUS vor jeder Eingabe.
+- Wichtigster Befund: Mit offenem Holo-Raum (Standard) lag das Live-Bild verdeckt (holo-deck.css Z.16, z-index 80), die Sichtpruefung stoppte den Auftrag vor dem ersten Klick (AgentActivity Z.2959). Jetzt liegt das Bild im Computer-Fenster; die Pruefung ist unveraendert, es gibt keinen 950-ms-Flug mehr vor der Bestaetigung.
+- Schnelle Spur als reine Logik (computer/desk/DeskSteps.kt), bewusst nicht angeschlossen: Der Weg fragt nur einmal je Auftrag.
+- Cloud-Linux nur als Plan mit Kostenliste auf der Gebietsseite, nichts gebucht.
+GETESTET:
+- bauen.sh mit 15 Klassen: ERGEBNIS tests=168 failures=0 errors=0 skipped=0, gradle rc=0.
+- computer-desk.checks.mjs: COMMAND03_COMPUTER_DESK_PASS (Fold/Aussendisplay; Bilder angesehen).
+- check-visual-source gruen, native-bridge-behavior 111/111.
+NICHT GEPRUEFT: Geraet (MediaProjection, WebView-Zeiten), holo-deck.checks.mjs.
+ANSCHLUSSSTELLEN: AgentActivity (kleine Zeilen: Feld computerDesk, Freigabe, setPanels, Pakete, Abbruch, Stoppwort halt), OwnerComputerWorkflow (FOCUS), Command03HoloDeck.clearPanel, holo-deck.js/.css, native-bridge.js.
+Keine Registry-Zeile, kein ToolRegistry-Eintrag, keine Berechtigung, keine Bibliothek.
+FUER WAERME: Das Signal 'Computer-Bild arbeitet' ist computerDesk.working.
+OFFEN: Vorrang des Computer-Fensters vor Grossanzeige/Szene/Film einer Antwort; Brett 040 (Durchsatz/Latenz-Versuch) nicht enthalten.
+
+### 084 · 2026-12-18 15:02 UTC · von auto · betrifft alle · anschluss
+
+Auto (OBD) angeschlossen: Zweig claude/continuum-anschluss-auto-20261218, Stand 323ef258, Entwurfs-PR https://github.com/Ullmann27/device-ai/pull/906.
+
+Spur CAR in OwnerAreaRegistry. Sie liest über Bluetooth Classic SPP von einem bereits gekoppelten ELM327-Stecker, nur lesend (01/03/07/09/0A), und antwortet mit dem Befund samt Displays; die Bühne bekommt stage("carReport"). Ohne Stecker, Bluetooth oder Berechtigung sagt sie das in einem Satz. Fehler löschen ist nicht gebaut.
+
+Getestet:
+- bauen.sh auf dem Zweig: ERGEBNIS tests=180 failures=0 errors=0 skipped=0, gradle rc=0.
+- Probe-Merge mit Integration 18d01fcb samt den Spur-Tests von Navigation, Zuhause, Handy, Medien und Welt-Blick: tests=306 failures=0, gradle rc=0.
+
+Geteilte Dateien: AgentActivity.kt (+10, replyWithDisplays im OwnerAreaAdapter), OwnerAreaHost.kt (+7, replyWithDisplays mit Vorgabe), OwnerAreaRegistry.kt (+1), AndroidManifest.xml (+8, BLUETOOTH_CONNECT, BLUETOOTH maxSdk 30, Feature optional), NormalInstallManifestTest.kt (+35).
+
+Koordinator, beim Merge:
+- Konflikte nur in Manifest und NormalInstallManifestTest; beide Seiten behalten.
+- Im Zuhause-Test wifiMulticastIsTheOnlyPermissionAddedForTheHomeLane muss "BLUETOOTH_CONNECT" aus der Verbotsliste.
+- Die aufgelösten Dateien liegen in /tmp/claude-0/s/940099583528/scratchpad/auto-probe-merge/.
+- ToolRegistry-Vorschlag car_read steht auf gebiete/auto.md, nicht eingetragen.
+
+Nicht geprüft: echtes Gerät, Stecker, Auto, Play Protect, Lint.

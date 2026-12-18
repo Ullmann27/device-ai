@@ -94,3 +94,30 @@ Zweig `claude/continuum-anschluss-navigation-logik-20261218` (ab e4ce6e93), Entw
 - holo-deck.js setzt als Vorgabe-Quelle „Ö3“, wenn `traffic.source` fehlt – die Spur setzt die Quelle immer; die Vorgabe sollte die Bühne ändern (Hinweis an navigation-bild).
 - Fahrmodus automatisch einschalten, Heimadresse speichern („Bring mich nach Hause“ sagt derzeit ehrlich, dass keine gespeichert ist).
 - Nicht übernommen: die unfertige Datei `LaneGuidance.kt` aus Welle 1 (nur im Arbeitsbaum /home/user/wt/navigation, nicht eingecheckt); Namen kollidieren nicht.
+
+## Anschluss Welle 3
+
+Gebiet Navigation – Bild · Zweig `claude/continuum-anschluss-navigation-bild-20261218` (Basis `e4ce6e93`) · Entwurfs-PR https://github.com/Ullmann27/device-ai/pull/901
+
+**Gebaut**
+- Live-Karte auf dem Großbild der Fahrt (`app/src/main/assets/continuum-command03/holo-map.js`, MapLibre GL JS 5.24.2 BSD-3-Clause unter `vendor/`): dunkler Holo-Stil, geneigt mit 3D-Gebäuden, Fahrtrichtung oben, eigene Position mit Genauigkeitskreis, leuchtende Route, bis zu 3 Alternativen mit Hinweis an der Abzweigung, Namen, sichtbare Namensnennung.
+- Weg B: Die Bühne bleibt ohne Netz (`blockNetworkLoads`). Die Seite fragt `/map/v1/…` auf ihrem eigenen Host, `ContinuumCommand03OriginalStage` reicht das an `navigation/bild/MapTileChannel.kt`: nur tiles.openfreemap.org, vier feste Fragen, nur während einer Fahrt mit Karte, nur nach dem Internet-Schalter (AUS nichts, IMMER ja, FRAGEN aus mit ehrlichem Satz), höchstens 240/min, 4 gleichzeitig, keine Weiterleitung.
+- Datenvertrag in `holo-deck.js` displayOf (case navigation): `map{position:[lat,lon], bearing, accuracyMeters, route:[[lat,lon]…≤1500], alternatives:[{route,label≤40,deltaMinutes}]≤3, zoom 3–19 (16,5), pitch 0–70 (60)}` begrenzt und geprüft; zusätzlich `camera: true` = Wunsch nach Kamera-Ansicht.
+- Kamera-Ansicht: Rückkamera hinter der Fahrt mit Pfeilen nach der Route (keine erkannte Fahrspur – steht so auf dem Schirm); nur diese lokale Seite, nur wenn die Fahrt sie wünscht, mit Kamera-Erlaubnis, App vorne; sonst Karte.
+- Ohne Kartendaten bleibt die gezeichnete Straße mit einem ehrlichen Satz. fitBig-Fehler behoben (Fahrt passt sich selbst ein, übriges Großbild verkleinert statt abzuschneiden). Spurpfeile „leicht-rechts“ wurden vorher gekürzt und gerade gezeichnet – behoben.
+- Wärme: keine CSS-Bewegung, Karte zeichnet nur bei Änderung, Gleiten nur mit Freigabe der Bühne und höchstens mit `data-frame-limit`, Kamera ≤ 24 B/s nur in full/balanced; beides endet mit der Fahrt.
+
+**Getestet**
+- `bauen.sh` (OwnerAreaLanesTest, MapTileRoutesTest, MapTileChannelTest, Command03HoloTopicsTest, Command03HoloDeckTest): `ERGEBNIS tests=64 failures=0 errors=0 skipped=0`, `gradle rc=0`.
+- `check-visual-source.mjs`: PASS. `tools/command03-native-qa/holo-navigation.checks.mjs` offline und mit OpenFreeMap: PASS, Bilder Fold7 breit/hoch und Außendisplay selbst angesehen (erfundene Fahrt A2 bei Graz).
+- `holo-deck.checks.mjs`: Logik PASS mit gelockerten Bildzeit-Grenzen; Standard-Bildzeitgrenze scheitert auf der ausgelasteten Maschine, ebenso am Basis-Commit.
+
+**Nicht geprüft**
+- Fold7: WebView-Abfang von `fetch`, MapLibre-Worker im WebView, WebGL, Wärme, Bildrate; Kamera am Gerät (Erlaubnis, Antippen zum Start, Horizont); echte Daten von navigation-logik.
+
+**Offene Entscheidungen**
+- Besitzer: Bei Internet „Fragen“ – wie soll er für eine ganze Fahrt gefragt werden (eine Frage je Fahrt? Haken „Karte während Fahrten erlauben“)? Bis dahin ist die Karte in „Fragen“ aus; `MapTileChannel.grantForDrive()` ist die Stelle.
+- Besitzer/Koordinator: Wer fragt die Kamera-Erlaubnis an (nicht während der Fahrt)? Ich frage nicht.
+- waerme (060 Punkt 10): Signal „Navigation arbeitet“ = stehendes Navigations-Panel mit Karte (`command03MapTiles.navigation(true)` in AgentActivity); Bindung an das künftige Feld `rest` noch offen.
+- ToolRegistry-Vorschlag: Fähigkeit `map_tiles` (nur lesend, nur tiles.openfreemap.org, nur während einer Fahrt) und `navigation_camera_preview` (nur Vorschau, nichts gespeichert/gesendet).
+- weltblick (041): Kartengrundlage steht – OpenFreeMap/MapLibre über den nativen Kanal; Marken mit Beschriftung können über dasselbe `holo-map.js` kommen, wenn der Koordinator das will.

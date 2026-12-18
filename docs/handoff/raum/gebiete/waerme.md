@@ -541,3 +541,146 @@ Besitzer“; A5: wer baut den Neuaufbau der Bühne; darf `tools/stage-heat-probe
 
 **An navigation, weltblick, zeichner (über Koordinator):** Karte, Kamera-Vorschau und Zeichner bitte an
 `rest.level` binden – in `still` nichts zeichnen, in `calm` höchstens mit `rest.frameCap`.
+
+## Anschluss Welle 3
+
+Zweig `claude/continuum-anschluss-waerme-20261218` (Basis `e4ce6e93`, der Stand von
+`claude/continuum-apk-integration-20261218` auf GitHub), Entwurfs-PR: https://github.com/Ullmann27/device-ai/pull/903 (Kopf `4630caf8`).
+
+### Gebaut (was jetzt in der App wirklich angeschlossen ist)
+
+- **F1 / A5 – die Bühne überlebt das Ende ihres Zeichen-Prozesses.** `onRenderProcessGone` in
+  `ContinuumCommand03OriginalStage.kt` gibt `true` zurück. Die App stürzt nicht mehr mit ab, wenn der Renderer der
+  Bühne abstürzt oder Android ihn neben dem lokalen Modell aus Speichermangel beendet. Die Seite liefert danach nichts
+  mehr aus und bestätigt nichts mehr. `AgentActivity.onCommand03RendererGone` entfernt die tote Ansicht und baut die
+  Bühne neu auf, aber nur im Vordergrund: Im Hintergrund wartet der Neuaufbau bis `onResume`. Höchstens zwei
+  Neuaufbauten je gleitender Minute sind erlaubt (`heat/StageRendererRecovery.kt`). Beim dritten Ende bleibt die Bühne
+  aus. Die native Ansicht kommt dann zurück, mit dem Hinweis „Die Bühne ist abgestürzt (bzw. wurde vom System
+  beendet), mehrmals innerhalb einer Minute, und bleibt deshalb aus. Die App läuft weiter.“ und dem Knopf „Bühne neu
+  laden“. Auch ein neu aufgebautes Layout (Fold-Umbruch) hält die Bühne aus, bis der Besitzer den Knopf drückt.
+  Jedes Ende steht in der Werkzeug-Aktivität („BÜHNE · Zeichen-Prozess abgestürzt“ oder „BÜHNE · vom System beendet
+  (Speicher)“).
+- **A1/A2 – die Ruhestufe steht im Schnappschuss.** `syncCommand03HtmlState` fragt `StageRestTracker.decide`. Daraus
+  wird `data.put("rest", rest.wire())`, und zwar vor den Gebietsdatensätzen, damit kein Gebiet den Schlüssel
+  überschreiben kann. Es gibt einen einzigen Zeitgeber (`stageRestRecheck`), der zur nächsten Stufe einen Schnappschuss
+  schickt; `onPause` nimmt ihn weg.
+  - **Nie in Ruhe:** Arbeit (`busy`, offene Eingabe, Computer-Rückmeldung), Sprechen und Sprechauftrag, ein
+    sichtbares Live-Computerbild und eine laufende Navigation (`ownerAreaStage["navigation"].active`).
+  - **Nur ruhiger, nie still:** offenes Mikrofon, Dauergespräch, `WAITING_FOR_APPROVAL` und eine offene
+    Computer-Freigabe.
+  - **Gilt als Handlung des Besitzers:** `onUserInteraction` (Touch und Tasten), Tippen auf der Seite (Entwürfe)
+    und die Rückkehr in die App.
+  - **Gilt als neu auf der Bühne:** eine neue Zeile (`addBubble`) sowie Datensätze und Anzeigen der Gebiete.
+  - **Aufwachen:** Schnappschuss sofort, Dashboard nach 1 s wieder.
+- **A3 – die Seite liest die Ruhestufe.** `native-bridge.js` liest `state.rest`; unlesbare Datensätze gelten als
+  fehlend. Die Stufe senkt den Bildtakt nur (`min(Takt der Stufe, frameCap)`) und hebt ihn nie. In `still` setzt die
+  Seite die Klasse `native-rest-still`, die alle Animationen anhält. Berührung (`pointerdown`) und Taste (`keydown`)
+  wecken die Seite sofort selbst, ohne auf Android zu warten. Beim lokalen Rechnen wird der Takt nie über 5 gehoben.
+  `holo-deck.js` horcht auf den Lage-Sensor (Neige-Effekt) nur in `awake`.
+- **A4 – der Bildregler schläft.** Bei großem Abstand weckt `pump` die Seite nicht mehr bei jedem Bildschirmtakt. Ein
+  einziger Timer schläft bis kurz vor dem nächsten Bild. Ein höherer Takt (Aufwachen) beendet den Schlaf sofort.
+  Rückrufe, die während `pump` ein neues Bild anfordern, umgehen den Schlaf nicht mehr: Dieser Fehler steckte auch
+  im ersten Entwurf und verdoppelte die Weckrufe.
+- **A6 – Speicherzählung gedrosselt.** `ContinuumDashboardCollector` zählt die Dateien der App höchstens einmal je
+  Minute (`ThrottledRead(60_000L)`); ein Fehler bleibt gemeldet. Ruht die Bühne, fragt das Dashboard alle 30 s statt
+  alle 5 s.
+- **A7 – Dauerschleifen nur in full.** `native-holo-field::before/::after` läuft nur noch in `full`. In `light` und
+  `rest` stehen die Seitenlichter (`.workspace-sidewall>span`) und die Live-Linie still. Bewusst geblieben ist der
+  Atem-Puls der Korona beim lokalen Denken (Code67, eine Schleife).
+- **W6 – Taktlesung in scene.js: NICHT gebaut.** `scene.js` ist per Hash gesperrt
+  (`COMMAND03-HTML-VISUAL-PARITY-LOCK.json`); `check-visual-source.mjs` würde scheitern. Von außen gibt es keinen
+  Setzer für die Auflösung. Der Zweizeilen-Vorschlag (Schwelle in scene.js 786–793 am geregelten Takt statt fest bei
+  24/18 ms) braucht die Entscheidung des Besitzers (Frage 3, schärfer = wärmer) und eine Erneuerung der Sperre durch
+  den Koordinator.
+
+### Getestet
+
+- **Gradle:** `bauen.sh` mit StageRestPolicyTest (24), StageRendererRecoveryTest (7), StageHeatWiringTest (4),
+  OwnerAreaLanesTest (6) und ContinuumCockpitPresentationTest (5):
+  `ERGEBNIS tests=46 failures=0 errors=0 skipped=0`, `gradle rc=0`; mit Command03HoloTopicsTest dazu
+  `ERGEBNIS tests=55 failures=0 errors=0 skipped=0`, `gradle rc=0`.
+- **Gegenprobe Kotlin:** Gleichzeitig eingebaut wurden vier Fehler: `onRenderProcessGone` gibt `false` zurück,
+  `MAX_REBUILDS = 3`, die `rest`-Zeile fehlt im Schnappschuss, die Speicherzählung ist auf 5 s gedrosselt. Ergebnis:
+  `ERGEBNIS tests=46 failures=8`, `gradle rc=1` (F1, W1, W4 und fünf Recovery-Tests schlagen an). Danach
+  wiederhergestellt.
+- **Seitenverhalten (jsdom):** `native-bridge-behavior.test.mjs` 112/112, darunter der neue Test zur Ruhestufe und der
+  an A4 angepasste Test des Bildzählers. Gegenprobe mit je einem Fehler: Aufwachen in `set()` entfernt,
+  `pointerdown` entfernt, Regler schläft nie, `rest` ignoriert. Jeder Fehler lässt einen der beiden Tests scheitern.
+- `check-visual-source.mjs`: `COMMAND03_ORIGINAL_SOURCE_LOCK_PASS assets=35 bytes=15864219`.
+- **Bild (Chromium, Playwright, 412x915 und 900x780):**
+  - Wach, calm, still, Berührung, Zuhören, Sprechen, lokales Denken, REDUCED, wieder still, Antwort nach der Ruhe:
+    keine Seitenfehler.
+  - Im Stillstand steht ein sauberes Standbild: 0 laufende und 26 angehaltene Animationen, nichts verschwindet oder
+    springt.
+  - Eine Berührung weckt sofort (Takt 30, Stufe awake). Zuhören läuft mit 19 Schleifen, Sprechen mit 17, eine
+    Antwort nach der Ruhe mit 18. Arbeit und Sprache leben also.
+- **Wärme-Probe vorher/nachher** (`stage-idle-probe.mjs`, `STAGE_PROBE_MODE=as-is`, 320x568, Maßstab 1, zwei Runden
+  abwechselnd):
+  - **Vorher:** Assets von `e4ce6e93`. **Nachher:** Assets dieses Zweigs.
+  - **Messbedingungen:** gemeinsame Baumaschine mit 4 Kernen, Last 1,5–3, Software-Zeichnung.
+
+  | Zustand | Messgröße | vorher | nachher |
+  |---|---|---|---|
+  | Leerlauf, Stufe still | Bilder/s | 16,5–18,4 | 2 |
+  | | Weckrufe/s | 16,5–18,4 | 4 |
+  | | Hauptfaden ms/s | 752–764 | 72–77 |
+  | | Renderer ms/s | 435–459 | 47–52 |
+  | | GPU ms/s | 1550–1620 | 95–97 |
+  | | Dauerschleifen | 18 | 0 |
+  | | Sensor | an | aus |
+  | Leerlauf, Stufe calm | Bilder/s | 14,8–17,7 | 12 |
+  | | Hauptfaden ms/s | 753–765 | 544 |
+  | | GPU ms/s | 1597–1632 | 1347–1362 |
+  | | Sensor | an | aus |
+  | Denkt am Gerät | Weckrufe/s | 54 | 10 |
+  | | Hauptfaden ms/s | 246–286 | 200–205 |
+  | | Renderer ms/s | 141–150 | 92–95 |
+  | | Schleifen | 3 | 1 |
+  | REDUCED | Weckrufe/s | 48–50 | 20 |
+  | | Stilberechnungen/s | 48–50 | 0 |
+  | | Schleifen | 2 | 0 |
+  | | Renderer ms/s | 122–146 | 92–95 |
+  | BALANCED | Weckrufe/s | 19–28 | 14–16 |
+  | | Schleifen | 6 | 5 |
+  | Wach, Sprechen, Cloud | | gleich, im Rahmen der Streuung (Absicht) | |
+
+  Die Probe beweist, was die Seite vom Gerät verlangt. Sie misst nicht die Wärme, die Grafik oder den Akku des Fold7.
+
+### Nicht geprüft
+
+- Am echten Gerät (Fold7) ist nichts geprüft: weder Wärme noch Akku noch das echte Ende eines Renderers. Ein Ende des
+  Zeichen-Prozesses lässt sich hier nicht auslösen.
+- Kein Robolectric- oder Instrumententest für `onCommand03RendererGone`, `onUserInteraction` und den Hinweis. Für sie
+  gibt es nur die Quellprüfung (StageHeatWiringTest) und die reine Logik.
+- `holo-deck.checks.mjs` scheitert auf der überlasteten Baumaschine (Last 8–10 bei 4 Kernen) an der Zeitgrenze
+  „Hinweis bis zum gezeichneten Bild“. Der Basisstand `e4ce6e93` scheitert dort genauso (Median 272 ms bei einer
+  Grenze von 34 ms). Ein Lauf bei ruhiger Maschine steht aus.
+- `responsive-layout.test.mjs` lief nach den Änderungen nicht erneut (Ausgangsstand 1/1 grün).
+- Keine APK gebaut (gehört dem Koordinator).
+
+### Zusammenführen mit dem lokalen Integrationsstand
+
+Mit dem lokalen Integrationsstand `fabc20fe` (Navigation – Bild) gibt es drei Konfliktstellen. An allen dreien
+bleiben beide Seiten:
+
+1. Konstruktor von `ContinuumCommand03OriginalStage`: `onRendererGone` als letzten Parameter nach `mapTiles` und
+   `cameraAllowed` anhängen.
+2. `attachCommand03MainStage`: `mapTiles = …, cameraAllowed = {…}, onRendererGone = ::onCommand03RendererGone`.
+3. `OwnerAreaAdapter.panel`: Die Navigationszeilen bleiben, die letzte Zeile lautet
+   `if (command03Holo.panel(display)) { stageRestChanged(); scheduleCommand03HtmlState() }`.
+
+`holo-deck.js` lässt sich ohne Konflikt zusammenführen.
+
+### Offene Entscheidungen
+
+- **Besitzer:**
+  - Ruhezeiten: eingebaut sind die Werkszeiten der Seite oben (AUTO/FULL 20 s → calm, 120 s → still).
+  - Neige-Effekt in der Ruhe: so gebaut, er ist nur in `awake` an.
+  - Schärfe der Bühne und W6.
+  - Schalter „Bühne ruht nie“ in der Vollversion.
+  - Vorher-nachher-Messung am Fold7.
+- **Koordinator:**
+  - Gilt `WAITING_FOR_APPROVAL` als „aufmerksam“? So ist es gebaut.
+  - Erneuerung der Sperre, falls W6 kommen soll.
+  - Navigation, Weltblick und Zeichner: Karte, Kamera und Zeichner bitte an `rest.level` binden. Eine laufende
+    Navigation hält die Bühne schon wach.

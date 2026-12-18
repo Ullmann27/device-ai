@@ -426,3 +426,115 @@ Ich habe keine dieser Dateien angefasst. Die Code-Zeilen sind Vorschläge, nicht
    `MediaWishes.parse` als Spur auf?
 9. **An das Gebiet `zuhause`:** Reicht euch `MediaOrder` so (Ziel in den Worten des Besitzers, Dienst, Suchtext oder
    öffentliche Adresse, Vermerk abspielen), oder braucht euer Transport ein weiteres Feld?
+
+## Anschluss Welle 3
+
+Zweig `claude/continuum-anschluss-medien-20261218` (Basis `claude/continuum-apk-integration-20261218`, e4ce6e93),
+Stand 91e07c85 (zwei Commits), Entwurf https://github.com/Ullmann27/device-ai/pull/902 (Draft). Raum-Dateien nicht
+eingecheckt.
+
+**Gebaut (in der App angeschlossen):**
+
+- Spur `OwnerMediaLane` (MEDIA, `media/hub/OwnerMediaLane.kt`), eingetragen in `lanes/OwnerAreaRegistry.kt` mit einer
+  Zeile. Erkenner = `MediaWishes.parse`, rein und abweisend.
+  - Ein Lautstärke-Wunsch für ein anderes Gerät bleibt bei Zuhause.
+  - Nacktes „Lauter“, „Pause“ und „Weiter“ nimmt die Spur nicht.
+- Suchen und Abspielen in Spotify, YouTube, YouTube Music (neu: `MediaService.YOUTUBE_MUSIC`, Paket aus den
+  Asset-Links von music.youtube.com) und Netflix über `MediaWishes.handovers` → `AndroidMediaDevice` (Intent,
+  `resolveActivity`).
+  - Die erste Übergabe, die eine App annimmt, wird mit „Soll ich …?“ angeboten und erst nach dem Ja gestartet
+    (Antwortfenster 120 s, gleiche Sitzung).
+  - Ohne die App des Dienstes geht es an den Browser, so gesagt.
+  - Nimmt nichts an: ein ehrlicher Satz.
+- Wiedergabe steuern:
+  - Pause, Weiter, Nächster und Vorheriger Titel sowie Stopp als Medientaste
+    (`AudioManager.dispatchMediaKeyEvent`). Die Spur meldet „gesendet“, weil sie ohne Benachrichtigungs-Zugriff
+    nicht lesen kann, was die App daraus macht. Pause/Stopp ohne laufende Wiedergabe: „Am Handy spielt gerade
+    nichts.“
+  - Lauter/Leiser nur mit einem Wort für die Wiedergabe („Mach die Musik lauter“): eine Stufe
+    `adjustStreamVolume(STREAM_MUSIC)`, danach angesagt.
+  - Keine Berechtigung, keine Rückfrage.
+- Ö3 live (`MediaWish.Radio`, `MediaHandover.radio`):
+  - Die Spur öffnet die Ö3-App (`at.orf.android.oe3`, genannt in den Asset-Links von oe3.orf.at) auf ihrem
+    Startbildschirm, ohne App ersatzweise https://oe3.orf.at/ im Browser (Player des Senders, laut
+    orf.at/stories/3448556 vom 18.11.2026).
+  - Den Livestream startet der Besitzer dort. Eine vom ORF veröffentlichte Stream-Adresse für fremde Abspieler
+    wurde nicht gefunden, nur Adressen in Fremdverzeichnissen; deshalb gibt es keinen eigenen Abspieler und keine
+    Aufnahme.
+- Kino-Leinwand: Es gab keine YouTube-Wiedergabe in der App. Angeschlossen ist der vorhandene Weg
+  `Command03HoloDeck.video` (Modus „cinema“) + `holo-deck.js reportScreen()` → `holo-screen` →
+  `ContinuumCommand03OriginalStage.onHoloScreen` (bisher nirgends übergeben).
+  - Neu ist nur der Player selbst: `AndroidCinemaSurface`, eine eigene WebView über der Bühne genau auf dem
+    gemeldeten Platz. `CinemaPlayerPage` lädt sie mit `loadDataWithBaseURL("https://<App-ID>")`.
+  - Die Seite hat genau ein iframe und die IFrame-API. Es gibt keine JavaScript-Schnittstelle; Ereignisse kommen
+    über eine abgefangene Navigation `continuum-cinema://event/…`, nach Generation gefiltert.
+  - Ablauf: Ein YouTube-Link führt zur Freigabe-Frage (`host.confirmWeb`, Read der Embed-Adresse), danach
+    Leinwand.
+  - Endet die Freigabe oder wird das Internet abgeschaltet, ist das Video zu. Geht die App in den Hintergrund,
+    pausiert der Player; ist die Bühne weg, ist der Player weg.
+  - Die YouTube-App wird angeboten bei Fehler 101/150/5, bei zu kleiner Leinwand, wenn nach 8 s kein Platz
+    gemeldet ist, wenn das Holo-Deck zu ist, ohne Bühne oder bei Internet AUS.
+  - „Schließ das Video“, „Pausiere das Video“ und „Spiel weiter“ wirken auf die Leinwand. Ein Ja zu einer
+    anderen App schließt die Leinwand vorher.
+- „Neuestes Video von Kanal X“: Die Spur sagt ehrlich, dass sie es nicht selbst nachsehen kann. robots.txt am
+  18.12.2026 erneut gelesen: `Disallow: /feeds/videos.xml`, `Disallow: /results`; ein Data-API-Schlüssel ist nicht
+  eingetragen. Sie bietet die Suche in der YouTube-App an. Es gibt keinen Feed-Abruf (Brett 013).
+- Wunsch für Fernseher oder Radio im Haus: ein ehrlicher Satz, dass das Gebiet Zuhause das baut; nichts startet am
+  Handy.
+- Prüfung: Befund „Netflix-Lexikon fehlt“ bleibt offen (gemeinsame Datei des Gebiets `verstehen`, siehe 6 unten).
+  MediaText-Grenze bleibt bewusst.
+
+**Getestet:** `bauen.sh /home/user/wt/a-medien meine-tests.txt` mit 9 Testklassen (MediaReference, MediaHandover,
+YouTubeChannelFeed, CinemaScreen, MediaWish, MediaOrder, OwnerMediaLane, CinemaPlayerPage, OwnerAreaLanes), nur JVM,
+Attrappen für Host, Gerät und Leinwand. Letzter Lauf auf genau 91e07c85:
+`ERGEBNIS tests=102 failures=0 errors=0 skipped=0` · `gradle rc=0`.
+
+- Gegenbeispiele der Nachbargebiete sind ausdrücklich getestet: „Ruf Anna an“, „Schreib Anna auf WhatsApp …“,
+  „Fass mir die Nachrichten zusammen“, „Wo ist Anna?“, Wetter, Kalender, Navigation, „Mach den Fernseher
+  lauter“, „Schalte auf Kanal 4“, „Öffne Spotify“, Coding, Akte, Dokument, Figur, Auto, „Pause“, „Lauter“ und
+  ein Link zum Verschicken.
+- Bild: Bühne im Kino-Zustand mit Playwright/Chromium (`--no-sandbox`, `--enable-unsafe-swiftshader`) auf Fold
+  834×1112 und Telefon 412×915 gerendert und selbst angesehen.
+  - Die Leinwand meldet 808×564 bzw. 392×220 CSS-px, beides über 200×200.
+  - Der Player deckt die Leinwand samt ihrer Zeile „YouTube-Video · …“ ab. Das ist gewollt: Über dem Player
+    darf nichts liegen; Fehler sagt die Spur an.
+
+**Nicht geprüft:**
+
+- Nichts am Gerät:
+  - keine echte Übergabe an Spotify, YouTube, YouTube Music, Netflix oder die Ö3-App;
+  - der echte YouTube-Player in der WebView: Referer/153, Autoplay über die Hälfte, ob die Ereignis-Navigation
+    bei jedem Ereignis ankommt, Vollbild;
+  - Medientasten an echten Apps; Lautstärke-Stufen am Fold7.
+- Kein Lint, kein APK-Bau.
+- Kein gemeinsamer Lauf mit den Erkennern der anderen Gebiete; nur deren Sätze als Gegenbeispiele.
+- Buehnen-Dateien nicht geändert (check-visual-source.mjs daher nicht nötig).
+
+**Geteilte Dateien:**
+
+- `AgentActivity.kt` (+15):
+  - `onHoloScreen = { command03Cinema?.place(it) }` beim Bau der Bühne
+  - `command03Cinema?.pause()` in `pauseCommand03Media`
+  - `command03Cinema?.stageGone()` in `closeCommand03HtmlStage`
+  - Feld und Fabrik `command03Cinema()`, die `command03Holo.video(…)` und `scheduleCommand03HtmlState()` nutzt
+  - im `OwnerAreaAdapter` `cinema()` nur bei HTML-Bühne, vorhandener Bühne und offenem Holo-Deck
+- `lanes/OwnerAreaHost.kt`: Standard-Methode `fun cinema(): CinemaSurface? = null`; Attrappen der anderen Gebiete
+  brauchen keine Änderung.
+- `lanes/OwnerAreaRegistry.kt`: eine Zeile.
+
+Keine neue Berechtigung, keine Bibliothek, keine Kosten, keine ToolRegistry-Einträge.
+
+**Offene Entscheidungen:**
+
+1. YouTube-Schlüssel (Besitzer-Entscheidung 039: Eingabe in der App): Es gibt noch keine Eingabestelle. Ohne sie
+   bleibt „neuestes Video“ eine Suche in der YouTube-App. `SecretStore` wäre der Ort.
+2. App-ID als Referer an YouTube (Pflicht, sonst 153): Sie enthält einen Vornamen und geht beim Kino mit. Für
+   Spotify schickt die Spur bewusst keine Kennung (`ownPackage` leer).
+3. Rückfrage bei jeder Übergabe an eine andere App: bleibt so, bis der Besitzer eine Dauer-Freigabe je Dienst will.
+4. Abweichung zu „Netz nur über webRead“: Ein Streaming-Player kann nicht durch ToolGate laufen. Der Player lädt
+   nur nach `confirmWeb` und wird beendet, sobald die Freigabe nicht mehr gilt. Bitte bestätigen.
+5. Medientasten wirken auf die App, die zuletzt Medien gespielt hat; ob sie läuft, lässt sich ohne
+   Benachrichtigungs-Zugriff nicht lesen.
+6. Netflix-Schreibweisen im Lexikon (`OwnerUnderstandingLexicon`, Gebiet `verstehen`).
+7. Koordinator: Vorschlag ToolRegistry `media_handover` (CONFIRM) und `media_key` (READ_ONLY/lokal); die Spur läuft
+   auch ohne.

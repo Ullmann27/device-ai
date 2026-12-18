@@ -356,3 +356,59 @@ An andere Gebiete:
 - **medien / handy / stimme:** Die Einstiege ins Autoradio (Medien-Dienst, Nachrichten, Ton) baue ich nicht ohne
   euch; ich brauche von euch nur die Stelle, an der eine gesprochene Antwort ins Auto geht.
 - **waerme:** Eine laufende Livewert-Anzeige hänge ich an eure Ruhestufe; welcher Takt ist in „awake“ vertretbar?
+
+## Anschluss Welle 3
+
+Zweig `claude/continuum-anschluss-auto-20261218` (Basis `e4ce6e93`), Stand `323ef258`, Entwurfs-PR
+https://github.com/Ullmann27/device-ai/pull/906 gegen `claude/continuum-apk-integration-20261218`.
+
+**Gebaut**
+- Spur CAR `car/OwnerCarLane.kt`, eingetragen in `OwnerAreaRegistry`. Dazu der Erkenner `car/CarWishes.kt`: rein und
+  abweisend; ohne „Auto“, „OBD“, „Fehlerspeicher“ o. Ä. gilt nur ein geschlossener Wortschatz. Er nimmt die fünf
+  Sätze des Auftrags und Fragen nach Kühlmittel, Öl, Drehzahl, Bordspannung und Tank.
+- Transport `car/AndroidObdTransport.kt`: Bluetooth Classic SPP (UUID 00001101-…-00805F9B34FB), nur zu einem
+  **bereits gekoppelten** Stecker.
+  - Der Stecker wird am Namen erkannt: OBD, ELM, V-LINK, Vgate, Konnwei, Veepeak. Bei mehreren fragt die Spur
+    „Welchen soll ich nehmen?“ (Ordnungszahl oder Name, gilt für den App-Lauf).
+  - Verbinden mit 12-s-Wächter, Lesen ohne unbegrenztes Blockieren, nach jedem Auftrag geschlossen, nur auf der
+    Arbeitsspur.
+  - Nie: suchen, koppeln, Bluetooth einschalten.
+- Auslesen und Antwort:
+  - `car/CarReadout.kt` treibt `CarAdapterSession`: nur Lesen (01/03/07/09/0A), 90-s-Budget; das Gelesene bleibt
+    bei einem Abbruch erhalten.
+  - `car/CarAnswers.kt` macht den gesprochenen Befund mit Displays (D1 Leuchte, D2 Fehlercodes, D3 Livewerte,
+    D4 Stecker, Tafel), jedes Display vor seinem Satz, und ruft `host.stage("carReport", …)`.
+  - Die Fahrgestellnummer erscheint gekürzt, ganz nur auf ausdrückliche Frage.
+- `OwnerAreaHost.replyWithDisplays` und `AgentActivity`: Spur-Antworten mit Displays nehmen den Holo-Weg einer
+  Modell-Antwort.
+- Manifest: `BLUETOOTH_CONNECT` (Laufzeit, Android 12+), `BLUETOOTH` (maxSdkVersion 30), Feature
+  `android.hardware.bluetooth` optional. `NormalInstallManifestTest` ist angepasst. Keine Bibliothek, keine Kosten.
+- Ehrliche Ein-Satz-Antworten, ohne etwas zu tun: kein Bluetooth, Bluetooth aus, Berechtigung verweigert, kein
+  gekoppelter Stecker („Ich finde keinen gekoppelten OBD-Stecker …“), nur ein BLE-Stecker, Stecker antwortet nicht,
+  Arbeitsspur belegt, „Lösch die Fehler“ (nicht gebaut).
+
+**Getestet**
+- `bauen.sh` auf `323ef258`: `ERGEBNIS tests=180 failures=0 errors=0 skipped=0`, `gradle rc=0`.
+- Probe-Zusammenführung mit der Integration `18d01fcb` (lokal, danach verworfen), zusammen mit den Spur-Tests von
+  Navigation, Zuhause, Handy, Medien und Welt-Blick: `ERGEBNIS tests=306 failures=0 errors=0 skipped=0`,
+  `gradle rc=0`.
+- Erkenner gegen 31 168 Zeichenketten aller Integrations-Tests: 4 angenommen, alle Auto-Sätze, die die Nachbarn als
+  „nicht meins“ führen.
+- Display-Pakete auf der echten Bühnenseite (Chromium, Fold 834×1112 und Handy 412×915): keine Seitenfehler, kein
+  Querscrollen. Die Bilder habe ich selbst angesehen.
+
+**Nicht geprüft**
+- Kein Gerät, kein Stecker, kein Auto. Ungeprüft sind daher: Verbindungsaufbau, Zeitlimits (Schreibtisch-Werte),
+  Berechtigungsdialog, Play Protect und Lint.
+- `carReport` wird von der Seite nicht eigens gezeichnet.
+- Die D3-Tabelle kürzt lange Wertnamen auf schmalen Bildern („Kühlmittelte…“).
+
+**Für den Koordinator**
+- Beim Zusammenführen gibt es Konflikte nur in `AndroidManifest.xml` und `NormalInstallManifestTest.kt`; beide Seiten
+  bleiben. Im Zuhause-Test `wifiMulticastIsTheOnlyPermissionAddedForTheHomeLane` muss `"BLUETOOTH_CONNECT"` aus der
+  Verbotsliste. Die aufgelösten Dateien liegen unter `/tmp/claude-0/s/940099583528/scratchpad/auto-probe-merge/`.
+- ToolRegistry: nichts eingetragen; der Vorschlag `car_read` steht oben unter Anschlussstelle 2.
+
+**Offene Entscheidungen des Besitzers** (unverändert, Punkte 1–7 oben): Fehler löschen (nicht gebaut),
+Fahrgestellnummer ungekürzt, OBDb-Daten, Gerät im Auto / Android Auto, Stecker-Kauf, Voll- oder Kundenversion,
+Play-Konto.

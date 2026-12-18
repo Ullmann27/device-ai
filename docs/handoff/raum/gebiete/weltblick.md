@@ -419,3 +419,88 @@ Ich habe keine dieser Dateien angefasst. Zeilen: meine Basis, in Klammern der Ar
   einen festen Platz für „© OpenStreetMap-Mitwirkende“ und eine umstellbare Kachel-Adresse (der Kachel-Server von
   openstreetmap.org erlaubt keine Offline-Nutzung und kann ohne Vorwarnung sperren). (d) Abgrenzung der Erkenner:
   „Wo ist …“ bleibt bei mir, „Navigiere …/Wie komme ich …/Wo bin ich“ nehme ich nicht.
+
+## Anschluss Welle 3
+
+Zweig `claude/continuum-anschluss-weltblick-20261218` (Basis `e4ce6e93`), Commits `403664f2`, `39299ad6`, `8f73f967`.
+Entwurf https://github.com/Ullmann27/device-ai/pull/904 (Draft, Basis `claude/continuum-apk-integration-20261218`).
+
+### Gebaut
+
+- **Spur `OwnerWorldLane` (WORLDVIEW)**, eine Zeile in `lanes/OwnerAreaRegistry.kt`:
+  `add(at.heinz.deviceai.worldview.OwnerWorldLane(host))`. Neue Dateien: `worldview/OwnerWorldLane.kt`,
+  `worldview/WorldDevice.kt` (Kontakte, Standort, Einstellungen, Intent für die Übergabe).
+  - „Wo ist / Wo liegt <Ort>“, „Welche Adresse hat …“: Nominatim (GET), gesprochen mit Quelle. Mehrere gleichnamige
+    Orte werden genannt. Nadeln kommen auf die Erdkugel der Bühne (`host.stage("worldPins", …)`, höchstens 8 Orte,
+    5 Minuten).
+  - „Welche Geschäfte gibt es in der Umgebung“, „Wo ist der nächste Supermarkt“, „Geschäfte in Linz“: Overpass
+    (`overpass.private.coffee`, GET `?data=`).
+    - Gesucht wird um den eigenen Standort oder um den genannten Ort.
+    - Den eigenen Standort gibt es nur mit der Laufzeit-Berechtigung `ACCESS_COARSE_LOCATION`
+      (`host.requestPermissions`/`hasPermission`, `LocationManager`). Er wird auf etwa 100 m gerundet, bevor er das
+      Gerät verlässt; die Entfernungen misst das Gerät selbst.
+    - Ohne Freigabe oder ohne Position fragt die Spur nach einem Ort.
+    - Der Suchkreis wird weiter, wenn nichts gefunden wird (500 m, 2 km, 5 km), und enger, wenn die Antwort für den
+      Transport zu groß ist.
+  - „Welche Straße“: aus dem zuletzt Genannten, ohne neue Anfrage.
+  - Kamera: ehrlicher Satz, dass es keine eigene Kamerasuche gibt (kein Windy-/YouTube-Zugang). Danach das Angebot,
+    YouTubes eigene Suche „<Ort> live webcam“ zu öffnen (`MediaHandover`); das geschieht erst nach einem
+    ausdrücklichen Ja.
+  - Zählen: ehrlicher Satz, es ist kein Modell eingebaut.
+  - „Wo ist Anna“ wird nicht als Ort genommen, wenn Anna ein Kontakt ist. Geprüft wird nur lesend und nur bei schon
+    erteilter Kontakte-Berechtigung.
+- **Regeln der Dienste, eingehalten und dokumentiert** (Kopf von `OwnerWorldLane.kt`):
+  - Der Besitzer entscheidet einmal, ob die öffentlichen Kartendienste verwendet werden
+    (`continuum_worldview/map_services_accepted`). Die Frage weist auf die Nominatim-Regeln hin; diese verlangen das
+    von LLM-Anwendungen.
+  - Höchstens eine Anfrage pro Sekunde je Dienst (`RequestPacer`, für den ganzen Prozess).
+  - Antworten bleiben im Speicher (`AnswerCache`: Orte 6 h, Geschäfte 15 min).
+  - Die Quelle wird genannt: „Daten © OpenStreetMap-Mitwirkende, ODbL“.
+  - Die Adressen der Dienste lassen sich umstellen.
+  - Netz nur über `host.confirmWeb` und `host.webRead`, nur zu den Rechnern des Dienstes.
+  - Ein Ergebnis wird nur gesagt, wenn der Besitzer inzwischen nichts anderes gesagt hat.
+- **Nacharbeit der Prüfung 069** (Brett 069): alle Punkte; Einzelheiten im Commit `403664f2`.
+- **Bühne**: `holo-deck.js` zeichnet `worldPins` als Erdkugel mit Nadeln.
+  - Die Kugel dreht sich zum ersten Ort; die Quelle steht in der Fußzeile.
+  - Sie steht nur, solange die Antwort kein eigenes Großbild, Hologramm, keinen Film und nichts auf D1/D2 bringt.
+  - `native-bridge.js` reicht das Feld nur für die eigene Unterhaltung weiter.
+- **Nebenbei behoben**: Das Hologramm einer Antwort blieb im Deck leer, weil der Zeichner die schon gelesene Szene
+  verwarf. Jetzt bekommt er die Drahtform; Vorher/Nachher ist am Bild geprüft.
+
+### Getestet
+
+- `bauen.sh` mit 8 Testklassen (6 aus worldview, `OwnerAreaLanesTest`, `Command03HoloTopicsTest`):
+  `ERGEBNIS tests=161 failures=0 errors=0 skipped=0`, `gradle rc=0`.
+- `native-bridge-behavior.test.mjs` 111/111. `check-visual-source.mjs`: `COMMAND03_ORIGINAL_SOURCE_LOCK_PASS`.
+- `holo-deck.checks.mjs`: `HOLO_DECK_CHECKS_PASS subjects=7 sizes=2 reveals=56 worstProcessMs=11.30
+  frameMedianMs=14.00 frameP90Ms=48.40 worstFrameMs=105.00`. Ein früherer Lauf bei Maschinenlast 6–8 fiel nur an der
+  Grenze für den langsamsten Frame. Die Dateien der Basis fielen bei derselben Last noch deutlicher.
+- Bilder in Chromium (Fold 834×1112, Telefon 412×915), selbst angesehen:
+  - Linz mit Nadel und Beschriftung; mit drei Orten Paris, Wien und Lima am Rand. Die Quelle ist sichtbar.
+  - Eine fremde Sitzung zeigt nichts. Feindliche Beschriftung erscheint als reiner Text.
+  - Das eigene Hologramm einer Antwort hat Vorrang.
+  - In `rest` und `light` wird die Kugel einmal gezeichnet und läuft nicht weiter.
+
+### Nicht geprüft
+
+- Gerät (Fold7) und echte Anfragen an Nominatim oder Overpass. Die Antworten im Test sind nach der Dokumentation
+  nachgebaut, die Geschäfte erfunden.
+- Echter Standort, Berechtigungsdialog, Kontakte-Abfrage auf dem Gerät, Öffnen von YouTube. Lint ist nicht gelaufen.
+- Auf diesem Zweig fehlt `ACCESS_COARSE_LOCATION` im Manifest (das kommt mit `navigation-logik`, #899). Bis zum
+  Zusammenführen fragt die Spur immer nach einem Ort.
+- Ohne Kontakte-Berechtigung kann „Wo ist Anna“ als Ort gesucht werden.
+
+### Offene Entscheidungen
+
+1. Overpass-Rechner: voreingestellt `overpass.private.coffee`. Der Betreiber bevorzugt POST, der Transport kann nur
+   GET.
+2. Eigene Programmkennung je Dienst: geht über den Research-Transport nicht. Gesendet wird die feste Kennung
+   `DeviceAI-Research/1.0`; sie benennt die Anwendung und enthält nichts Persönliches. Eine eigene Kennung bräuchte
+   eine Änderung an `Research.kt`.
+3. Nach dem Zusammenführen zuerst `NavPositionBoard.current(now)` der Navigation fragen (Brett 077). Sollen die beiden
+   einmaligen Nominatim-Entscheidungen (Navigation und Welt-Blick) eine werden?
+4. Unverändert offen: Windy- und YouTube-Schlüssel, Zählmodell (YOLOX-S), Zählen auf fremden Kameras, „Trafik“.
+5. Ein stehendes Hologramm einer früheren Antwort verdeckt die Kugel (Regel: Das Großbild der Antwort geht vor).
+6. Vorschlag für `ToolRegistry` (nicht eingetragen): `place_search`, `shops_nearby`, `camera_app_search`, je
+   `Risk.CONFIRM`, `ToolSurface.LARGE_CONTEXT_MODEL`. Dazu `DeviceToolPolicy.kt:69` (`other`) und
+   `DeviceToolGateTest.kt:50` (Anzahl um 3 erhöhen). Wortlaut im Entwurf #904.
