@@ -217,7 +217,10 @@
   function placesOf(value) {
     return (Array.isArray(value) ? value.slice(0, MAX_ROUTE) : []).map(placeOf).filter(Boolean);
   }
-  /** Android's map of the drive: {position, bearing, accuracyMeters, route, alternatives, zoom, pitch}, bounded. */
+  /**
+   * Android's map of the drive: {position, bearing, accuracyMeters, route, alternatives, zoom, pitch, attribution},
+   * bounded. The attribution names the route service (it is shown with the drive, with or without the live map).
+   */
   function mapOf(value) {
     if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
     const position = placeOf(value.position), route = placesOf(value.route);
@@ -233,7 +236,8 @@
           deltaMinutes: delta === null ? null : Math.max(-600, Math.min(600, Math.round(delta)))};
       }),
       zoom: zoom === null ? 16.5 : Math.max(3, Math.min(19, zoom)),
-      pitch: pitch === null ? 60 : Math.max(0, Math.min(70, pitch))};
+      pitch: pitch === null ? 60 : Math.max(0, Math.min(70, pitch)),
+      credit: text(value.attribution, 90)};
   }
   function imageOf(value) {
     return typeof value === 'string' && value.length <= MAX_IMAGE &&
@@ -641,6 +645,8 @@
     // What the honest line says about the map: kept while the map is asked again, so the line does not flicker.
     let mapNote = null, retryAt = 0, retryTimer = 0;
     let textKey = '', roadKey = '';
+    const tileCredit = el('span'), routeCredit = el('span');
+    attribution.append(tileCredit, routeCredit);
 
     function setNote() {
       const drive = last?.phase === 'fahrt';
@@ -649,8 +655,12 @@
       if (note.textContent !== value) note.textContent = value;
       note.dataset.empty = String(!value);
       root.dataset.map = drive && last.camera && cameraState === 'on' ? 'camera' : mapState === 'on' ? 'on' : 'none';
-      const shown = root.dataset.map === 'on' ? window.ContinuumHoloMap?.attribution ?? '' : '';
-      if (attribution.textContent !== shown) attribution.textContent = shown;
+      // The map's sources while it shows; the route service whenever Android names it (also over the drawn road).
+      const tiles = root.dataset.map === 'on' ? window.ContinuumHoloMap?.attribution ?? '' : '';
+      const route = last?.map?.credit ?? '';
+      if (tileCredit.textContent !== tiles) tileCredit.textContent = tiles;
+      if (routeCredit.textContent !== route) routeCredit.textContent = route;
+      attribution.dataset.empty = String(!tiles && !route);
       start.dataset.on = String(last?.camera === true && cameraState === 'tap');
     }
     function stopRetry() {
