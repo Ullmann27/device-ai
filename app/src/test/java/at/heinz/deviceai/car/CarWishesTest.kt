@@ -119,6 +119,24 @@ class CarWishesTest {
         }
     }
 
+    /**
+     * How-to and rule questions („man“, „Wie lese ich …?“, „Wie oft …?“) are knowledge for the model, not a read of
+     * this car. Asked of Continuum itself, the same words stay a request.
+     */
+    @Test fun questionsOfHowToStayWithTheModel() {
+        for (text in listOf("Kann man die Fehler vom Auto auslesen?", "Wie liest man die Fehler vom Auto aus?",
+                "Wie lese ich die Fehler vom Auto aus?", "Wie kann ich den Fehlerspeicher auslesen?",
+                "Kann man die Livewerte vom Auto sehen?", "Was kann man mit dem OBD-Stecker auslesen?",
+                "Wie oft soll ich die Fehler vom Auto auslesen?", "Wie verbinde ich mich mit dem Auto?",
+                "Wie prüft man den Zustand vom Auto?")) {
+            assertNull(text, wish(text))
+        }
+        assertEquals(CarWish.Faults, wish("Kannst du die Fehler vom Auto auslesen?"))
+        assertEquals(CarWish.Live(null), wish("Kann ich die Livewerte vom Auto sehen?"))
+        assertEquals(CarWish.Live(CarLiveFocus.FUEL), wish("Wie viel Sprit habe ich noch?"))
+        assertEquals(CarWish.Report, wish("Wie ist der Zustand vom Auto?"))
+    }
+
     @Test fun boundsAndForms() {
         assertNull(wish(""))
         assertNull(wish("   "))

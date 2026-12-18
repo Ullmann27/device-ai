@@ -48,6 +48,55 @@ internal interface CarAdapterPort {
     /** Opens the serial connection to [candidate]. @throws IOException when it cannot be reached in time. */
     @Throws(IOException::class)
     fun open(candidate: CarAdapterCandidate): CarLink
+
+    /**
+     * Like [open]; a [CarReadStop.stop] while the connection is being made ends it at once (the port hands what it is
+     * connecting to [stop]). @throws IOException also when it was stopped.
+     */
+    @Throws(IOException::class)
+    fun open(candidate: CarAdapterCandidate, stop: CarReadStop): CarLink = open(candidate)
+}
+
+/**
+ * The owner's STOP for one read. [stop] may come from any thread (the lane calls it on the UI thread): it marks the
+ * read as stopped and closes what the read holds open right then – the connection being made, later the open link –
+ * so a blocking connect or read ends at once. The read looks at [stopped] between its steps and asks nothing more.
+ */
+internal class CarReadStop {
+    private val lock = Any()
+    private var held: Closeable? = null
+
+    @Volatile
+    var stopped: Boolean = false
+        private set
+
+    fun stop() {
+        val open = synchronized(lock) {
+            stopped = true
+            held.also { held = null }
+        }
+        runCatching { open?.close() }
+    }
+
+    /**
+     * From now on a [stop] closes [what]. False when the read was stopped already – [what] is then closed right away
+     * and must not be used.
+     */
+    fun hold(what: Closeable): Boolean {
+        synchronized(lock) {
+            if (!stopped) {
+                held = what
+                return true
+            }
+        }
+        runCatching { what.close() }
+        return false
+    }
+
+    /** [what] is closed by its owner; a later [stop] leaves it alone. */
+    fun release(what: Closeable) {
+        synchronized(lock) { if (held === what) held = null }
+    }
 }
 
 /** Recognises OBD plugs by the names they are sold under, and the owner's choice among several. */

@@ -46,12 +46,20 @@ internal class AndroidObdTransport(context: Context) : CarAdapterPort {
         }.sortedBy { it.name.lowercase() }
     }
 
-    override fun open(candidate: CarAdapterCandidate): CarLink {
+    override fun open(candidate: CarAdapterCandidate): CarLink = open(candidate, CarReadStop())
+
+    override fun open(candidate: CarAdapterCandidate, stop: CarReadStop): CarLink {
         val adapter = adapter() ?: throw IOException("Kein Bluetooth")
         if (!adapter.isEnabled) throw IOException("Bluetooth ist aus")
         if (!BluetoothAdapter.checkBluetoothAddress(candidate.address)) throw IOException("Ungültige Adresse")
         val socket = adapter.getRemoteDevice(candidate.address).createRfcommSocketToServiceRecord(SERIAL_PORT)
-        connect(socket)
+        // The owner's STOP closes the socket and so ends connect() at once; stopped already: not even tried.
+        if (!stop.hold(socket)) throw IOException("Mit STOPP beendet")
+        try {
+            connect(socket)
+        } finally {
+            stop.release(socket)
+        }
         return try {
             BluetoothCarLink(socket)
         } catch (error: IOException) {
