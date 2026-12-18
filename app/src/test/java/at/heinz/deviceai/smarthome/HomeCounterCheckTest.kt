@@ -3,6 +3,8 @@ package at.heinz.deviceai.smarthome
 import at.heinz.deviceai.lanes.OwnerAreaLane
 import at.heinz.deviceai.lanes.OwnerAreaLanes
 import at.heinz.deviceai.understanding.OwnerIntentLane
+import org.json.JSONArray
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -71,6 +73,41 @@ class HomeCounterCheckTest {
         assertEquals(1, samsung.prompts)
         assertEquals(1, store.tvs.size)
         assertFalse(lane.awaitingAnswer())
+    }
+
+    // ── LG: the station list comes as one large message ─────────────────────────────────────────────────────
+
+    /**
+     * A station as webOS lists it, BUILT after the field names of `getChannelList` replies: some seventy properties
+     * per station (flags, favourite slots, tuning data). Values are invented.
+     */
+    private fun lgStation(index: Int): JSONObject {
+        val row = JSONObject().put("channelId", "3_23_${index}_0_1003_${index}_0").put("channelNumber", index.toString())
+            .put("channelName", "Sender $index").put("channelMode", "Satellite").put("channelType", "Satellite Digital TV")
+            .put("imgUrl", "http://example.invalid/logo/$index.png").put("satelliteName", "Satellit A")
+        ('A'..'X').forEach { row.put("favoriteIdx$it", 250) }
+        listOf("skipped", "locked", "descrambled", "scrambled", "fineTuned", "HDTV", "Invisible", "TV", "DTV", "ATV", "Data",
+            "Radio", "Numeric", "PrimaryCh", "specialService", "payChan", "otuFlag", "satelliteLcn", "waterMarked")
+            .forEach { row.put(it, false) }
+        listOf("Frequency", "shortCut", "Bandwidth", "serviceType", "physicalNumber", "sourceIndex", "display",
+            "CASystemIDListCount").forEach { row.put(it, index % 7) }
+        return row
+    }
+
+    @Test fun aSatelliteSizedLgStationListIsReadWhole() {
+        val stations = JSONArray().apply { (1..3_500).forEach { put(lgStation(it)) } }
+        val text = JSONObject().put("type", "response").put("id", "2")
+            .put("payload", JSONObject().put("returnValue", true).put("channelList", stations)).toString()
+        // Of the order of the 4 316 809-byte message openHAB's LG binding met on webOS 8.
+        assertTrue(text.length.toString(), text.length > 3_000_000)
+        val reply = LgWebOsMessages.reply(text)
+        assertTrue(reply.toString().take(80), reply is LgReply.Response)
+        assertEquals(3_500, LgWebOsMessages.channels((reply as LgReply.Response).payload).size)
+    }
+
+    @Test fun theTransportKeepsEveryMessageTheLgReaderAccepts() {
+        // The socket dropped texts over 256 000 characters before the reader (1 000 000) ever saw them.
+        assertTrue(AndroidHomeTransport.MAX_TEXT >= LgWebOsMessages.MAX_REPLY)
     }
 }
 
