@@ -231,6 +231,12 @@ internal class OwnerNavigationLane(
             host.reply(request, "Gut, keine neue Navigation.")
             return true
         }
+        // During a drive its own orders ("Kamera an", "Zurück zur Karte", "Wiederhole die Ansage") are no destination:
+        // the question gives way, and the switch hands the sentence to handle() (OwnerAreaLanes.serve resets it).
+        if (session != null) when (NavWishes.read(request, host.assistantName, guiding = true)) {
+            is NavWish.Camera, is NavWish.Change, NavWish.Remaining, NavWish.Alternatives, NavWish.Repeat -> return false
+            else -> Unit
+        }
         val wish = NavWishes.destinationAnswer(request, host.assistantName) ?: return false
         host.acceptOwnerTurn(request)
         ask = Ask.NONE

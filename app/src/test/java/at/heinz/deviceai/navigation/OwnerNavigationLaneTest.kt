@@ -771,6 +771,44 @@ class OwnerNavigationLaneTest {
         assertEquals(OwnerIntentLane.NAVIGATION, lanes.winner("Kamera an"))
     }
 
+    @Test fun theDrivesOwnOrdersAreNoAnswerToWhereTo() {
+        // "Navigation" during a drive asks "Wohin soll es stattdessen gehen?". "Kamera an" right after it is the camera
+        // order of this drive – not a new destination called "Kamera an" (no place search, no new route). As in
+        // AgentActivity: first the open question (serve), then the switch (handle).
+        host.granted += CAMERA
+        val lanes = OwnerAreaLanes(listOf(lane))
+        fun owner(text: String) = lanes.serve(text) || lanes.handle(text)
+        startDriving()
+        host.advance(1_000)
+        val reads = host.fetched.size
+        assertTrue(owner("Navigation"))
+        assertTrue(host.replies.last(), host.replies.last().contains("Wohin soll es stattdessen gehen?"))
+        assertTrue(owner("Kamera an"))
+        assertTrue(host.replies.last(), host.replies.last().startsWith("Kamera-Ansicht an"))
+        assertFalse(lane.awaitingAnswer())
+        host.advance(1_000)
+        assertEquals(host.fetched.toString(), reads, host.fetched.size)
+        assertTrue(host.panel!!.getBoolean("camera"))
+        assertTrue(owner("Starte die Navigation"))
+        assertTrue(owner("Zurück zur Karte"))
+        assertTrue(host.replies.last(), host.replies.last().startsWith("Kamera-Ansicht aus"))
+        host.advance(1_000)
+        assertEquals(host.fetched.toString(), reads, host.fetched.size)
+        assertFalse(host.panel!!.getBoolean("camera"))
+        // The same for the drive's other orders.
+        assertTrue(owner("Navigation"))
+        assertTrue(owner("Wiederhole die Ansage"))
+        assertFalse(host.replies.last(), host.replies.last().startsWith("Ich suche"))
+        assertEquals(host.fetched.toString(), reads, host.fetched.size)
+        // A destination still is one.
+        assertTrue(owner("Navigation"))
+        assertTrue(owner("Nach Testdorf"))
+        positions.push(fixAt(14.0))
+        host.advance(1_000)
+        assertTrue(host.fetched.size > reads)
+        assertTrue(lane.guiding)
+    }
+
     // ---- the live map with the internet on "Fragen" ---------------------------------------------------------------
 
     @Test fun theGrantNamesTheLiveMapAndItsService() {
