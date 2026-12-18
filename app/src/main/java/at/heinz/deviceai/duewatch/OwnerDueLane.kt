@@ -77,7 +77,12 @@ internal class OwnerDueLane(
         data class Listed(val ids: List<String>) : Ask
     }
 
-    private class Open(val ask: Ask, val sessionId: String, val askedAt: Long, val limit: Long)
+    /**
+     * A question waits for the owner's very next turn of the same chat ([turn], recorded after his turn was accepted),
+     * within [limit]. A turn that another way of the app takes (the model, an earlier lane) ends it: a later „Ja“
+     * belongs to something else and must never open the calendar or delete anything.
+     */
+    private class Open(val ask: Ask, val sessionId: String, val turn: Long, val askedAt: Long, val limit: Long)
 
     private class Computed(val id: String, val sessionId: String, val at: Long)
 
@@ -137,7 +142,8 @@ internal class OwnerDueLane(
 
     override fun awaitingAnswer(): Boolean {
         val current = open ?: return false
-        if (current.sessionId == host.sessionId && host.nowMillis() - current.askedAt <= current.limit) return true
+        if (current.sessionId == host.sessionId && current.turn == host.ownerTurn &&
+            host.nowMillis() - current.askedAt <= current.limit) return true
         open = null
         return false
     }
@@ -884,7 +890,7 @@ internal class OwnerDueLane(
     }
 
     private fun ask(question: Ask, limit: Long = QUESTION_MS) {
-        open = Open(question, host.sessionId, host.nowMillis(), limit)
+        open = Open(question, host.sessionId, host.ownerTurn, host.nowMillis(), limit)
     }
 
     /** The answer is taken: the question is closed and the owner's sentence is shown as his turn. */

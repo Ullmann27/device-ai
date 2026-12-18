@@ -298,6 +298,30 @@ class OwnerDueLaneTest {
         assertTrue(calendar.opened.isEmpty())
     }
 
+    /**
+     * Another way of the app (the model, an earlier lane) takes the owner's next turn – it counts the turn as the
+     * Activity does. The question is over: a later „Ja“ belongs to something else and opens nothing, deletes nothing.
+     */
+    @Test fun aQuestionWaitsOnlyForTheVeryNextTurn() {
+        sceneS1()
+        assertTrue(lane.awaitingAnswer())
+        host.acceptOwnerTurn("Lies mir die letzte Benachrichtigung vor")
+        assertFalse(lane.awaitingAnswer())
+        assertFalse(say("ja"))
+        assertTrue(calendar.opened.isEmpty())
+        assertTrue(say("Lösch alle Fristen und Vorhaben"))
+        assertTrue(lane.awaitingAnswer())
+        host.acceptOwnerTurn("Wie spät ist es?")
+        assertFalse(say("ja"))
+        assertEquals(0, store.deletes)
+        assertEquals(1, book().size)
+        // Its own very next turn still answers.
+        assertTrue(say("Lösch alle Fristen und Vorhaben"))
+        assertTrue(say("ja"))
+        assertEquals(1, store.deletes)
+        assertTrue(book().isEmpty())
+    }
+
     @Test fun questionsWaitTwoMinutesTheCalendarTenMinutes() {
         assertTrue(say(s1))
         host.now += OwnerDueLane.QUESTION_MS
