@@ -178,6 +178,7 @@ class AgentActivity : Activity() {
         private const val READINESS_MIC_PERMISSION_REQUEST = 2243
         private const val READINESS_SPEECH_REQUEST = 2244
         private const val OWNER_SEND_CONTACTS_PERMISSION_CODE = 2251
+        private const val OWNER_AREA_PERMISSION_CODE = 2261
         private const val MODEL_IMPORT_REQUEST = 2208
         private const val DEV_SOURCE_REQUEST = 2209
         private const val DEV_EXPORT_REQUEST = 2210
@@ -2662,6 +2663,8 @@ class AgentActivity : Activity() {
         else if (::input.isInitialized) data.put("draft", org.json.JSONObject()
             .put("text", input.text.toString()).put("selectionStart", input.selectionStart.coerceAtLeast(0))
             .put("selectionEnd", input.selectionEnd.coerceAtLeast(0)))
+        // Area lanes: their own records ("figure", "rest", "worldPins", …); a key of the envelope above is never replaced.
+        ownerAreaStage.forEach { (key, value) -> if (!data.has(key)) data.put(key, value) }
         // Code73: one work scene at a time, from the records above (mailWork too, once the mail lane puts it).
         data.put("scene", visualWorkstation.decide(data, android.os.SystemClock.elapsedRealtime()) ?: org.json.JSONObject.NULL)
         stage.present(data)
@@ -8417,6 +8420,9 @@ class AgentActivity : Activity() {
         // „Was soll ich Papa schreiben?“ is the message, not a greeting). Not its answer: the turn keeps its route.
         if (clarifiedAppName == null && clarifiedComputer == null && selectedBot == null && !neuralCoach.isActive() &&
             computerController?.active != true && ownerOpenQuestions.serve(request)) return
+        // An area lane's own question gets its answer before any whole-sentence lane („Ja“ after „Soll ich Mama anrufen?“).
+        if (clarifiedAppName == null && clarifiedComputer == null && selectedBot == null && !neuralCoach.isActive() &&
+            computerController?.active != true && ownerAreaLanes.serve(request)) return
         if (clarifiedAppName == null && clarifiedComputer == null && selectedBot == null && !neuralCoach.isActive() &&
             computerController?.active != true && ownerTalk.handle(request)) return
         if (clarifiedAppName == null && clarifiedComputer == null && selectedBot == null && !neuralCoach.isActive() &&
@@ -8434,6 +8440,12 @@ class AgentActivity : Activity() {
         // Deterministic, whole-utterance, fail closed; an order of the news lane stays a news order.
         if (clarifiedAppName == null && clarifiedComputer == null && selectedBot == null && !neuralCoach.isActive() &&
             computerController?.active != true && continuumBriefing.handle(request)) return
+        // Area lanes in the fixed order of understanding/OwnerIntentOrder (handy, zuhause, auto, medien, navigation, akte,
+        // dokumente, coding, avatar, weltblick): pure recognisers, first match wins, fail closed. After contacts and
+        // sending (CONTACT_CALL/CONTACT_SEND anchors above), before the computer lane, which would otherwise answer
+        // „schreib … per SMS“ as an unconnected message of its own.
+        if (clarifiedAppName == null && clarifiedComputer == null && selectedBot == null && !neuralCoach.isActive() &&
+            computerController?.active != true && ownerAreaLanes.handle(request)) return
         // Storage lane („Bereinige mein Handy“, „Schau, was unnötig Speicher verbraucht“, „Mach eine Tiefenbereinigung“).
         if (clarifiedAppName == null && clarifiedComputer == null && selectedBot == null && !neuralCoach.isActive() &&
             computerController?.active != true && deepClean.handle(request)) return
@@ -13091,6 +13103,138 @@ class AgentActivity : Activity() {
     // ── Owner work tools (news briefing; export and mail hand-over of its result) ───────────────────────────────
     // Thin adapter only: recognition, wording and the work chain live in OwnerWorkTools and cognitive/News*.
     private val ownerWorkTools by lazy { OwnerWorkTools(OwnerWorkToolsAdapter()) }
+
+    // ---- Area lanes (handy, zuhause, auto, medien, navigation, akte, dokumente, coding, avatar, weltblick) ----
+    /** Stage records of the area lanes ("figure", "rest", "worldPins", …), merged into every stage snapshot. */
+    private val ownerAreaStage = java.util.concurrent.ConcurrentHashMap<String, org.json.JSONObject>()
+    private var pendingOwnerAreaPermission: ((Boolean) -> Unit)? = null
+    internal val ownerAreaLanes by lazy {
+        val host = OwnerAreaAdapter()
+        at.heinz.deviceai.lanes.OwnerAreaLanes(at.heinz.deviceai.lanes.OwnerAreaRegistry.lanes(host),
+            log = { line -> android.util.Log.i("ContinuumAreaLanes", line) })
+    }
+
+    private fun ownerAreaPermissionResult(requestCode: Int, grantResults: IntArray): Boolean {
+        if (requestCode != OWNER_AREA_PERMISSION_CODE) return false
+        val done = pendingOwnerAreaPermission
+        pendingOwnerAreaPermission = null
+        done?.invoke(!isFinishing && !isDestroyed && grantResults.isNotEmpty() &&
+            grantResults.all { it == android.content.pm.PackageManager.PERMISSION_GRANTED })
+        return true
+    }
+
+    private inner class OwnerAreaAdapter : at.heinz.deviceai.lanes.OwnerAreaHost {
+        private val work = OwnerWorkToolsAdapter()
+        private val briefing = ContinuumBriefingAdapter()
+        private fun stay() = activeWorkArea == ContinuumWorkArea.START
+        override val sessionId: String get() = this@AgentActivity.sessionId
+        override val ownerTurn: Long get() = ownerReplyRevision
+        override val assistantName: String? get() = work.assistantName
+        override val context: android.content.Context get() = applicationContext
+        override fun nowMillis(): Long = android.os.SystemClock.elapsedRealtime()
+        override fun acceptOwnerTurn(request: String) = showOwnerLaneTurn(request)
+
+        override fun reply(request: String, text: String) =
+            addNonModelReply(request, text.take(8_000), at.heinz.deviceai.cognitive.NonModelReplyKind.READ_ONLY_TOOL)
+
+        override fun say(text: String) =
+            addAssistantMessage(text.take(8_000), preserveLocalContext = true, keepCockpit = stay())
+
+        override fun activity(line: String) = addToolActivity(line)
+        override fun idle(): Boolean = !busy && !botLookupPending && pendingResearchChatApproval == null &&
+            !ownerMission.active && computerController?.active != true && foregroundLearningActive && !isFinishing && !isDestroyed
+        override fun later(action: () -> Unit) { mainHandler.post { if (!isFinishing && !isDestroyed) action() } }
+        override fun afterMillis(millis: Long, action: () -> Unit) {
+            mainHandler.postDelayed({ if (!isFinishing && !isDestroyed) action() }, millis.coerceIn(0L, 3_600_000L))
+        }
+        override fun internetMode(): at.heinz.deviceai.cognitive.InternetAccessMode = work.internetMode()
+        override fun confirmWeb(call: at.heinz.deviceai.cognitive.WebToolRequest, explanation: String?, notGranted: String?,
+                                completed: (at.heinz.deviceai.cognitive.ApprovedWebResearchSession?) -> Unit) =
+            work.confirmWeb(call, explanation, notGranted, completed)
+
+        override fun <T> webRead(session: at.heinz.deviceai.cognitive.ApprovedWebResearchSession, request: String,
+                                 label: String, allowedHosts: Set<String>,
+                                 read: (fetch: (String, String) -> String) -> T, done: (Result<T>) -> Unit) {
+            if (busy || localAgentExecutor.isShutdown || !foregroundLearningActive || isFinishing || isDestroyed ||
+                !session.isAuthorized()) {
+                session.cancel()
+                done(Result.failure(IllegalStateException("Ein anderer Auftrag läuft bereits")))
+                return
+            }
+            val owner = this@AgentActivity.sessionId
+            val cancellation = at.heinz.deviceai.cognitive.ResearchCancellation()
+            val turn = at.heinz.deviceai.chief.TurnLifecycle("area-" + UUID.randomUUID())
+            val step = label.take(60).ifBlank { "Abruf" }
+            activeChiefTurn = turn
+            turn.acknowledge()?.let { cockpitTriggers.commandAcknowledged(turn.turnId, request) }
+            activeWebResearchSession = session
+            activeResearchCancellation = cancellation
+            activeLocalRequest = true
+            setBusy(true)
+            localAgentExecutor.execute {
+                val result = runCatching {
+                    cockpitTriggers.workStep(turn.turnId, "area-read", step, at.heinz.deviceai.cockpit.StepState.ACTIVE,
+                        at.heinz.deviceai.cockpit.CockpitAction.RESEARCH)
+                    val grantCheck = { session.checkActive(); check(!cancellation.isCancelled()) { "$step abgebrochen" } }
+                    val runner = at.heinz.deviceai.lanes.ApprovedAreaReadRunner(session,
+                        at.heinz.deviceai.lanes.ApprovedAreaReadRunner.transport(allowedHosts, grantCheck), read)
+                    val gate = ToolGate(ToolPolicy(timeoutMillis = 45_000), runner, receiptStore = receiptStore)
+                    val execution = gate.execute(session.call.proposal().invocation("area-" + UUID.randomUUID()), userConfirmed = true)
+                    check(execution.record.status == ToolExecutionStatus.SUCCEEDED) { execution.record.decisionReason }
+                    runner.value().also { session.checkAuthorized() }
+                }
+                runOnUiThread {
+                    if (isFinishing || isDestroyed) return@runOnUiThread
+                    if (activeResearchCancellation !== cancellation) return@runOnUiThread
+                    activeResearchCancellation = null
+                    activeWebResearchSession = null
+                    activeLocalRequest = false
+                    val current = this@AgentActivity.sessionId == owner && foregroundLearningActive &&
+                        !cancellation.isCancelled() && session.isAuthorized()
+                    val read = result.isSuccess
+                    cockpitTriggers.workStep(turn.turnId, "area-read", step, if (current && read)
+                        at.heinz.deviceai.cockpit.StepState.DONE else at.heinz.deviceai.cockpit.StepState.FAILED, null)
+                    if (turn.deliver()) cockpitTriggers.turnEnded(turn.turnId, delivered = current && read)
+                    setBusy(false)
+                    refreshLocalModelUi()
+                    if (current) done(result)
+                    else {
+                        addToolActivity("${step.uppercase()} · abgebrochen oder Freigabe widerrufen · Ergebnis verworfen")
+                        done(Result.failure(java.util.concurrent.CancellationException("$step abgebrochen")))
+                    }
+                }
+            }
+        }
+
+        override fun <T> runJob(request: String, label: String, work: () -> T, done: (Result<T>) -> Unit) =
+            briefing.runJob(request, label, work, done)
+
+        override fun stage(key: String, payload: org.json.JSONObject?) {
+            if (key.isBlank() || key.length > 40) return
+            if (payload == null) ownerAreaStage.remove(key) else ownerAreaStage[key] = payload
+            scheduleCommand03HtmlState()
+        }
+
+        override fun panel(display: org.json.JSONObject?) {
+            if (command03Holo.panel(display)) scheduleCommand03HtmlState()
+        }
+
+        override fun launch(intent: android.content.Intent): Boolean = try {
+            startActivity(intent); true
+        } catch (_: android.content.ActivityNotFoundException) { false
+        } catch (_: SecurityException) { false }
+
+        override fun requestPermissions(permissions: Array<String>, done: (Boolean) -> Unit) {
+            if (permissions.isEmpty() || permissions.all(::hasPermission)) { done(true); return }
+            if (pendingOwnerAreaPermission != null) { done(false); return }
+            pendingOwnerAreaPermission = done
+            androidx.core.app.ActivityCompat.requestPermissions(this@AgentActivity, permissions, OWNER_AREA_PERMISSION_CODE)
+        }
+
+        override fun hasPermission(permission: String): Boolean =
+            androidx.core.content.ContextCompat.checkSelfPermission(this@AgentActivity, permission) ==
+                android.content.pm.PackageManager.PERMISSION_GRANTED
+    }
 
     private inner class OwnerWorkToolsAdapter : OwnerWorkToolsHost {
         override val sessionId: String get() = this@AgentActivity.sessionId
@@ -19854,6 +19998,7 @@ class AgentActivity : Activity() {
             return
         }
         if (continuumCalendarPermissionResult(requestCode, grantResults)) return
+        if (ownerAreaPermissionResult(requestCode, grantResults)) return
         if (requestCode == OWNER_SEND_CONTACTS_PERMISSION_CODE) {
             val done = pendingOwnerSendContacts
             pendingOwnerSendContacts = null

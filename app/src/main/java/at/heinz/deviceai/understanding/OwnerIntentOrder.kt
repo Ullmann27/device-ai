@@ -8,6 +8,8 @@ package at.heinz.deviceai.understanding
  * match wins. This file owns only that ORDER and the rule "two recognisers that accept the same sentence are a
  * bug". It executes nothing, produces no area payload, and is not wired into the app.
  *
+ * CAR, NAVIGATION and DOCUMENT were added by the coordinator for the areas auto, navigation and dokumente.
+ *
  * CORRECTION, CONTACT_CALL and CONTACT_SEND stand for existing deterministic lanes
  * (cognitive.OwnerCorrectionIntent, briefing "Ruf Anna an", sending "Schreib Anna auf WhatsApp …"); they are
  * precedence anchors so the new recognisers can be placed relative to them. PHONE, DEVICE_HOME, MEDIA, CASEFILE,
@@ -20,8 +22,11 @@ enum class OwnerIntentLane {
     CONTACT_SEND,
     PHONE,
     DEVICE_HOME,
+    CAR,
     MEDIA,
+    NAVIGATION,
     CASEFILE,
+    DOCUMENT,
     CODING,
     FIGURE,
     WORLDVIEW
@@ -56,8 +61,11 @@ object OwnerIntentOrder {
         OwnerIntentLane.CONTACT_SEND,
         OwnerIntentLane.PHONE,
         OwnerIntentLane.DEVICE_HOME,
+        OwnerIntentLane.CAR,
         OwnerIntentLane.MEDIA,
+        OwnerIntentLane.NAVIGATION,
         OwnerIntentLane.CASEFILE,
+        OwnerIntentLane.DOCUMENT,
         OwnerIntentLane.CODING,
         OwnerIntentLane.FIGURE,
         OwnerIntentLane.WORLDVIEW

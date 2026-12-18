@@ -1,0 +1,92 @@
+package at.heinz.deviceai.lanes
+
+import android.content.Context
+import android.content.Intent
+import at.heinz.deviceai.cognitive.ApprovedWebResearchSession
+import at.heinz.deviceai.cognitive.InternetAccessMode
+import at.heinz.deviceai.cognitive.WebToolRequest
+import org.json.JSONObject
+
+/**
+ * The one surface every area lane (handy, zuhause, auto, medien, navigation, akte, dokumente, coding, avatar,
+ * weltblick) may use of the Activity. It is implemented once, in AgentActivity (OwnerAreaAdapter); a lane never sees
+ * the Activity itself. Everything a lane does to the outside goes through this host, so a test drives a lane with a
+ * fake host and no Android.
+ *
+ * Threading: every method is called on the UI thread and calls its callbacks on the UI thread, except the `work` of
+ * [runJob], which runs on the single local work lane.
+ */
+internal interface OwnerAreaHost {
+    val sessionId: String
+    /** The owner's turn counter; a callback whose turn is no longer current must not answer. */
+    val ownerTurn: Long
+    val assistantName: String?
+    /** The application context, for the area's Android executors (intents, system services, sockets). */
+    val context: Context
+
+    /** Monotonic clock (elapsedRealtime). */
+    fun nowMillis(): Long
+
+    /** Takes the owner's sentence out of the input field and shows it as his turn. */
+    fun acceptOwnerTurn(request: String)
+
+    /** A reply to the owner's turn that did not come from the model: shown and spoken. */
+    fun reply(request: String, text: String)
+
+    /** A later report of the lane (shown and spoken), e.g. when a background read is done. */
+    fun say(text: String)
+
+    /** One line of the work log ("TELEFON · Wählfeld geöffnet"). */
+    fun activity(line: String)
+
+    /** true when no job occupies the single work lane and nothing else is being handled. */
+    fun idle(): Boolean
+
+    /** Runs [action] on the UI thread after what is being handled now. */
+    fun later(action: () -> Unit)
+
+    /** Runs [action] on the UI thread after about [millis]. */
+    fun afterMillis(millis: Long, action: () -> Unit)
+
+    /** The owner's internet mode; a lane that would go online and finds it off says so and does nothing. */
+    fun internetMode(): InternetAccessMode
+
+    /** Asks the owner for one bounded web read (the app's existing consent dialog). [completed] gets null when refused. */
+    fun confirmWeb(call: WebToolRequest, explanation: String?, notGranted: String?,
+                   completed: (ApprovedWebResearchSession?) -> Unit)
+
+    /**
+     * Runs [read] inside the approved [session] on the single work lane, through the app's ToolGate. [read] gets a
+     * `fetch(label, url)` that does one bounded GET, restricted to [allowedHosts] (lower case), without redirects; it
+     * may call it several times (place search, then the shops around it). [done] is always called on the UI thread,
+     * with the value or the failure; a revoked grant or a changed conversation is a failure.
+     */
+    fun <T> webRead(session: ApprovedWebResearchSession, request: String, label: String, allowedHosts: Set<String>,
+                    read: (fetch: (String, String) -> String) -> T, done: (Result<T>) -> Unit)
+
+    /** A short local job on the single work lane with a visible step; no model. [done] is always called. */
+    fun <T> runJob(request: String, label: String, work: () -> T, done: (Result<T>) -> Unit)
+
+    /**
+     * Puts a named record into the stage snapshot (null removes it). Keys belong to the areas: "figure" (avatar),
+     * "rest" (wärme), "worldPins"/"worldMarks" (weltblick), "carReport" (auto). The page reads them; a key the page
+     * does not know is ignored there.
+     */
+    fun stage(key: String, payload: JSONObject?)
+
+    /**
+     * The standing large display of the holo deck: a navigation or computer display (kinds "navigation" and
+     * "computer" of holo-deck.js). It stands until replaced or removed with null; an answer's own large display or
+     * hologram stands in front of it.
+     */
+    fun panel(display: JSONObject?)
+
+    /** Starts an activity of Android or another app from the Activity. @return false when nothing can handle it. */
+    fun launch(intent: Intent): Boolean
+
+    /** Asks Android for runtime [permissions]; [done] gets true when all are granted. */
+    fun requestPermissions(permissions: Array<String>, done: (Boolean) -> Unit)
+
+    /** true when [permission] is granted right now. */
+    fun hasPermission(permission: String): Boolean
+}

@@ -421,6 +421,8 @@ class Command03HoloDeck(open: Boolean = true) {
     private var focus: String? = null
     private var caption = ""
     private var video: Video? = null
+    /** The standing instrument of an area lane (navigation, computer); it stands behind an answer's own large display. */
+    private var panel: JSONObject? = null
     var revision = 0L; private set
 
     @get:Synchronized val isOpen: Boolean get() = open
@@ -535,6 +537,18 @@ class Command03HoloDeck(open: Boolean = true) {
     }
 
     /**
+     * The standing instrument of an area lane: a display of kind "navigation" or "computer" (holo-deck.js), or null
+     * to take it away. It is shown on the large screen while no answer brings its own large display or hologram.
+     * @return true when it changed.
+     */
+    @Synchronized fun panel(next: JSONObject?): Boolean {
+        val bounded = next?.takeIf { it.optString("kind") in PANEL_KINDS }?.let { JSONObject(it.toString()) }
+        if (bounded?.toString() == panel?.toString()) return false
+        panel = bounded; revision++
+        return true
+    }
+
+    /**
      * The light cue for the page's `holo` channel: `{revision, focus, caption, shown}`. `shown` releases the waiting
      * cues of the snapshot's `queue` up to that count.
      */
@@ -556,11 +570,13 @@ class Command03HoloDeck(open: Boolean = true) {
             })
         }
         val film = video
+        val instrument = panel
         return JSONObject().put("revision", revision).put("open", open)
             .put("mode", when {
                 film != null -> "cinema"
                 scene.big?.slot == Command03HoloScene.SCENE -> "scene"
                 scene.big != null -> "big"
+                instrument != null -> "big"
                 else -> "talk"
             })
             .put("title", if (mine) title else "")
@@ -573,7 +589,8 @@ class Command03HoloDeck(open: Boolean = true) {
                     if (big.slot == Command03HoloScene.SCENE)
                         json.put("acts", JSONArray().also { list -> scene.acts.forEach { list.put(JSONObject(it.wire)) } })
                 }
-            } ?: JSONObject.NULL)
+            } ?: instrument?.let { JSONObject(it.toString()).put("slot", Command03HoloScript.BIG).put("live", true)
+                .put("tone", "cyan").put("standing", true) } ?: JSONObject.NULL)
             .put("screen", film?.let { JSONObject().put("note", listOf(it.headline, it.channel, it.note)
                 .filter(String::isNotEmpty).joinToString(" · ")).put("state", it.state) } ?: JSONObject.NULL)
             .put("shown", if (mine) shown else 0)
@@ -666,6 +683,8 @@ class Command03HoloDeck(open: Boolean = true) {
         /** The cues that go on with a hologram or stand where it stands. */
         private val TAKES_PLACE = setOf(Command03HoloScene.SCENE, Command03HoloScene.ACT, Command03HoloScript.BIG, "D1", "D2")
         private val VIDEO_STATES = setOf("READY", "LOADING", "PLAYING", "PAUSED", "ERROR")
+        /** The display kinds an area lane may stand on the large screen. */
+        val PANEL_KINDS = setOf("navigation", "computer")
     }
 }
 
