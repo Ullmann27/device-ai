@@ -52,7 +52,8 @@ internal data class TvAppEntry(val name: String, val spoken: List<String>, val s
  * Video“, „Disney Plus“ for „Disney+“) and, for Samsung sets that no longer list their apps, identifiers to ask the
  * set about one by one – an identifier counts only once the television answered for it with its own name.
  *
- * Samsung identifiers: the community list of `xchwarze/samsung-tv-ws-api`, docs/APPLICATIONS.md, which names
+ * Samsung identifiers: the community list of `xchwarze/samsung-tv-ws-api`, APPLICATIONS.md at the repository root
+ * (https://github.com/xchwarze/samsung-tv-ws-api/blob/master/APPLICATIONS.md), which names
  * https://tavicu.github.io/homebridge-samsung-tizen/extra/applications.html as its source („IDs are not guaranteed to
  * work on your TV … In many cases IDs changed around 2020+“). Facts only, nothing of the library is copied. Spoken
  * variants of YouTube and Spotify come from [OwnerUnderstandingLexicon]; none is added here.
