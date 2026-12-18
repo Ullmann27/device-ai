@@ -149,7 +149,7 @@ internal class FakeLgTv(val address: String, var ownerAllows: Boolean = true, va
         if (pin != null && pin != this.pin) throw CertificateChangedException()
         return FakeSocket(this.pin, { text ->
             val message = JSONObject(text)
-            val id = message.opt("id").toString()
+            val id = message.opt("id")?.toString().orEmpty()
             when (message.getString("type")) {
                 "register" -> when (message.getJSONObject("payload").optString("client-key")) {
                     clientKey -> listOf(registered(id))
