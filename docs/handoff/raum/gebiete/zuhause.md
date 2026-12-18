@@ -505,3 +505,53 @@ wenn der Transport steht; der heutige Baustein braucht nichts davon:
 - 014 an `handy` – offen: Rückweg über die Bedienhilfe; wer baut das Bedienen fremder Apps als Schrittfolge?
 - An den Koordinator: Klartext-HTTP im Heimnetz (Anschlussstelle 7); Freigabe-Regel „ohne Nachfrage je Gerät“ in
   `ToolPolicy`.
+
+## Anschluss Welle 3
+
+Zweig `claude/continuum-anschluss-zuhause-20261218` (Basis `claude/continuum-apk-integration-20261218`, e4ce6e93),
+Stand 5bc2071a, Entwurf https://github.com/Ullmann27/device-ai/pull/898 (Draft). Raum-Dateien nicht eingecheckt.
+
+**Gebaut (in der App angeschlossen):**
+
+- Spur `OwnerHomeLane` (DEVICE_HOME, `smarthome/OwnerHomeLane.kt`) auf `HomeCommands`, eingetragen in
+  `lanes/OwnerAreaRegistry.kt` mit einer Zeile; Reihenfolge nach 073 (vor MEDIA). Erkenner rein und abweisend;
+  Sendernamen werden nur genommen, wenn der Satz einen Fernseher nennt oder ein Fernseher gekoppelt ist und der
+  Name in der Senderliste steht. Kurze Folgebefehle („lauter“, „auf 4“) nur innerhalb von 2 Minuten in derselben
+  Sitzung nach einem Fernseh-Befehl.
+- Gerätesuche im WLAN: SSDP M-SEARCH über UDP-Multicast mit `WifiManager.MulticastLock` (nicht referenzgezählt,
+  im `finally` freigegeben), Sockets ans WLAN gebunden, nur private Absender (`AndroidHomeTransport.kt`).
+- Wake-on-LAN (Magic Packet an die Broadcast-Adresse des WLAN).
+- Samsung Tizen (Brett 039): `wss://<ip>:8002/api/v2/channels/samsung.remote.control?name=<Base64>`, Kopplung am
+  Fernseher bestätigt, Token AES-GCM-verschlüsselt im Keystore (`HomeTvStore.kt`), Zertifikat nur für genau diese
+  Adresse (Pin beim ersten Kontakt, Hostname = Adresse; geändertes Zertifikat → ehrlicher Satz, kein Senden).
+  Tasten aus fester Liste (POWER, VOLUP/DOWN, MUTE, CHUP/DOWN, Ziffern + ENTER, HOME, SOURCE). Zustand und
+  WLAN-MAC über `GET http://<ip>:8001/api/v2/` (eigener roher HTTP-Client nur für private Adressen, 030).
+- LG webOS (SSAP wss 3001, gleicher Pin) und Sony Simple IP (TCP 20060) aus dem Bestand angeschlossen.
+- Erste Kopplung eines Geräts immer mit Rückfrage („… Soll ich mich mit ihm koppeln?“), danach direkt schalten.
+  „Koppel den Fernseher neu“, „Vergiss den Fernseher“, Status und Eingabe einer MAC-Adresse gehen lokal.
+- Netzarbeit nur über `host.runJob`; belegte Spur und Sitzungswechsel werden ehrlich gemeldet.
+- Alle Befunde aus „pruefung:zuhause“ behoben (JSON-Tiefe, Plus-Taste, Ein/Aus-Wortstellung und Fragen,
+  Nachbarsätze, LG streng, SSDP CPFN/C1, mDNS nur Absender, .0/.255, Sony HOME/INPUT).
+
+**Getestet:** `bauen.sh /home/user/wt/a-zuhause meine-tests.txt` (14 Testquellen, nur JVM, Attrappe
+`OwnerAreaHost` und Attrappen-Fernseher in `HomeFakes.kt`):
+`ERGEBNIS tests=119 failures=0 errors=0 skipped=0` · `gradle rc=0` · BUILD SUCCESSFUL.
+
+**Nicht geprüft:** kein echter Fernseher, kein Fold7 – Samsung-Bestätigungsdialog und Menünamen, TLS-Versionen,
+Frame-Modelle, Einschalten per WoL am Modell des Besitzers, echtes Multicast und Keystore am Gerät, Play Protect.
+OkHttp begrenzt die Größe einer WebSocket-Nachricht nicht selbst. Bühne (continuum-command03) nicht berührt.
+
+**Geteilte Dateien:** `AndroidManifest.xml` (`CHANGE_WIFI_MULTICAST_STATE`, normale Berechtigung),
+`NormalInstallManifestTest.kt` (Liste ergänzt, neuer Test „nur diese Berechtigung, Sperre wird freigegeben“),
+`OwnerAreaRegistry.kt` (eine Zeile). Keine neue Bibliothek, keine ToolRegistry-Einträge.
+
+**Offene Entscheidungen:**
+
+1. Samsung: genaue Lautstärke und direkter HDMI-Eingang nur über UPnP/DMR möglich – nicht gebaut. Sendernamen kennt
+   Samsung über diesen Weg nicht; nur Nummern.
+2. „Koppel neu“ koppelt ohne zweite Rückfrage (der Besitzer bestätigt ohnehin am Fernseher) – so lassen?
+3. Roku wird nicht gesteuert (Herstellerbedingungen).
+4. Ab targetSdk 37 braucht die Suche `ACCESS_LOCAL_NETWORK` – heute targetSdk 36, nicht eingetragen.
+5. Ein schlichtes „schalte auf 4“ geht an den Fernseher, sobald einer gekoppelt ist; „lauter“ nur 2 Minuten nach
+   einem Fernseh-Befehl. Passt das?
+6. Koordinator: Vorschlag ToolRegistry `home_find_devices` (READ_ONLY) und `tv_control` (CONFIRM), siehe Bericht.

@@ -341,3 +341,111 @@ Ich habe keine dieser Dateien geändert. Zeilen: Stand bb3870a1.
 - **stimme:** Zusatz „kein Telefonat läuft“ in `quiet()` (Anschluss 6) – dort oder in eurem `DialogFlow.mayAnnounce`?
 - **computer:** Erweiterung von `VerifiedNodeClick` um die View-Kennung und `SEND_TOOLS` (Anschluss 9) – wer baut sie?
 - **zuhause, medien:** Reicht euch `PhoneAppScripts.checked(packageName, title, steps)` in dieser Form (Brett 036)?
+
+## Anschluss Welle 3
+
+Zweig `claude/continuum-anschluss-handy-20261218` (Basis e4ce6e93), Commits 1219cbc5, b8cfbc2f, 59f730a8, 7d985faa;
+Entwurfs-PR https://github.com/Ullmann27/device-ai/pull/900 gegen `claude/continuum-apk-integration-20261218`.
+
+**Gebaut (in der App angeschlossen):**
+
+- `phone/OwnerPhoneLane.kt`, Spur PHONE. Registriert mit der einen Zeile
+  `add(at.heinz.deviceai.phone.OwnerPhoneLane(host))` in `lanes/OwnerAreaRegistry.kt`. Läuft vor dem Modell, nach
+  Briefing („Ruf Anna an“ bleibt dort) und Senden (WhatsApp, Mail), vor dem Computer-Weg.
+- Wählen („Wähl 0660 1234567“, „Wähl die Nummer von Anna“):
+  - Namen löst der vorhandene `OwnerSendRecipientResolver.dial` auf; bei mehreren Treffern fragt die Spur zurück.
+  - Kunde: Die Wähltastatur öffnet sich (ACTION_DIAL).
+  - Vollversion: Die Spur fragt „Soll ich … jetzt direkt anrufen?“ und ruft erst nach einem Ja an (ACTION_CALL).
+  - Kurznummern, Notrufe und Mehrwertnummern öffnen immer nur die Wähltastatur.
+- SMS schreiben:
+  - Fehlen Empfänger oder Text, fragt die Spur nach.
+  - Kunde: Ein Entwurf öffnet sich (ACTION_SENDTO smsto:).
+  - Vollversion: Die Frage zeigt Empfänger, Nummer, den ganzen Text und die Zahl der Teile. Erst nach einem Ja
+    sendet SmsManager. Die Spur meldet je Teil, was Android zurückgibt: gesendet, einen Grund, oder nach 90 s, dass
+    nichts gemeldet wurde.
+  - Kurz- und Mehrwertnummern bekommen nur einen Entwurf.
+  - Eine gespeicherte Nummer mit `*` oder `#` lehnt die Spur ab; sie bereinigt sie nicht.
+- Anrufliste und SMS lesen:
+  - Kunde: Die Spur öffnet die Anrufliste der Telefon-App bzw. die SMS-App.
+  - Vollversion: Sie liest mit READ_CALL_LOG (höchstens 10 Einträge) und READ_SMS (höchstens 5) und antwortet über
+    das neue `OwnerAreaHost.replyPrivate`. Das wird nicht gespeichert, nur mit der Gerätestimme gesprochen und kommt
+    nicht in den Modellkontext. SMS-Texte merkt sich zusätzlich `DeviceLocalOnlyText`.
+- Annehmen und Auflegen:
+  - Den Gesprächszustand liest die Spur aus `AudioManager.getMode()`, ohne Berechtigung.
+  - Ohne Gespräch heißt es „Gerade läuft kein Telefonat, und es klingelt auch nichts.“
+  - Vollversion: Die Spur fragt vorher (Entscheidung 3 offen), prüft den Zustand vor der Ausführung erneut und
+    sieht nach 2,5 s nach, ob es noch klingelt.
+- Berechtigungen fragt die Spur zur Laufzeit über `host.requestPermissions` an. Bei einer Absage nennt sie den Weg in
+  die Einstellungen, auch „Eingeschränkte Einstellungen zulassen“.
+- Die Ausgabe (Kunde oder Vollversion) folgt aus dem installierten Manifest (`PhoneInstallation.edition`).
+- Schalter `-PcontinuumVollversion=true` in `app/build.gradle.kts`:
+  - Er mischt `src/vollversion/AndroidManifest.xml` in debug und release.
+  - Er nimmt nur `true` oder `false` an.
+  - Er ist nie zusammen mit `continuumNotificationAccess` erlaubt.
+  - Signatur-Schalter und `continuumLocalRenderUnsigned` bleiben unberührt; der Release-Overlay greift auch bei
+    assembleRelease.
+
+**Getestet:** `bauen.sh` mit `at.heinz.deviceai.phone.*`, `lanes.OwnerAreaLanesTest`,
+`notifications.NormalInstallManifestTest`, `sending.OwnerSendBoundaryTest` auf Commit 7d985faa:
+
+    ERGEBNIS tests=150 failures=0 errors=0 skipped=0
+    gradle rc=0
+
+Neue und erweiterte Tests:
+
+- Neu ist `OwnerPhoneLaneTest` (34 Tests, Fake-Host und Fake-Telefon). Er deckt ab:
+  - jede Frage mit Ja und mit Nein;
+  - abgelaufene Fragen und Sitzungswechsel;
+  - verspätete Ergebnisse alter Aufträge;
+  - Kurz- und Mehrwertnummern;
+  - Adressbuch (mehrdeutig, nicht gefunden, kein Zugriff, Steuercode);
+  - Absage einer Berechtigung;
+  - Gerät ohne Telefonie;
+  - Gesprächszustände;
+  - SMS-Ergebnis;
+  - Nachbarsätze als Gegenbeispiele;
+  - die Registry.
+- Neu ist `PhoneReadoutsTest`.
+- `PhoneWishesTest` prüft zusätzlich Wählen, die Antwort auf die Empfängerfrage und die Erkenner von Briefing,
+  Senden, Computer, Zuhause, Medien, Figur, Welt-Blick und Auftragsplaner.
+- `NormalInstallManifestTest` und `PhoneOverlayManifestTest` prüfen den Schalter.
+
+**Nicht geprüft:**
+
+- Nichts davon lief auf dem Gerät. Offen ist dort:
+  - `getMode()` beim Klingeln;
+  - die veralteten `TelecomManager.acceptRingingCall` und `endCall`;
+  - ob die „hard restricted“ Berechtigungen ohne Store erteilt werden können;
+  - Play Protect;
+  - Dual-SIM (es sendet die Standard-SIM);
+  - das Öffnen der Anrufliste über ACTION_VIEW mit CONTENT_TYPE bei Samsung.
+- Lint (NewApi) und assembleDebug/assembleRelease liefen nicht, auch kein Bau mit `-PcontinuumVollversion=true`.
+- Ob Erkenner vor der Weiche (ownerTalk, ownerDocumentDesk, Meldungs-Dialog) einen dieser Sätze nehmen, ist nicht
+  getestet.
+- Ein Empfänger für die SMS-Meldung bleibt beim App-Kontext registriert, wenn die Activity vor Ablauf der 90 s
+  endet; er wird dann erst mit dem Prozess entfernt.
+
+**Geteilte Dateien:**
+
+- `lanes/OwnerAreaHost.kt`: `replyPrivate` mit Standard `reply`.
+- `AgentActivity.kt`: Override im OwnerAreaAdapter. Die Zeile ist FOREIGN, wird nicht gespeichert und nur von der
+  Gerätestimme gesprochen; in den Kontext kommt nur die Anfrage mit festem Etikett.
+- `lanes/OwnerAreaRegistry.kt`: die eine Zeile.
+- `app/build.gradle.kts`: der Schalter.
+- `NormalInstallManifestTest.kt`: ein Test.
+
+Kein ToolRegistry- oder DeviceToolPolicy-Eintrag. Keine neue Berechtigung im Hauptmanifest, keine neue Bibliothek.
+
+**Offene Entscheidungen:**
+
+- Die Entscheidungen 1–9 oben bleiben offen.
+  - Entscheidung 3 (Annehmen/Auflegen) ist so gebaut, dass vorher gefragt wird.
+  - Entscheidung 4 (Inhalte an die Cloud) ist so gebaut, dass sie nur am Gerät bleiben.
+- Neu:
+  - (a) „Ruf Anna direkt an“ liest das Briefing als Namen „Anna direkt“. Den Direktanruf gibt es nur über „Wähl …“.
+    Soll das Briefing in der Vollversion fragen und direkt anrufen?
+  - (b) Vorschlag `quiet()` (Anschluss 6): Während `PhoneCallStates.of(audioManager.mode)` nicht IDLE ist, nicht
+    sprechen. Das gehört dem Gebiet stimme bzw. dem koordinator und ist nicht gebaut.
+  - (c) ToolRegistry-Vorschlag: `phone_dial`, `phone_sms_draft`, `phone_call`, `phone_call_control`,
+    `phone_call_log`, `phone_sms_read`, `phone_sms_send`. Risiko aus `PhoneAbility.confirmation.risk`;
+    `phone_call_log` und `phone_sms_read` in die Inhaltsmenge der DeviceToolPolicy. Nur als Vorschlag.
