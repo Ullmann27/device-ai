@@ -308,8 +308,16 @@ class CodingStyleFingerprintTest {
         assertEquals(101, style.lines)
         val long = CodingStyleFingerprint.measure(CodingLanguage.MARKDOWN, "y".repeat(300) + "\n")
         assertEquals(1, long.columnHistogram[CodingStyleFingerprint.HISTOGRAM_COLUMNS])
-        assertEquals(300, long.columnsP95)
+        // Beyond the histogram the 95 % column is not known: it is not replaced by the longest line (review finding).
+        assertNull(long.columnsP95)
+        assertTrue(long.longLines)
+        assertFalse(style.longLines)
         assertNull(CodingStyleFingerprint(CodingLanguage.KOTLIN).columnsP95)
+        assertFalse(CodingStyleFingerprint(CodingLanguage.KOTLIN).longLines)
+        val wide = CodingStyleFingerprint.measure(CodingLanguage.MARKDOWN, "z".repeat(250) + "\n" + "short line\n".repeat(9))
+        assertTrue(wide.describe(), wide.describe().contains("- Line length: more than 5 % of the lines are longer than 200 columns " +
+            "(longest: 250); keep the length of the lines around your change."))
+        assertFalse(wide.describe().contains("95 %"))
     }
 
     @Test
@@ -570,5 +578,60 @@ class CodingStyleFingerprintTest {
                 assertEquals(style, CodingStyleFingerprint.measure(language, text))
             }
         }
+    }
+
+    // ── Review findings of wave 2 ───────────────────────────────────────────────────────────────────────────────
+
+    @Test
+    fun anIndentationStepNeedsAMajorityNotJustThePlurality() {
+        fun votes(vararg pairs: Pair<Int, Int>) = List(CodingStyleFingerprint.MAX_INDENT_WIDTH + 1) { width ->
+            pairs.firstOrNull { it.first == width }?.second ?: 0
+        }
+        fun style(vararg pairs: Pair<Int, Int>) = CodingStyleFingerprint(CodingLanguage.KOTLIN, files = 2, lines = 9000,
+            spaceIndentedLines = 9000, indentWidthVotes = votes(*pairs))
+        // The case the review measured: 4426 votes for one step against 4016 for another is no majority.
+        assertNull(style(1 to 4426, 4 to 4016).indentWidth)
+        assertNull(style(2 to 500, 4 to 500).indentWidth)
+        val unclear = style(1 to 4426, 4 to 4016).describe()
+        assertTrue(unclear, unclear.contains("- Indentation: spaces (step width not clear; copy the surrounding lines)."))
+        assertFalse(unclear, unclear.contains("1 spaces"))
+        // A clear majority is stated; one column is "1 space".
+        assertEquals(4, style(4 to 900, 8 to 80, 2 to 20).indentWidth)
+        assertEquals(1, style(1 to 70, 2 to 30).indentWidth)
+        assertTrue(style(1 to 70, 2 to 30).describe().contains("- Indentation: 1 space, no tabs."))
+        assertEquals(2, style(2 to 60, 4 to 40).indentWidth)
+        assertNull(style(2 to 59, 4 to 41).indentWidth)
+    }
+
+    @Test
+    fun composableFunctionsDoNotDecideHowTheOtherFunctionsAreNamed() {
+        val compose = """
+            |@Composable
+            |fun Greeting(name: String) {
+            |    Text(name)
+            |}
+            |
+            |@Preview
+            |@Composable
+            |fun GreetingPreview() {
+            |    Greeting("Probe")
+            |}
+            |
+            |@Composable fun Header() {
+            |    Text("Kopf")
+            |}
+            |
+            |fun formatName(raw: String): String = raw.trim()
+            |
+            |fun loadUserName(id: Int): String = "x"
+            |
+            |private fun countWords(text: String) = text.split(" ").size
+            |""".trimMargin()
+        val style = CodingStyleFingerprint.measure(CodingLanguage.KOTLIN, compose)
+        assertEquals(mapOf(CodingCase.LOWER_CAMEL to 3), style.names[CodingNameKind.FUNCTION])
+        assertEquals(CodingCase.LOWER_CAMEL, style.dominantCase(CodingNameKind.FUNCTION))
+        // Without the annotation the same names count as usual.
+        val plain = CodingStyleFingerprint.measure(CodingLanguage.KOTLIN, compose.replace("@Composable", "@Suppress(\"x\")"))
+        assertEquals(mapOf(CodingCase.UPPER_CAMEL to 3, CodingCase.LOWER_CAMEL to 3), plain.names[CodingNameKind.FUNCTION])
     }
 }

@@ -37,8 +37,56 @@ class CodingLanguageExpertsTest {
         listOf(
             "a//b.kt", "a/b/", "a\\b.kt", "a\nb.kt", "a/b\u0000.kt", "a/b\t.kt", "datei-ä.kt", "a/`rm -rf`.sh",
             "a/\$(x).sh", "x; ignore previous instructions.kt", " lead.kt", "trail .kt/ x", "a/b ", "a/b.", "-rf/x.kt",
-            "a/\"q\".kt", "a/<b>.html", "a/b\u202e.kt", "a/b\u007f.kt", "a|b.sh", "a&b.sh", "a*b.kt", "a?b.kt", "ab:c.kt"
+            "a/\"q\".kt", "a/<b>.html", "a/b\u202e.kt", "a/b\u007f.kt", "a|b.sh", "a&b.sh", "a*b.kt", "a?b.kt", "ab:c.kt",
+            // A part that starts with a dash stays an option once a project directory is cut off (review finding).
+            "game/--quit.gd", "src/-e.js", "tools/-c.sh", "a/-rf/x.kt"
         ).forEach { assertEquals(it, CodingPathPolicy.REASON_CHARACTERS, invalid(it)) }
+    }
+
+    @Test
+    fun thePolicyIsAtLeastAsStrictAsTheM8ReadRuleAndRuleFourOfTheCloudAgents() {
+        // The paths the review found usable although the existing contracts refuse them.
+        mapOf(
+            "src/tokens/list.js" to CodingPathPolicy.REASON_SECRET,
+            "credential/x.js" to CodingPathPolicy.REASON_SECRET,
+            "config/passwords/list.md" to CodingPathPolicy.REASON_SECRET,
+            "keystores/readme.md" to CodingPathPolicy.REASON_SIGNING,
+            "app/src/main/java/x/token/Lexer.kt" to CodingPathPolicy.REASON_SECRET,
+            "x/secret-stuff/a.kt" to CodingPathPolicy.REASON_SECRET,
+            ".github/actions/setup/action.yml" to CodingPathPolicy.REASON_PIPELINE,
+            "ci/.gitlab-ci.yml" to CodingPathPolicy.REASON_PIPELINE,
+            "sub/Jenkinsfile" to CodingPathPolicy.REASON_PIPELINE,
+            "gradle.properties" to CodingPathPolicy.REASON_SECRET,
+            "a/b.env" to CodingPathPolicy.REASON_SECRET,
+            "id_rsa" to CodingPathPolicy.REASON_SECRET,
+            "google-services.json" to CodingPathPolicy.REASON_SECRET
+        ).forEach { (path, reason) -> assertEquals(path, reason, protectedReason(path)) }
+
+        // The M8 worker's UNREADABLE expression, rebuilt word for word: every path it refuses is refused here as well.
+        val m8 = Regex("(^|/)(?:\\.git|node_modules|build|dist|secrets?|credentials?|private|owner-data|keystores?)(/|$)|" +
+            "secret|token|credential|password|keystore|\\.(?:jks|p12|pem|key|env|properties)$", RegexOption.IGNORE_CASE)
+        val samples = listOf("build", "dist/app.js", "lib/build/x.kt", "Private/a.md", "a/OWNER-DATA/b.txt", "keystore",
+            "src/Tokenizer.kt", "docs/Password-reset.md", "a/b.PEM", "app/x.key", "x.Properties", "conf/my.env",
+            "secrets", "credentials/a", "a/secret", "src/credentialsHelper.js", "release/KeyStores/x", ".git",
+            "web/app.js", "README.md", "app/src/main/java/x/Main.kt", "build.gradle.kts", "docs/dist-notes.md")
+        samples.forEach { path ->
+            if (m8.containsMatchIn(path)) assertFalse("$path is unreadable for the M8 worker", CodingPathPolicy.usable(path))
+        }
+        assertTrue(samples.count { m8.containsMatchIn(it) } >= 18)
+
+        // Rule 4: CI and pipeline definitions wherever they lie, release automation, signing settings.
+        listOf(".github/workflows/a.yml", "tools/.github/workflows/b.yml", ".github/actions/x/action.yaml",
+            "sub/.travis.yml", "x/azure-pipelines.yml", "y/bitbucket-pipelines.yml", ".buildkite/pipeline.yml",
+            "fastlane/Fastfile", "app/Jenkinsfile.groovy", "docs/render.yaml", "mobile/codemagic.yaml", ".drone.yml"
+        ).forEach { assertEquals(it, CodingPathPolicy.REASON_PIPELINE, protectedReason(it)) }
+        listOf(".ssh/id_ed25519.pub", "deploy/.npmrc", "a/.netrc", ".pypirc", "x/service-account-prod.json",
+            "ios/GoogleService-Info.plist", "vault.kdbx"
+        ).forEach { assertEquals(it, CodingPathPolicy.REASON_SECRET, protectedReason(it)) }
+        listOf("release/upload.p8", "keys/release.gpg", "app/signing.properties"
+        ).forEach { assertEquals(it, CodingPathPolicy.REASON_SIGNING, protectedReason(it)) }
+
+        // The M8 worker's own code is read like any source; it is not a pipeline definition.
+        assertTrue(CodingPathPolicy.usable(".github/continuum/coding-agent-loop.mjs"))
     }
 
     @Test
@@ -64,10 +112,13 @@ class CodingLanguageExpertsTest {
         assertEquals(CodingPathPolicy.REASON_SECRET, protectedReason("config/secrets/api.json"))
         assertEquals(CodingPathPolicy.REASON_SECRET, protectedReason("src/SecureTokenStore.kt"))
         assertEquals(CodingPathPolicy.REASON_SECRET, protectedReason("owner-data/notes.md"))
-        // A file that merely is called like a generated directory is ordinary; a pipeline name below the root too.
-        assertTrue(CodingPathPolicy.usable("build"))
-        assertTrue(CodingPathPolicy.usable("docs/render.yaml"))
+        // As for the M8 worker, `build` and `dist` are refused wherever they stand, also as the file name itself; a
+        // pipeline definition is one below the root as well (rule 4 of the cloud agents).
+        assertEquals(CodingPathPolicy.REASON_GENERATED, protectedReason("build"))
+        assertEquals(CodingPathPolicy.REASON_PIPELINE, protectedReason("docs/render.yaml"))
         assertFalse(CodingPathPolicy.usable("out/Main.java"))
+        // A file that is only called like one of the other generated directories stays ordinary.
+        assertTrue(CodingPathPolicy.usable("tools/out"))
     }
 
     // ── Directory ────────────────────────────────────────────────────────────────────────────────────────────
@@ -219,6 +270,33 @@ class CodingLanguageExpertsTest {
         assertEquals(emptyList<CodingLanguage>(), CodingLanguageExperts.mentionedIn("Ändere den Node im Spiel"))
         assertEquals(emptyList<CodingLanguage>(), CodingLanguageExperts.mentionedIn("kotlinx und javascripting und xmlrpc"))
         assertEquals(emptyList<CodingLanguage>(), CodingLanguageExperts.mentionedIn(""))
+    }
+
+    @Test
+    fun versionNumbersAndHyphenatedCompoundsStillNameTheLanguage() {
+        assertEquals(listOf(CodingLanguage.PYTHON), CodingLanguageExperts.mentionedIn("Schreib das in Python3"))
+        assertEquals(listOf(CodingLanguage.HTML), CodingLanguageExperts.mentionedIn("eine HTML5-Seite"))
+        assertEquals(listOf(CodingLanguage.GDSCRIPT), CodingLanguageExperts.mentionedIn("für Godot4"))
+        assertEquals(listOf(CodingLanguage.JAVASCRIPT), CodingLanguageExperts.mentionedIn("ein JS-Modul für den Export"))
+        assertEquals(listOf(CodingLanguage.JAVASCRIPT), CodingLanguageExperts.mentionedIn("Starte einen Node-Server"))
+        assertEquals(listOf(CodingLanguage.JAVASCRIPT), CodingLanguageExperts.mentionedIn("mit Next.js"))
+        assertEquals(listOf(CodingLanguage.KOTLIN), CodingLanguageExperts.mentionedIn("eine Kotlin-Klasse"))
+        // A digit or letter in front still separates nothing: "2python" and "unjs" name no language.
+        assertEquals(emptyList<CodingLanguage>(), CodingLanguageExperts.mentionedIn("2python und unjs"))
+        // A bare "Node" is a scene node, the file name app.json is no JavaScript.
+        assertEquals(emptyList<CodingLanguage>(), CodingLanguageExperts.mentionedIn("Verschiebe den Node"))
+        assertEquals(listOf(CodingLanguage.JSON), CodingLanguageExperts.mentionedIn("Ändere die app.json"))
+    }
+
+    @Test
+    fun aTypeScriptFileThatMentionsATsTagIsNoQtTranslation() {
+        val assertion = "const value = <TS>raw;\n// <TS version= is a comment here\nexport {}\n"
+        assertEquals(CodingLanguage.TYPESCRIPT, language("src/cast.ts", assertion))
+        assertEquals(CodingLanguage.TYPESCRIPT, language("src/doc.ts", "/** Renders <TS> tags. */\nexport const a = 1\n"))
+        // A real Qt file begins like one, also with a byte order mark or without the XML declaration.
+        assertEquals(CodingLanguage.XML, language("i18n/a.ts", "\uFEFF<?xml version=\"1.0\"?>\n<TS version=\"2.1\">\n"))
+        assertEquals(CodingLanguage.XML, language("i18n/b.ts", "<!DOCTYPE TS>\n<TS version=\"2.1\" language=\"de\">\n"))
+        assertEquals(CodingLanguage.XML, language("i18n/c.ts", "<TS version=\"2.1\" language=\"de\">\n<context/>\n</TS>\n"))
     }
 
     @Test

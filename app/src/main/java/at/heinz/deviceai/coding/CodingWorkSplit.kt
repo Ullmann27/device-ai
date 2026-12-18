@@ -2,6 +2,7 @@ package at.heinz.deviceai.coding
 
 import at.heinz.deviceai.ContinuumCodingTask
 import at.heinz.deviceai.cognitive.LocalChatPromptBudget
+import java.util.Locale
 
 /** A file of an order as the caller knows it: its repository path and, when it was read, the beginning of its text. */
 data class CodingOrderFile(val path: String, val head: String? = null)
@@ -103,7 +104,9 @@ internal object CodingWorkSplitter {
             val ordered = paths.sortedBy { directoryOrder.getValue(it.substringBeforeLast('/', "")) }
             for (chunk in ordered.chunked(MAX_FILES_PER_PACKAGE)) {
                 if (packages.size >= MAX_PACKAGES) { omitted += chunk.size; continue }
-                packages += CodingWorkPackage("P%02d".format(packages.size + 1), key.language, chunk, key.generated, key.chain)
+                // Locale.ROOT: in a device locale with other digits (ar, fa, hi-u-nu-deva …) "%02d" would not give ASCII digits.
+                packages += CodingWorkPackage(String.format(Locale.ROOT, "P%02d", packages.size + 1), key.language, chunk,
+                    key.generated, key.chain)
             }
         }
         val withFiles = packages.map { it.language }.toSet()
@@ -181,7 +184,8 @@ internal object CodingExpertBrief {
         }
     }
 
-    private fun conventionText(convention: CodingConvention): String = buildString {
+    /** The published convention as instructions; also used by the workshop's section of a cloud run. */
+    internal fun conventionText(convention: CodingConvention): String = buildString {
         append("Nothing was measured in this project. Published convention (").append(convention.reference).append("):\n")
         append("- Indentation: ").append(if (convention.indentTabs) "tabs" else "${convention.indentWidth} spaces, no tabs").append(".\n")
         convention.maxLineColumns?.let { append("- Lines stay within ").append(it).append(" columns.\n") }

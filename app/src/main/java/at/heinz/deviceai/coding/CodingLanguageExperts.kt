@@ -261,8 +261,11 @@ object CodingLanguageExperts {
                 "Keep the module system of the file (import/export or require); do not convert it.",
                 "Keep the file's choice of semicolons and quotes."
             ),
-            // Not the bare word "node": in a Godot project it means a scene node.
-            mentions = listOf("javascript", "nodejs", "node.js")
+            // Not the bare word "node": in a Godot project it means a scene node. Only compounds that name the runtime.
+            mentions = listOf(
+                "javascript", "nodejs", "node.js", "js",
+                "node-server", "node-skript", "node-script", "node-app", "node-modul", "node-projekt"
+            )
         ),
         CodingExpert(
             CodingLanguage.TYPESCRIPT, listOf("ts", "mts", "cts", "tsx"),
@@ -386,10 +389,12 @@ object CodingLanguageExperts {
 
     // GitHub Linguist disambiguates `.gd` (GAP or GDScript) and `.ts` (Qt translation XML or TypeScript) by content
     // (lib/linguist/heuristics.yml). Here the patterns are anchored to the start of a line, and a file that shows both
-    // is taken as GDScript.
+    // is taken as GDScript. Linguist's bare `<TS\b` also matches TypeScript (a type assertion `<TS>value`, a comment):
+    // a Qt translation is only recognised by how such a file really begins – the XML declaration, `<!DOCTYPE TS>` or
+    // the `<TS version=` root element at the start of a line.
     private val GAP_LINE = Regex("(?m)^[ \\t]*(?:Declare|BindGlobal|KeyDependentOperation)")
     private val GDSCRIPT_LINE = Regex("(?m)^[ \\t]*(?:extends|var|const|enum|func|class|signal|tool|yield|assert|onready|@tool|@export|@onready|class_name)\\b")
-    private val QT_TRANSLATION = Regex("<TS\\b")
+    private val QT_TRANSLATION = Regex("^(?:\\uFEFF)?\\s*<\\?xml\\b|(?m)^\\s*<!DOCTYPE\\s+TS\\s*>|(?m)^\\s*<TS\\s+version\\s*=")
     private val SHEBANG = Regex("^#![ \\t]*(\\S+)(?:[ \\t]+(\\S+))?")
 
     /**
@@ -440,7 +445,10 @@ object CodingLanguageExperts {
 
     /**
      * The languages an owner's sentence names, in the order of the enum. Whole words only, so "JavaScript" does not
-     * name Java. An over-long text is cut, never rejected: a missed mention only means the files decide.
+     * name Java; a version number right after the word still counts ("Python3", "HTML5", "Godot4"), as does the word
+     * before a hyphen ("JS-Modul", "Kotlin-Klasse"). "Node" alone names nothing (a Godot scene has nodes); "Node-Server"
+     * and the other listed compounds do. An over-long text is cut, never rejected: a missed mention only means the
+     * files decide.
      */
     fun mentionedIn(goal: String): List<CodingLanguage> {
         val text = goal.take(MAX_GOAL_CHARS).lowercase()
@@ -453,7 +461,7 @@ object CodingLanguageExperts {
                     if (at < 0) break
                     val before = if (at == 0) ' ' else text[at - 1]
                     val after = if (at + word.length >= text.length) ' ' else text[at + word.length]
-                    found = !before.isLetterOrDigit() && !after.isLetterOrDigit()
+                    found = !before.isLetterOrDigit() && !after.isLetter()
                     from = at + 1
                 }
                 found
