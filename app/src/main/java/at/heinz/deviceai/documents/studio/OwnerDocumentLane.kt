@@ -162,7 +162,7 @@ internal class OwnerDocumentLane(
         // „Druck das aus“ on a document of this lane: the same document, as it is.
         if (wish.print && mine != null && wish.title == null) {
             host.reply(request, StudioWords.printing(mine.composition.document.title))
-            openPrint(studio, mine)
+            printAfterSpeech(studio, mine)
             return
         }
         val composition = if (mine != null) StudioCompose.retemplate(mine.composition, wish.template, wish.title)
@@ -218,7 +218,8 @@ internal class OwnerDocumentLane(
 
     /**
      * Renders [composed] on the work lane, previews it on the stage with the answer [say] gives, makes it the chat's
-     * result and – unless the owner only wanted to see it ([show]) – opens the print dialog.
+     * result and – unless the owner only wanted to see it ([show]) – opens the print dialog once the answer has been
+     * spoken.
      */
     private fun compose(request: String, studio: StudioDevice, composed: StudioComposed, show: Boolean,
                         say: (StudioComposition, Int?) -> String) {
@@ -242,9 +243,26 @@ internal class OwnerDocumentLane(
                     host.activity("DOKUMENT · ${template.label} · Vorschau auf der Bühne")
                     studio.show(request, (made.stage + say(made, render.slides)).joinToString("\n"))
                     if (show) question = Question.Print(session, host.nowMillis(), kept)
-                    else openPrint(studio, kept)
+                    else printAfterSpeech(studio, kept)
                 }
             }
+        }
+    }
+
+    /**
+     * Opens the print dialog once the answer just given has been spoken ([StudioDevice.afterSpeech]): the dialog covers
+     * the app, and Android pauses it – the voice would stop in mid-sentence and the preview would be hidden. If the
+     * owner has given a new order or changed the chat by then, the dialog stays closed: it would cover what he is
+     * doing now. „Druck das aus“ opens it for this document.
+     */
+    private fun printAfterSpeech(studio: StudioDevice, made: Made) {
+        val turn = host.ownerTurn
+        studio.afterSpeech {
+            if (host.sessionId != made.session || host.ownerTurn != turn) {
+                host.activity("DOKUMENT · Druckdialog nicht geöffnet – inzwischen ein neuer Auftrag")
+                return@afterSpeech
+            }
+            openPrint(studio, made)
         }
     }
 
@@ -272,7 +290,7 @@ internal class OwnerDocumentLane(
                 host.acceptOwnerTurn(request)
                 question = null
                 host.reply(request, StudioWords.printing(open.made.composition.document.title))
-                openPrint(studio, open.made)
+                printAfterSpeech(studio, open.made)
             }
             ContinuumNextSteps.isNo(text, name) -> {
                 host.acceptOwnerTurn(request)

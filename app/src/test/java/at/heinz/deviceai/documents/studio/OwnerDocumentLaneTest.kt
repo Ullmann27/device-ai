@@ -51,6 +51,12 @@ class OwnerDocumentLaneTest {
         override fun write(request: String, prompt: String, done: (StudioWriting) -> Unit) { prompts += prompt; writing = done }
         override fun show(request: String, text: String) { shown += text }
         override fun print(job: StudioPrintJob, done: (StudioPrintOutcome) -> Unit) { jobs += job; printed = done }
+
+        /** true: the voice is still speaking the answer – what waits for its end is kept in [speaking]. */
+        var voice = false
+        val speaking = mutableListOf<() -> Unit>()
+        override fun afterSpeech(action: () -> Unit) { if (voice) speaking += action else action() }
+        fun spoken() { val waiting = speaking.toList(); speaking.clear(); waiting.forEach { it() } }
     }
 
     private class FakeHost(private val studio: StudioDevice?) : OwnerAreaHost {
@@ -181,6 +187,57 @@ class OwnerDocumentLaneTest {
         assertEquals("Gut, dann bleibt es bei der Vorschau auf der Bühne – gespeichert ist nichts.", host.replies.last())
         assertEquals(2, studio.jobs.size)
         assertFalse(lane.awaitingAnswer())
+    }
+
+    @Test fun thePrintDialogOpensOnlyOnceTheAnswerHasBeenSpoken() {
+        // Opened at once, the dialog would pause the app: the voice would stop in mid-sentence, the preview be covered.
+        val studio = FakeStudio()
+        studio.voice = true
+        val host = FakeHost(studio)
+        val lane = lane(host)
+        lane.handle("Mach ein Balkendiagramm: Jänner 3, Februar 5, März 4")
+        assertEquals(1, studio.shown.size)
+        assertTrue(studio.jobs.isEmpty())
+        studio.spoken()
+        assertEquals("Diagramm 18.12.2026", studio.jobs.single().name)
+        // „Druck das aus“ and the „ja“ after a closed dialog wait for their short answer as well.
+        studio.printed!!(StudioPrintOutcome.Cancelled)
+        assertTrue(lane.answer("Ja"))
+        assertEquals(1, studio.jobs.size)
+        studio.spoken()
+        assertEquals(2, studio.jobs.size)
+        studio.printed!!(StudioPrintOutcome.Completed)
+        lane.handle("Druck das aus")
+        assertEquals("Ich öffne den Druckdialog für „Diagramm“.", host.replies.last())
+        assertEquals(2, studio.jobs.size)
+        studio.spoken()
+        assertEquals(3, studio.jobs.size)
+    }
+
+    @Test fun aNewOrderOrAnotherChatWhileTheAnswerIsSpokenKeepsTheDialogClosed() {
+        val studio = FakeStudio()
+        studio.voice = true
+        val host = FakeHost(studio)
+        val lane = lane(host)
+        lane.handle("Mach ein Balkendiagramm: Jänner 3, Februar 5, März 4")
+        // The owner already says the next thing – another lane takes it; the dialog must not cover that.
+        host.acceptOwnerTurn("Wie wird das Wetter morgen?")
+        studio.spoken()
+        assertTrue(studio.jobs.isEmpty())
+        assertTrue(host.log.contains("DOKUMENT · Druckdialog nicht geöffnet – inzwischen ein neuer Auftrag"))
+        assertFalse(lane.awaitingAnswer())
+        // „Druck das aus“ still opens it for the document that was made.
+        lane.handle("Druck das aus")
+        studio.spoken()
+        assertEquals("Diagramm 18.12.2026", studio.jobs.single().name)
+        // Another chat in between: nothing opens in the new one.
+        val moved = FakeStudio()
+        moved.voice = true
+        val chat = FakeHost(moved)
+        lane(chat).handle("Mach eine Tabelle: Wien 12, Graz 7, Linz 5")
+        chat.sessionId = "chat-2"
+        moved.spoken()
+        assertTrue(moved.jobs.isEmpty())
     }
 
     @Test fun showFirstAndThePdfOnlyOnYes() {

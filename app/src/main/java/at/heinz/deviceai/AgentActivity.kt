@@ -13698,7 +13698,35 @@ class AgentActivity : Activity() {
         }
 
         override fun print(job: at.heinz.deviceai.documents.studio.StudioPrintJob,
-                           done: (at.heinz.deviceai.documents.studio.StudioPrintOutcome) -> Unit) = printer.print(job, done)
+                           done: (at.heinz.deviceai.documents.studio.StudioPrintOutcome) -> Unit) {
+            // Not over another app: from behind, Android holds the dialog back (or it pops up over what the owner does
+            // now), and the printer would wait for a dialog that never ends. Leaving during the spoken answer ends
+            // the voice and lands here.
+            if (!foregroundLearningActive) {
+                done(at.heinz.deviceai.documents.studio.StudioPrintOutcome.Unavailable("Continuum war dabei nicht im " +
+                    "Vordergrund, und über anderen Apps öffne ich ihn nicht. Sag „Druck das aus“, wenn du zurück bist."))
+                return
+            }
+            printer.print(job, done)
+        }
+
+        /**
+         * The print dialog waits for the spoken answer, as the first step of a mission waits for its spoken plan:
+         * onPause would stop the voice in mid-sentence and hide the preview. „Stopp“ and a change of conversation
+         * count [workPresentationGeneration] up; after them nothing opens any more.
+         */
+        override fun afterSpeech(action: () -> Unit) {
+            val generation = workPresentationGeneration
+            var left = OWNER_MISSION_ANNOUNCEMENT_POLLS
+            val wait = object : Runnable {
+                override fun run() {
+                    if (isFinishing || isDestroyed || workPresentationGeneration != generation) return
+                    if ((voiceSpeaking || voiceUtteranceId != null) && --left >= 0) mainHandler.postDelayed(this, 300L)
+                    else action()
+                }
+            }
+            mainHandler.post(wait)
+        }
     }
 
     // ── Owner send lane (WhatsApp / Gmail on the standing owner grant) – logic in sending/OwnerSendDirector.kt ──
