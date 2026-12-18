@@ -39,7 +39,8 @@ class OwnerMediaLaneTest {
         val timers = mutableListOf<Pair<Long, () -> Unit>>()
 
         override fun nowMillis() = clock
-        override fun acceptOwnerTurn(request: String) { accepted += request }
+        /** Like the Activity: showing the owner's sentence is his next turn. */
+        override fun acceptOwnerTurn(request: String) { accepted += request; ownerTurn++ }
         override fun reply(request: String, text: String) { replies += text }
         override fun say(text: String) { said += text }
         override fun activity(line: String) { activities += line }
@@ -168,6 +169,23 @@ class OwnerMediaLaneTest {
         lane.reset()
         assertFalse(lane.answer("Ja"))
         assertTrue(device.started.isEmpty())
+    }
+
+    @Test fun aYesInALaterTurnBelongsToSomethingElse() {
+        // The owner leaves the question open and asks the model; its answer ends with a question of its own. His „Ja“
+        // to that must not start Spotify (Gegenprüfung: the offer was open for 120 s regardless of the turns between).
+        device.installed += MediaService.SPOTIFY.packageName
+        say("Spiel Queen auf Spotify")
+        assertFalse(lane.answer("Wie wird das Wetter morgen?"))
+        host.ownerTurn++ // the Activity shows that sentence as the owner's next turn; the model answers it
+        assertFalse(lane.awaitingAnswer())
+        assertFalse(lane.answer("Ja"))
+        assertTrue(device.started.isEmpty())
+        // The very next turn is still the answer.
+        say("Spiel Queen auf Spotify")
+        assertTrue(lane.awaitingAnswer())
+        assertTrue(lane.answer("Ja"))
+        assertEquals(1, device.started.size)
     }
 
     @Test fun withoutTheAppTheBrowserIsOfferedAsSuchAndWithoutBrowserNothing() {

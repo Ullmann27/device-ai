@@ -37,8 +37,12 @@ internal class OwnerMediaLane(
 ) : OwnerAreaLane {
     override val lane: OwnerIntentLane = OwnerIntentLane.MEDIA
 
-    /** „Soll ich …?“ – [launch] starts on the owner's yes. */
-    private data class Offer(val launch: MediaLaunch, val session: String, val askedAt: Long)
+    /**
+     * „Soll ich …?“ – [launch] starts on the owner's yes in his very next turn of the same chat ([turn]), within
+     * [ANSWER_WINDOW_MS]. A turn that another way takes (the model, another lane) ends the offer: a later „Ja“ belongs
+     * to something else and must never start an app.
+     */
+    private data class Offer(val launch: MediaLaunch, val session: String, val turn: Long, val askedAt: Long)
 
     /** The video on the cinema screen. */
     private class Cinema(val number: Int, val surface: CinemaSurface, var showing: CinemaScreen.Showing,
@@ -77,7 +81,7 @@ internal class OwnerMediaLane(
     }
 
     override fun awaitingAnswer(): Boolean = offer?.let {
-        it.session == host.sessionId && host.nowMillis() - it.askedAt in 0..ANSWER_WINDOW_MS
+        it.session == host.sessionId && it.turn == host.ownerTurn && host.nowMillis() - it.askedAt in 0..ANSWER_WINDOW_MS
     } ?: false
 
     override fun answer(request: String): Boolean {
@@ -122,7 +126,8 @@ internal class OwnerMediaLane(
         val text = if (usable == null) {
             listOfNotNull(lead, MediaWords.nothingTakes(launches)).joinToString(" ")
         } else {
-            offer = Offer(usable, host.sessionId, host.nowMillis())
+            // Recorded after the owner's turn was accepted ([handle] accepts first), so his next turn is the answer.
+            offer = Offer(usable, host.sessionId, host.ownerTurn, host.nowMillis())
             val missing = usable.packageName.isEmpty() && launches.any { it.packageName.isNotEmpty() }
             listOfNotNull(lead, MediaWords.question(usable, missing, launches, device.appName(usable))).joinToString(" ")
         }
