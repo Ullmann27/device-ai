@@ -3,6 +3,7 @@ package at.heinz.deviceai.documents.studio
 import at.heinz.deviceai.cognitive.OwnerAppLookupIntent
 import at.heinz.deviceai.cognitive.OwnerExportCommand
 import at.heinz.deviceai.cognitive.OwnerVerbLexicon
+import at.heinz.deviceai.voice.dialog.SpokenControl
 import java.util.Locale
 
 /** The chart word the owner used; [ANY] stands for „Diagramm“, „Grafik“, „Schaubild“. */
@@ -204,6 +205,8 @@ internal object StudioWishes {
     /** „über das Auto“, „über das Haus“: the owner's own car or home, which other areas know – not an essay. */
     private val FOREIGN_THING = Regex("(?iu)^(?:das|dem|den|die)\\s+(?:auto|fahrzeug|wagen|handy|telefon|haus|zuhause|" +
         "wohnung|fernseher|tv|licht|heizung)$")
+    /** „von einem Sonnenuntergang“, „einer Katze“: one thing named with an indefinite article – a picture, no values. */
+    private val A_THING = Regex("(?iu)^(?:von\\s+)?(?:einem|einer|eines)$END\\s*\\S.*$")
     /** The events of a day the model on the device cannot know. */
     private val FOREIGN_TIME = Regex("(?iu)(?<![\\p{L}\\p{N}])(?:heute|gestern|morgen|vorgestern|übermorgen|uebermorgen|" +
         "(?:diese|dieser|diesen|letzte|letzten|nächste|nächsten|naechste|naechsten|kommende|kommenden)\\s+woche)$END")
@@ -241,9 +244,39 @@ internal object StudioWishes {
         if (QUESTION_WORDS.containsMatchIn(text.split(' ').first()) || order(text) != null) return null
         // „Schalte das Licht ein“, „Ruf Anna an“: an order of any lane is no topic.
         if (OwnerVerbLexicon.startsOrder(text)) return null
+        // „Moment“, „Warte kurz“, „Hm“, „Alles klar“: the owner thinks or acknowledges – nothing to write a report about.
+        if (SpokenControl.parse(text) != null || smallTalk(text)) return null
         val topic = TOPIC_INTRO.matchEntire(text)?.groupValues?.get(1) ?: text
         return topic(topic, assistantName)
     }
+
+    /**
+     * Not an answer to a question of the studio, even with a number in it: a question („Wie viel ist 3 mal 4?“), a
+     * dialogue word („Moment“, „Stopp“) or an order („Stell einen Timer auf 5 Minuten“) – „Nimm …“ gives the numbers.
+     */
+    fun otherTurn(answer: String, assistantName: String? = null): Boolean {
+        val text = OwnerAppLookupIntent.stripAddress(answer.trim(), assistantName).trim().trimEnd('.', '!', ' ')
+        if (text.isEmpty()) return false
+        if (text.endsWith("?") || QUESTION_WORDS.containsMatchIn(text.split(' ').first())) return true
+        if (SpokenControl.parse(text) != null) return true
+        val verb = OwnerVerbLexicon.leading(text) ?: return false
+        return verb.word.lowercase(Locale.GERMAN) !in GIVING
+    }
+
+    private fun smallTalk(text: String): Boolean {
+        val words = text.lowercase(Locale.GERMAN).split(Regex("[^\\p{L}]+")).filter { it.isNotEmpty() }
+        return words.isNotEmpty() && (words.joinToString(" ") in GREETINGS || words.all { it in SMALL_TALK })
+    }
+
+    /** Words without a subject – assent, thanks, fillers. An answer made only of them names no topic. */
+    private val SMALL_TALK = setOf("ja", "jo", "jep", "nein", "ne", "nö", "ok", "okay", "oke", "danke", "dankeschön", "vielen",
+        "bitte", "passt", "schon", "super", "cool", "toll", "prima", "perfekt", "gut", "sehr", "schön", "interessant",
+        "spannend", "alles", "klar", "ach", "so", "achso", "aha", "oh", "ah", "hm", "hmm", "hmmm", "äh", "ähm", "öhm", "genau",
+        "stimmt", "richtig", "hallo", "hi", "hey", "servus", "später", "spaeter", "mal", "noch", "egal", "lass", "sein", "es",
+        "das", "ist", "war")
+    private val GREETINGS = setOf("gute nacht", "guten abend", "guten tag", "guten morgen", "grüß gott", "grüss gott",
+        "schönen abend", "schönen tag")
+    private val GIVING = setOf("nimm", "nimmst", "nehm", "nehme")
 
     // ── The order ────────────────────────────────────────────────────────────────────────────────────────────────
 
@@ -397,6 +430,9 @@ internal object StudioWishes {
                 // No numbers, but a topic of another area or one with numbers in it: not a list to ask for.
                 return null
             }
+            // „eine Grafik von einem Sonnenuntergang“, „ein Schaubild von einer Katze“: the picture of a thing, not values
+            // to ask for – that stays with the drawing and the model.
+            if (split.data == null && A_THING.matches(headText)) return null
             title = title(named) ?: title
         }
         return StudioWish.Figures(target.chart, target.table, split.data, title, template, show = order.verb == Verb.SHOW,

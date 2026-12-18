@@ -10,6 +10,7 @@ import at.heinz.deviceai.cognitive.WebToolRequest
 import at.heinz.deviceai.lanes.OwnerAreaHost
 import at.heinz.deviceai.lanes.OwnerAreaLanes
 import at.heinz.deviceai.lanes.OwnerAreaRegistry
+import at.heinz.deviceai.localmodel.ClaudeBrainFailure
 import at.heinz.deviceai.localmodel.LocalModelThermalGuard
 import at.heinz.deviceai.ui.Command03HoloDeck
 import at.heinz.deviceai.ui.Command03HoloScript
@@ -51,6 +52,16 @@ class OwnerDocumentLaneTest {
         override fun write(request: String, prompt: String, done: (StudioWriting) -> Unit) { prompts += prompt; writing = done }
         override fun show(request: String, text: String) { shown += text }
         override fun print(job: StudioPrintJob, done: (StudioPrintOutcome) -> Unit) { jobs += job; printed = done }
+
+        /** true: the voice is still speaking the answer – what waits for its end is kept in [speaking]. */
+        var voice = false
+        val speaking = mutableListOf<() -> Unit>()
+        override fun afterSpeech(action: () -> Unit) { if (voice) speaking += action else action() }
+        fun spoken() { val waiting = speaking.toList(); speaking.clear(); waiting.forEach { it() } }
+
+        /** The owner chose the cloud brain under „Gehirn“: the same model path writes in the cloud. */
+        var cloud = false
+        override fun cloudBrain(): Boolean = cloud
     }
 
     private class FakeHost(private val studio: StudioDevice?) : OwnerAreaHost {
@@ -183,6 +194,57 @@ class OwnerDocumentLaneTest {
         assertFalse(lane.awaitingAnswer())
     }
 
+    @Test fun thePrintDialogOpensOnlyOnceTheAnswerHasBeenSpoken() {
+        // Opened at once, the dialog would pause the app: the voice would stop in mid-sentence, the preview be covered.
+        val studio = FakeStudio()
+        studio.voice = true
+        val host = FakeHost(studio)
+        val lane = lane(host)
+        lane.handle("Mach ein Balkendiagramm: Jänner 3, Februar 5, März 4")
+        assertEquals(1, studio.shown.size)
+        assertTrue(studio.jobs.isEmpty())
+        studio.spoken()
+        assertEquals("Diagramm 18.12.2026", studio.jobs.single().name)
+        // „Druck das aus“ and the „ja“ after a closed dialog wait for their short answer as well.
+        studio.printed!!(StudioPrintOutcome.Cancelled)
+        assertTrue(lane.answer("Ja"))
+        assertEquals(1, studio.jobs.size)
+        studio.spoken()
+        assertEquals(2, studio.jobs.size)
+        studio.printed!!(StudioPrintOutcome.Completed)
+        lane.handle("Druck das aus")
+        assertEquals("Ich öffne den Druckdialog für „Diagramm“.", host.replies.last())
+        assertEquals(2, studio.jobs.size)
+        studio.spoken()
+        assertEquals(3, studio.jobs.size)
+    }
+
+    @Test fun aNewOrderOrAnotherChatWhileTheAnswerIsSpokenKeepsTheDialogClosed() {
+        val studio = FakeStudio()
+        studio.voice = true
+        val host = FakeHost(studio)
+        val lane = lane(host)
+        lane.handle("Mach ein Balkendiagramm: Jänner 3, Februar 5, März 4")
+        // The owner already says the next thing – another lane takes it; the dialog must not cover that.
+        host.acceptOwnerTurn("Wie wird das Wetter morgen?")
+        studio.spoken()
+        assertTrue(studio.jobs.isEmpty())
+        assertTrue(host.log.contains("DOKUMENT · Druckdialog nicht geöffnet – inzwischen ein neuer Auftrag"))
+        assertFalse(lane.awaitingAnswer())
+        // „Druck das aus“ still opens it for the document that was made.
+        lane.handle("Druck das aus")
+        studio.spoken()
+        assertEquals("Diagramm 18.12.2026", studio.jobs.single().name)
+        // Another chat in between: nothing opens in the new one.
+        val moved = FakeStudio()
+        moved.voice = true
+        val chat = FakeHost(moved)
+        lane(chat).handle("Mach eine Tabelle: Wien 12, Graz 7, Linz 5")
+        chat.sessionId = "chat-2"
+        moved.spoken()
+        assertTrue(moved.jobs.isEmpty())
+    }
+
     @Test fun showFirstAndThePdfOnlyOnYes() {
         val studio = FakeStudio()
         val host = FakeHost(studio)
@@ -246,6 +308,46 @@ class OwnerDocumentLaneTest {
         assertEquals("Gut, dann lasse ich das.", host.replies.last())
         assertTrue(studio.shown.isEmpty() && studio.jobs.isEmpty())
         assertFalse(lane.awaitingAnswer())
+    }
+
+    @Test fun aQuestionOfTheStudioIsAnsweredOnlyInTheVeryNextTurn() {
+        // A turn of the model or of another lane in between: a later sentence or „Ja“ belongs to that one.
+        val studio = FakeStudio()
+        val host = FakeHost(studio)
+        val lane = lane(host)
+        lane.handle("Mach mir eine Präsentation")
+        assertTrue(lane.awaitingAnswer())
+        host.acceptOwnerTurn("Wie wird das Wetter morgen?")
+        assertFalse(lane.awaitingAnswer())
+        assertFalse(lane.answer("Vulkane"))
+        assertTrue(studio.prompts.isEmpty())
+        lane.handle("Mach ein Balkendiagramm")
+        host.acceptOwnerTurn("Erzähl mir einen Witz")
+        assertFalse(lane.answer("Jänner 3, Februar 5"))
+        assertTrue(studio.shown.isEmpty())
+        lane.handle("Mach ein Säulendiagramm: Wien 12, Graz 7")
+        studio.printed!!(StudioPrintOutcome.Cancelled)
+        assertTrue(lane.awaitingAnswer())
+        host.acceptOwnerTurn("Wie spät ist es?")
+        assertFalse(lane.answer("Ja"))
+        assertEquals(1, studio.jobs.size)
+    }
+
+    @Test fun thinkingAloudOrAnotherLanesOrderIsNoAnswerToTheStudiosQuestion() {
+        val studio = FakeStudio()
+        val host = FakeHost(studio)
+        val lane = lane(host)
+        // „Worüber soll die Präsentation sein?“ – no report about „Moment“ or „Alles klar“.
+        lane.handle("Mach mir eine Präsentation")
+        listOf("Moment", "Warte kurz", "Hm", "Alles klar", "Danke, passt schon").forEach { assertFalse(it, lane.answer(it)) }
+        assertTrue(studio.prompts.isEmpty())
+        assertTrue(lane.answer("Über Photosynthese"))
+        assertEquals(1, studio.prompts.size)
+        // „Welche Zahlen …?“ – an order or a question with a number in it is no list that could not be read.
+        lane.handle("Mach ein Balkendiagramm")
+        listOf("Stell einen Timer auf 5 Minuten", "Wie viel ist 3 mal 4?", "Ruf Anna um 3 an").forEach { assertFalse(it, lane.answer(it)) }
+        assertTrue(lane.answer("Nimm drei, fünf und vier"))
+        assertEquals(StudioWords.UNREADABLE_AGAIN, host.replies.last())
     }
 
     @Test fun aChartThatCannotHoldTheNumbersSaysWhy() {
@@ -363,6 +465,46 @@ class OwnerDocumentLaneTest {
         assertTrue(html.contains("Entwurf, geschrieben vom Sprachmodell auf dem Gerät"))
         assertFalse(html.contains("Gern, hier ist"))
         assertEquals("Geschichte der Eisenbahn", studio.adopted.single().title)
+    }
+
+    @Test fun withTheCloudBrainTheDraftNamesItAndNeverTheModelOnTheDevice() {
+        val studio = FakeStudio()
+        studio.cloud = true
+        val host = FakeHost(studio)
+        lane(host).handle("Mach mir einen Bericht über die Geschichte der Eisenbahn")
+        assertEquals("Ich schreibe einen Bericht über „die Geschichte der Eisenbahn“ mit dem Cloud-Gehirn – das dauert bis zu " +
+            "zwei Minuten. Mit „Stopp“ brichst du ab.", host.replies.single())
+        assertTrue(host.log.contains("DOKUMENT · Bericht · Cloud-Gehirn schreibt"))
+        studio.writing!!(StudioWriting(modelText, null, true, StudioWriting.End.FINISHED))
+        assertEquals("Der Bericht „Geschichte der Eisenbahn“ ist fertig – ein Entwurf vom Cloud-Gehirn, bitte vor der Verwendung " +
+            "prüfen. Die Gliederung steht auf der Tafel. $printHint", text(studio.shown.single()))
+        val html = studio.jobs.single().html
+        assertTrue(html.contains("Entwurf, geschrieben vom Cloud-Gehirn · vor der Verwendung prüfen"))
+        assertFalse(html.contains("auf dem Gerät"))
+        // „Speichere das als Word“ takes the same note along.
+        assertEquals("Entwurf, geschrieben vom Cloud-Gehirn · vor der Verwendung prüfen", studio.adopted.single().note)
+        // A failure of the cloud brain is told with its sentence, not with its code.
+        val failing = FakeStudio()
+        failing.cloud = true
+        val offline = FakeHost(failing)
+        lane(offline).handle("Mach mir einen Bericht über Vulkane")
+        failing.writing!!(StudioWriting("", ClaudeBrainFailure.OFFLINE, false, StudioWriting.End.FINISHED))
+        assertEquals(ClaudeBrainFailure.ownerMessage(ClaudeBrainFailure.OFFLINE) + " Es wurde kein Dokument erstellt.", offline.said.single())
+        assertFalse(offline.said.single().contains("CLAUDE_"))
+        // Not ready, or a topic too long for it: the cloud brain is named there as well.
+        val off = FakeStudio()
+        off.cloud = true
+        off.ready = false
+        val idle = FakeHost(off)
+        lane(idle).handle("Mach mir einen Bericht über Vulkane")
+        assertEquals("Für einen Bericht über „Vulkane“ brauche ich das Cloud-Gehirn, und es ist gerade nicht bereit. Diagramme " +
+            "und Tabellen aus deinen Zahlen gehen auch ohne Modell.", idle.replies.single())
+        val small = FakeStudio()
+        small.cloud = true
+        small.budget = 10
+        val tight = FakeHost(small)
+        lane(tight).handle("Mach mir einen Bericht über Vulkane")
+        assertEquals("Das kann ich so nicht setzen: Das Thema ist für das Cloud-Gehirn zu lang.", tight.replies.single())
     }
 
     @Test fun aStoppedFailedEmptyOrMovedWritingMakesNoDocument() {

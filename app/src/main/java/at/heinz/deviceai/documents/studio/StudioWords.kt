@@ -1,6 +1,7 @@
 package at.heinz.deviceai.documents.studio
 
 import at.heinz.deviceai.cognitive.OwnerDeliverable
+import at.heinz.deviceai.localmodel.ClaudeBrainFailure
 import at.heinz.deviceai.localmodel.LocalModelThermalGuard
 
 /** What the document studio's lane says. Every sentence says what really happened – nothing more. */
@@ -55,12 +56,27 @@ internal object StudioWords {
         StudioTemplate.REPORT -> "einen Bericht"
     }
 
-    fun noModel(wish: StudioWish.Written): String = "Für ${accusative(wish.template)} über „${wish.topic}“ brauche ich das " +
+    /**
+     * [cloud] here and below: the owner's cloud brain writes instead of the model on the device (setting „Modelle →
+     * Gehirn“, the same model path). Then it is named, as the work tools' page summaries name it – never called the
+     * model on the device.
+     */
+    fun noModel(wish: StudioWish.Written, cloud: Boolean = false): String = if (cloud)
+        "Für ${accusative(wish.template)} über „${wish.topic}“ brauche ich das Cloud-Gehirn, und es ist gerade nicht bereit. " +
+            "Diagramme und Tabellen aus deinen Zahlen gehen auch ohne Modell."
+        else "Für ${accusative(wish.template)} über „${wish.topic}“ brauche ich das " +
         "Sprachmodell, und im Moment ist keines geladen. Lade das Modell in der Modellverwaltung und gib mir den Auftrag dann noch " +
         "einmal. Diagramme und Tabellen aus deinen Zahlen gehen auch ohne Modell."
 
-    fun writing(wish: StudioWish.Written): String = "Ich schreibe ${accusative(wish.template)} über „${wish.topic}“ mit dem " +
-        "Sprachmodell auf dem Gerät – das dauert bis zu zwei Minuten. Mit „Stopp“ brichst du ab."
+    fun writing(wish: StudioWish.Written, cloud: Boolean = false): String = "Ich schreibe ${accusative(wish.template)} über " +
+        "„${wish.topic}“ mit ${if (cloud) "dem Cloud-Gehirn" else "dem Sprachmodell auf dem Gerät"} – das dauert bis zu zwei " +
+        "Minuten. Mit „Stopp“ brichst du ab."
+
+    /** Who wrote a draft: „vom Cloud-Gehirn“ or „vom Sprachmodell auf dem Gerät“. */
+    fun author(cloud: Boolean): String = if (cloud) "vom Cloud-Gehirn" else "vom Sprachmodell auf dem Gerät"
+
+    fun topicTooLong(cloud: Boolean): String =
+        "Das Thema ist für " + (if (cloud) "das Cloud-Gehirn" else "das Sprachmodell auf dem Gerät") + " zu lang."
 
     /** The work lane's refusal while another job holds it – the model was never asked. */
     private const val BUSY_REASON = "Ein anderer Auftrag läuft bereits"
@@ -68,6 +84,8 @@ internal object StudioWords {
     fun modelFailed(problem: String): String = when {
         problem.trim() == BUSY_REASON -> BUSY
         LocalModelThermalGuard.isThermal(problem) -> LocalModelThermalGuard.ownerMessage(problem) + " Es wurde kein Dokument erstellt."
+        // The cloud brain reports a code (no key, offline, the owner's „ohne Internet“, …): its sentence, not the code.
+        ClaudeBrainFailure.isClaude(problem.trim()) -> ClaudeBrainFailure.ownerMessage(problem.trim()) + " Es wurde kein Dokument erstellt."
         else -> "Das Sprachmodell hat keinen brauchbaren Text geliefert (" + problem.replace(Regex("\\s+"), " ").trim().take(160) +
             "). Es wurde kein Dokument erstellt."
     }
@@ -140,7 +158,7 @@ internal object StudioWords {
     }
 
     /** The answer to a document the model wrote. */
-    fun writtenMade(wish: StudioWish.Written, made: StudioComposition, slides: Int?, complete: Boolean): String {
+    fun writtenMade(wish: StudioWish.Written, made: StudioComposition, slides: Int?, complete: Boolean, cloud: Boolean = false): String {
         val title = made.document.title
         val kind = when (wish.template) {
             StudioTemplate.PRESENTATION -> "Die Präsentation „$title“" + (slides?.let { " mit $it Folien" } ?: "")
@@ -150,7 +168,7 @@ internal object StudioWords {
         }
         val cut = if (complete) "" else " Der Text endet vorzeitig, weil die Länge begrenzt ist; das steht auch im Dokument."
         val stage = onStage(made)?.let { " $it" }.orEmpty()
-        return "$kind ist fertig – ein Entwurf vom Sprachmodell auf dem Gerät, bitte vor der Verwendung prüfen.$cut$stage $PRINT_HINT"
+        return "$kind ist fertig – ein Entwurf ${author(cloud)}, bitte vor der Verwendung prüfen.$cut$stage $PRINT_HINT"
     }
 
     fun printing(title: String): String = "Ich öffne den Druckdialog für „$title“."

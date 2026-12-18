@@ -127,6 +127,10 @@ internal class AndroidStudioPrinter(private val activity: Activity) {
             run.finish(StudioPrintOutcome.Unavailable("Android hat den Druckdialog nicht geöffnet" +
                 (error.message?.let { " ($it)" } ?: "") + "."))
         }
+        // Android hands out no job when it cannot show the dialog (printing switched off, the app is closing, the
+        // dialog could not be started). Then no dialog will ever end: without this the printer would stay „busy“ and
+        // refuse every later print.
+        if (run.printJob == null) run.finish(StudioPrintOutcome.Unavailable("Android hat den Druckdialog nicht geöffnet."))
     }
 
     /** Reads the job's state after the dialog closed, about once a second, until it is final or the wait is over. */
