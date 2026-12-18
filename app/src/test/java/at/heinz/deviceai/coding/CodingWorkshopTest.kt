@@ -344,6 +344,15 @@ class CodingWorkshopTest {
         assertFalse(result.brief!!.contains("Plan der Werkstatt"))
     }
 
+    @Test fun anErrorOfTheModelEndsThePlanAndNeverLeavesTheJob() {
+        // Review: the plan job promises never to throw. An Error in a pass (stack, memory, a missing native library)
+        // would otherwise end the plan thread uncaught – on Android the whole app – and leave the lane taken.
+        val broken = workshop().study(order, repository, sha, reader())
+        assertSame(CodingAgentPlanEnd.Ran, broken.plan!!.run(AgentModel { _, _, _, _ -> throw StackOverflowError("deep") }))
+        assertTrue(broken.conclude(CodingAgentPlanEnd.Ran).summary.contains(
+            "Plan nicht fertig: Die Planung auf dem Gerät brach nach 0 Runden ab."))
+    }
+
     // ── The on-device plan model ────────────────────────────────────────────────────────────────────────────────
 
     private class Adapter : ContinuumReasoningAdapter {

@@ -130,26 +130,28 @@ class CodingWorkshop(
         override fun run(model: AgentModel): CodingAgentPlanEnd {
             if (!started.compareAndSet(false, true)) return CodingAgentPlanEnd.NotRun(PLAN_ALREADY_RAN)
             if (cancelled) return CodingAgentPlanEnd.Stopped
-            val orchestrator = BoundedAgentOrchestrator(
-                model = model,
-                memories = { emptyList() },
-                toolGate = ToolGate(ToolPolicy(), ToolRunner { error("CODING_PLAN_USES_NO_TOOLS") }),
-                evaluator = CodingPlanEvaluator(refinement),
-                experienceStore = InMemoryExperienceStore(),
-                limits = AgentLimits(maxToolCalls = 0, maxRetries = PLAN_ROUNDS - 1),
-                callIdPrefix = "coding-plan-$id",
-                // Checking the form of a plan confirms no outcome.
-                evaluationConfirmsOutcome = false
-            )
-            running = orchestrator
             return try {
+                val orchestrator = BoundedAgentOrchestrator(
+                    model = model,
+                    memories = { emptyList() },
+                    toolGate = ToolGate(ToolPolicy(), ToolRunner { error("CODING_PLAN_USES_NO_TOOLS") }),
+                    evaluator = CodingPlanEvaluator(refinement),
+                    experienceStore = InMemoryExperienceStore(),
+                    limits = AgentLimits(maxToolCalls = 0, maxRetries = PLAN_ROUNDS - 1),
+                    callIdPrefix = "coding-plan-$id",
+                    // Checking the form of a plan confirms no outcome.
+                    evaluationConfirmsOutcome = false
+                )
+                running = orchestrator
                 if (cancelled) CodingAgentPlanEnd.Stopped else {
                     orchestrator.run(prompt)
                     if (cancelled) CodingAgentPlanEnd.Stopped else CodingAgentPlanEnd.Ran
                 }
             } catch (stop: CancellationException) {
                 CodingAgentPlanEnd.Stopped
-            } catch (failure: Exception) {
+            } catch (failure: Throwable) {
+                // Never thrown on: also an Error of a pass (stack, memory, native library) ends the plan here, so the
+                // plan thread returns, the screen frees its lane and the order still reaches its confirmation.
                 broke = true
                 if (cancelled) CodingAgentPlanEnd.Stopped else CodingAgentPlanEnd.Ran
             } finally {
