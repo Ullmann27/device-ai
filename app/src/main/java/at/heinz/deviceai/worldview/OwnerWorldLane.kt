@@ -35,9 +35,9 @@ import java.util.concurrent.CancellationException
  */
 internal class OwnerWorldLane(
     private val host: OwnerAreaHost,
-    private val contacts: WorldContacts = AndroidWorldContacts(host.context),
-    private val position: WorldPosition = AndroidWorldPosition(host.context),
-    private val settings: WorldSettings = AndroidWorldSettings(host.context),
+    contacts: WorldContacts? = null,
+    position: WorldPosition? = null,
+    settings: WorldSettings? = null,
     /** Hands a search over to another app; true when one took it. Android: [AndroidWorldOpen] through the host. */
     private val open: (List<MediaLaunch>) -> Boolean = { launches -> launches.any { host.launch(AndroidWorldOpen.intent(it)) } },
     /** Monotonic milliseconds for pacing, caches and the time budget of one read (any thread). */
@@ -50,6 +50,11 @@ internal class OwnerWorldLane(
     private val shopAnswers: AnswerCache<String> = SHOP_ANSWERS
 ) : OwnerAreaLane {
     override val lane = OwnerIntentLane.WORLDVIEW
+
+    // The Android parts are made on first use: building the area registry (app start, host tests) touches no Android.
+    private val contacts: WorldContacts by lazy { contacts ?: AndroidWorldContacts(host.context) }
+    private val position: WorldPosition by lazy { position ?: AndroidWorldPosition(host.context) }
+    private val settings: WorldSettings by lazy { settings ?: AndroidWorldSettings(host.context) }
 
     private enum class Ask { NONE, SERVICES, PLACE, CAMERA }
 
