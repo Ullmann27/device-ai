@@ -26,6 +26,8 @@ internal class MayaSpeech(
     interface Listener {
         fun started(id: String, pcm: ByteArray)
         fun range(id: String, start: Int, end: Int, frame: Int) {}
+        /** As [range], with the audio frame at which the voice ends this word (its own character timing). */
+        fun timedRange(id: String, start: Int, end: Int, frame: Int, endFrame: Int) = range(id, start, end, frame)
         fun finished(id: String)
         fun failed(id: String)
     }
@@ -81,7 +83,7 @@ internal class MayaSpeech(
                             emit(job) {
                                 val currentFrame = job.playbackFrame
                                 if (currentFrame in range.startFrame until range.endFrame)
-                                    listener.range(id, range.start, range.end, currentFrame)
+                                    listener.timedRange(id, range.start, range.end, currentFrame, range.endFrame)
                             }
                         }
                     }

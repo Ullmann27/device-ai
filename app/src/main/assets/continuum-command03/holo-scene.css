@@ -1,0 +1,32 @@
+/*
+ * Holo-Werkstatt (holo-scene.js): the hologram that an answer describes. The drawing itself is one canvas; here are
+ * only its frame and the name plates of the parts. Stage rules: no filter, no backdrop-filter; what fades does so
+ * only with the stage's release and only by opacity; the plates are moved by transform.
+ */
+.holo-scene{position:absolute;inset:0;overflow:hidden;touch-action:none;contain:strict}
+.holo-scene-canvas{position:absolute;inset:0;width:100%;height:100%;display:block}
+.holo-scene-labels{position:absolute;inset:0;pointer-events:none}
+.holo-scene-label{position:absolute;left:0;top:0;max-width:46%;padding:3px 9px 3px 8px;border:1px solid rgba(110,231,255,.6);
+  border-left-width:3px;border-radius:2px;background:rgba(3,12,28,.78);color:#e3f8ff;font-weight:600;font-size:12px;
+  line-height:1.25;letter-spacing:.03em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;opacity:0;will-change:transform}
+.holo-scene-label[data-shown="true"]{opacity:1}
+.holo-scene-label[data-measure="true"]{border-left-width:1px;border-color:rgba(223,246,255,.5);padding:1px 6px;font-size:11px}
+.holo-scene-label[data-tone="blue"]{border-color:rgba(96,152,255,.7)}
+.holo-scene-label[data-tone="violet"]{border-color:rgba(176,132,255,.7)}
+.holo-scene-label[data-tone="magenta"]{border-color:rgba(255,120,220,.7)}
+.holo-scene-label[data-tone="green"]{border-color:rgba(98,255,164,.7)}
+.holo-scene-label[data-tone="amber"]{border-color:rgba(255,188,84,.75)}
+.holo-scene-label[data-tone="red"]{border-color:rgba(255,104,94,.75)}
+.holo-scene-label[data-tone="white"]{border-color:rgba(223,246,255,.7)}
+.holo-scene-lead{position:absolute;left:0;top:0;width:1px;height:1px;background:rgba(110,231,255,.7);transform-origin:0 50%;
+  opacity:0;will-change:transform}
+.holo-scene-lead[data-shown="true"]{opacity:.85}
+.holo-scene-lead[data-tone="blue"]{background:rgba(96,152,255,.8)}
+.holo-scene-lead[data-tone="violet"]{background:rgba(176,132,255,.8)}
+.holo-scene-lead[data-tone="magenta"]{background:rgba(255,120,220,.8)}
+.holo-scene-lead[data-tone="green"]{background:rgba(98,255,164,.8)}
+.holo-scene-lead[data-tone="amber"]{background:rgba(255,188,84,.85)}
+.holo-scene-lead[data-tone="red"]{background:rgba(255,104,94,.85)}
+.holo-scene-lead[data-tone="white"]{background:rgba(223,246,255,.8)}
+body[data-native-effects="full"] .holo-scene-label,body[data-native-effects="full"] .holo-scene-lead,
+body[data-native-effects="balanced"] .holo-scene-label,body[data-native-effects="balanced"] .holo-scene-lead{transition:opacity .22s ease}

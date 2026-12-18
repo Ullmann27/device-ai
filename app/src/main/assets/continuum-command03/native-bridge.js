@@ -85,7 +85,9 @@
   })();
   const routes = new Set(['home','chat','chats','new-chat','files','research',
     'agents','memory','device','settings','settings-voice','settings-model',
-    'settings-internet','settings-appearance','voice-input','voice-input-long-press','stop','storage-clean']);
+    'settings-internet','settings-appearance','voice-input','voice-input-long-press','stop','storage-clean',
+    // Holo-Deck: the owner's choice to enter or leave it; Android keeps it for the next start.
+    'holo-on','holo-off']);
   const actions = Object.freeze({home:'home',settings:'settings',agents:'agents',
     'settings-voice':'settings-voice','settings-model':'settings-model',
     'settings-internet':'settings-internet','settings-appearance':'settings-appearance',
@@ -1385,6 +1387,7 @@
     if(retire)speechGate.ended=true;
     window.ContinuumAvatar?.clearSpeech();
     sceneAudio(null);speechLight(null);finishReturn();
+    window.ContinuumHolo?.voice(null);
     const avatar=$('.avatar-crop');
     if(avatar) {avatar.dataset.speechActive='false';delete avatar.dataset.speechSource;}
   }
@@ -1406,6 +1409,7 @@
     window.ContinuumAvatar?.setSpeechFrame({viseme:data.viseme,weight:data.weight,jawOpen:data.jawOpen,durationMs:data.durationMs});
     // The same measured mouth opening drives the orb; null afterwards means no signal.
     sceneAudio(Math.max(0,Math.min(1,data.jawOpen)));speechLight(Math.max(0,Math.min(1,data.jawOpen)));
+    window.ContinuumHolo?.voice(data.jawOpen);
     const avatar=$('.avatar-crop');
     if(avatar) {avatar.dataset.speechActive='true';avatar.dataset.speechSource=data.source||'UNKNOWN';}
     speechExpiry=setTimeout(()=>{if(currentSpeech===data)clearNativeSpeech();},data.durationMs);
@@ -2680,6 +2684,52 @@
     if(filesOpen() && !workspace.querySelector('#native-files-panel'))renderFiles();
     nativeLabels();
   }).observe(workspace,{childList:true});
+  /**
+   * Holo-Deck (holo-deck.js / holo-deck.css): the room as a full-screen stage with four displays, a board and a
+   * caption. It is a separate pair of local files because index.android.html may only name the two adapter files;
+   * this bridge loads them and stays the only one that talks to Android. The deck gets Android's optional packet
+   * unchanged (it validates every field itself) and, for its resting state, readings this bridge already validated.
+   */
+  function holoSurroundings(state) {
+    const scene=sceneOf(state), presence=presenceOf(state), core=[];
+    if(currentTactical) {
+      core.push(['Gehirn',currentTactical.brain==='CLAUDE'?'Claude':'Lokal']);
+      if(currentTactical.internet)core.push(['Netz',internetModes[currentTactical.internet]]);
+      if(currentTactical.thermal!==null)core.push(['Wärme',thermalNames[currentTactical.thermal]]);
+      const effects=document.body.dataset.nativeEffects;
+      if(own(effectNames,effects))core.push(['Effekte',effectNames[effects]]);
+    }
+    const states={ACTIVE:'ACTIVE',WAITING:'WAITING',DONE:'DONE',FAILED:'FAILED'};
+    const steps=currentOrders?.active?currentOrders.items.slice(0,6).map(item=>
+      ({label:item.label,state:own(states,item.state)?states[item.state]:'WAITING'})):[];
+    const newest=[...sourceSets.values()].at(-1);
+    return {scene:scene==='speaking'||scene==='listening'||scene==='working'?scene:'idle',
+      statusLabel:presence?.status ?? null,busy:state.busy===true,
+      cpu:Number.isFinite(state.cpu)?state.cpu:null,ram:Number.isFinite(state.ram)?state.ram:null,
+      battery:currentTactical?.battery ?? null,core,steps,orderTitle:currentOrders?.active?currentOrders.title:'',
+      sources:newest?newest.items.slice(0,5).map(item=>{
+        let host='';
+        try {host=new URL(item.url).hostname.replace(/^www\./,'');} catch(_) {host='';}
+        return {label:item.title||host||'Quelle',host,id:item.id};
+      }):[]};
+  }
+  function renderHolo(state) {
+    window.ContinuumHolo?.apply(state.holo ?? null,holoSurroundings(state));
+  }
+  if(typeof document.createElement==='function' && document.head && !document.querySelector('script[data-holo-deck]')) {
+    const sheet=document.createElement('link');sheet.rel='stylesheet';sheet.href='holo-deck.css';
+    // The hologram drawer (holo-scene.js) belongs to the deck: it draws the scenes an answer describes for itself.
+    const sceneSheet=document.createElement('link');sceneSheet.rel='stylesheet';sceneSheet.href='holo-scene.css';
+    const sceneCode=document.createElement('script');sceneCode.src='holo-scene.js';sceneCode.async=false;
+    const code=document.createElement('script');code.src='holo-deck.js';code.dataset.holoDeck='true';code.async=false;
+    code.addEventListener('load',()=>{
+      // The cinema screen's place is reported with the page's own scope; Android ignores it for any other view.
+      window.ContinuumHolo?.mount({send:(kind,value)=>send(kind,value),
+        screen:value=>{if(validScope(scope()))send('holo-screen',value);}});
+      if(snapshot)renderHolo(snapshot);
+    });
+    document.head.append(sheet,sceneSheet,sceneCode,code);
+  }
   function receive(state) {
     if(!validScope(state))return;
     // The first native snapshot binds this document. A real WebView reload has
@@ -2709,7 +2759,7 @@
       replyLine=null;arrivedLine=null;arrivedSources=null;draftGlanced=false;lastConsent=false;stepStatesShown.clear();
       workToken++;workTurn=false;workReplied=false;workAwaitingReply=false;workSources=false;
       workSurface=null;workReturned=true;setWorkPhase('idle');
-      clearTactical();sceneDismissed=null;sceneGlanced='';
+      clearTactical();sceneDismissed=null;sceneGlanced='';window.ContinuumHolo?.reset();
       if(!initial) {
         dirtyDraft=false;
         const field=$('#command-input');if(field) {field.value='';fitComposer();}
@@ -2756,6 +2806,7 @@
     renderPresence(state);renderEnergy(state);advanceWork(freshFiles);
     renderTactical(state);
     renderScene(state);
+    renderHolo(state);
     if(landed) {
       // Shown where it happened for a short while; the list below the monitor keeps it.
       marker={sequence:landed.sequence};
@@ -2919,6 +2970,8 @@
   window.ContinuumNative=Object.freeze({receive,transcript,message,draft,
     section:data=>{if(currentScope(data))section(data.name,data.focusComposer===true);},document:documentOpened,
     clearDocument:data=>{if(currentScope(data))clearDocument();},commandResult,computer,speech,sources,
+    // Holo-Deck: a light cue while an answer is spoken (which display, which sentence); same scope rule as all else.
+    holo:data=>{if(currentScope(data))window.ContinuumHolo?.live(data);},
     // Measurement only: 'start' | 'read' | 'stop' of the frame counter above; anything else answers null.
     frameProbe:command=>frameGovernor.probe(command)});
   document.addEventListener('click',e=>{

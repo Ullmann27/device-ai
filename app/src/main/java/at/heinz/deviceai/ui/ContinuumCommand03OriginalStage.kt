@@ -35,7 +35,9 @@ internal class ContinuumCommand03OriginalStage(
     private val onComputerFrameDrawn: (Command03FrameAck) -> Unit = {},
     private val onComputerFrameHidden: (Command03FrameAck) -> Unit = {},
     private val onPresentationLost: () -> Unit = {},
-    private val canFocusComposer: () -> Boolean = { true }
+    private val canFocusComposer: () -> Boolean = { true },
+    /** Holo-Deck: the cinema screen's place in CSS pixels (left, top, width, height), null when it is closed. */
+    private val onHoloScreen: (IntArray?) -> Unit = {}
 ) : WebView(context) {
     companion object {
         const val LOCAL_HOST = "appassets.androidplatform.net"
@@ -49,7 +51,13 @@ internal class ContinuumCommand03OriginalStage(
             "research", "agents", "memory", "device", "settings", "settings-voice", "settings-model",
             "settings-internet", "settings-appearance", "voice-input", "voice-input-long-press", "stop",
             // Code73: the work scene's storage action opens the native panel „Speicher & Bereinigung“.
-            "storage-clean")
+            "storage-clean",
+            // Holo-Deck: the owner's switch for the room (four displays, board, caption).
+            "holo-on", "holo-off")
+        /** Where the room's cinema screen is on the page: "left,top,width,height" in CSS pixels, or empty when closed. */
+        private val HOLO_SCREEN = Regex("(?:[0-9]{1,5},){3}[0-9]{1,5}")
+        /** A part of the visible hologram, by the name the page was given for it. */
+        private val HOLO_PART = Regex("[\\p{L}\\p{N}_]{1,24}")
         private fun denied(): WebResourceResponse = WebResourceResponse(
             "text/plain", "UTF-8", 403, "Forbidden", emptyMap(),
             ByteArrayInputStream(ByteArray(0))
@@ -321,6 +329,20 @@ internal class ContinuumCommand03OriginalStage(
         return true
     }
 
+    /**
+     * Holo-Deck light cue: which display is meant right now, the sentence being spoken and how many of the
+     * answer's waiting displays the voice has reached. Ephemeral like a mouth pose – never queued, never replayed
+     * after a page load; the next snapshot carries the same count.
+     */
+    fun presentHolo(scope: Command03Binding, cue: JSONObject) {
+        if (disposed || scope != binding || !pageReady) return
+        val data = envelope(scope).put("revision", cue.optLong("revision", -1))
+            .put("focus", cue.opt("focus") ?: JSONObject.NULL)
+            .put("caption", Command03BridgeContract.messageText(cue.optString("caption")))
+            .put("shown", cue.optInt("shown", 0).coerceIn(0, 64))
+        evaluateJavascript("window.ContinuumNative?.holo($data);", null)
+    }
+
     fun presentSources(sources: JSONObject) {
         if (disposed || !current(sources)) return
         if (!pageReady) {
@@ -494,6 +516,13 @@ internal class ContinuumCommand03OriginalStage(
                         }
                     } else if (command == "draft") {
                         readDraft(uri, "value")?.let(onNativeDraft)
+                    } else if (command == "holo-screen") {
+                        // Geometry only: four bounded numbers of this page, or nothing.
+                        if (value.isEmpty()) onHoloScreen(null)
+                        else if (HOLO_SCREEN.matches(value)) onHoloScreen(value.split(',').map(String::toInt).toIntArray())
+                    } else if (command == "holo-part") {
+                        // Only the name of a part; whether such a hologram is visible and what is asked is decided natively.
+                        if (HOLO_PART.matches(value)) onNativeAction("holo-part", value)
                     }
                     return true
                 }
