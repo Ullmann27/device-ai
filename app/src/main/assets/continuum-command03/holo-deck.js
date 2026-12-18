@@ -1040,7 +1040,11 @@
       parts.bigNote.textContent = big.globe ? big.globe + ' · Ziehen dreht' : 'Ziehen dreht · Teil antippen';
       parts.big.setAttribute('aria-label', 'Hologramm' + (big.title ? ' · ' + big.title : ''));
     }
-    drawer.show(big.scene, big.acts);
+    // Handed over only when the scene or its steps changed: every hand-over wakes the drawer's motion for a while,
+    // and Android sends a snapshot every few seconds – a standing hologram must come to rest (heat). A new host
+    // (closeScene, reset) starts without a mark.
+    const shown = signature + '|' + JSON.stringify(big.acts ?? []);
+    if (sceneHost.shownScene !== shown) {sceneHost.shownScene = shown; drawer.show(big.scene, big.acts);}
     scheduleLayout();
   }
   function closeScene() {
