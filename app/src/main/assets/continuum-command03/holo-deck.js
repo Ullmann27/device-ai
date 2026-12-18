@@ -181,7 +181,8 @@
       }
       case 'navigation': {
         // Continuum Navigation on the stage: the entry ("Wohin?") or the drive (road into the distance, the lane to
-        // be in, the next turn, and a live Oe3 traffic line that reroutes). The hard routing logic lives elsewhere.
+        // be in, the next turn, and a traffic line that reroutes, with the source Android names – none is made up
+        // here). The hard routing logic lives elsewhere.
         const MAN = ['geradeaus', 'links', 'rechts', 'leicht-links', 'leicht-rechts', 'scharf-links', 'scharf-rechts', 'wenden', 'ziel'];
         display.maneuver = MAN.includes(value.maneuver) ? value.maneuver : 'geradeaus';
         display.street = text(value.street, 60);
@@ -195,7 +196,7 @@
         display.phase = value.phase === 'eingabe' ? 'eingabe' : (display.street || display.distance !== null ? 'fahrt' : 'eingabe');
         const t = value.traffic && typeof value.traffic === 'object' ? value.traffic : null;
         display.traffic = t && (text(t.text, 90) || t.reroute) ? {
-          source: text(t.source, 16) || 'Ö3', text: text(t.text, 90),
+          source: text(t.source, 16) || 'Verkehr', text: text(t.text, 90),
           reroute: text(t.reroute, 60), saved: text(t.saved, 24)} : null;
         // The live map (holo-map.js): own position, heading, the route and its alternatives. Without it, or while the
         // map has no data, the drawn road stays.
