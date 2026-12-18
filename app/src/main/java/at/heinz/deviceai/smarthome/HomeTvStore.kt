@@ -26,7 +26,12 @@ internal data class PairedTv(
     val secret: String? = null,
     /** The station list as the television gave it (LG); Samsung and Sony give none over these interfaces. */
     val channels: List<TvChannel> = emptyList(),
-    val inputs: List<TvInput> = emptyList()
+    val inputs: List<TvInput> = emptyList(),
+    /** The apps the television named, in its own order (no secret; read again when old or when a name is missing). */
+    val apps: List<TvApp> = emptyList(),
+    /** When [apps] was read, wall-clock milliseconds; 0 = never. */
+    val appsAt: Long = 0L,
+    val appsSource: TvAppSource = TvAppSource.NONE
 ) {
     val id: String get() = "${adapter.name.lowercase()}:${address.text}"
     val label: String get() = televisionLabel(adapter, name, address)
@@ -58,6 +63,10 @@ internal object HomeTvRecords {
             JSONObject().put("id", it.id).put("number", it.number).put("name", it.name)
         }))
         .put("inputs", JSONArray(tv.inputs.take(LgWebOsMessages.MAX_INPUTS).map { JSONObject().put("id", it.id).put("label", it.label) }))
+        .put("apps", JSONArray(tv.apps.take(TvApps.MAX_APPS).map { app ->
+            JSONObject().put("id", app.id).put("name", app.name).apply { app.kind?.let { put("kind", it) } }
+        }))
+        .put("appsAt", tv.appsAt).put("appsSource", tv.appsSource.name)
 
     /** Null for a record that is damaged or names something this build does not control. */
     fun fromJson(record: JSONObject?, secret: String?): PairedTv? {
@@ -83,7 +92,18 @@ internal object HomeTvRecords {
                 TvInput(id, HomeDeviceCatalog.plain(row.optString("label"), 80).ifEmpty { id })
             }
         }.orEmpty()
-        return PairedTv(adapter, address, name, mac, pin, secret?.takeIf { it.length in 1..128 }, channels, inputs)
+        val apps = record.optJSONArray("apps")?.let { list ->
+            (0 until minOf(list.length(), TvApps.MAX_APPS)).mapNotNull { index ->
+                val row = list.optJSONObject(index) ?: return@mapNotNull null
+                val id = (row.opt("id") as? String)?.takeIf(TvApps::validId) ?: return@mapNotNull null
+                val shown = HomeDeviceCatalog.plain(row.optString("name"), TvApps.MAX_NAME).ifEmpty { return@mapNotNull null }
+                runCatching { TvApp(id, shown, (row.opt("kind") as? Int)?.takeIf { it in 0..99 }) }.getOrNull()
+            }.distinctBy { it.id }
+        }.orEmpty()
+        val appsAt = (record.opt("appsAt") as? Number)?.toLong()?.takeIf { it > 0 && apps.isNotEmpty() } ?: 0L
+        val source = runCatching { TvAppSource.valueOf(record.optString("appsSource")) }.getOrNull()
+            ?.takeIf { apps.isNotEmpty() } ?: TvAppSource.NONE
+        return PairedTv(adapter, address, name, mac, pin, secret?.takeIf { it.length in 1..128 }, channels, inputs, apps, appsAt, source)
     }
 }
 

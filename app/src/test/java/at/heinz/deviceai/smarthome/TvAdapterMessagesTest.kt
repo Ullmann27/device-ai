@@ -27,8 +27,10 @@ class TvAdapterMessagesTest {
         assertFalse(payload.has("client-key"))
         assertEquals(1, payload.getJSONObject("manifest").getInt("manifestVersion"))
         val permissions = payload.getJSONObject("manifest").getJSONArray("permissions")
+        // The four app permissions (start an app, its list, the app in front, text into its keyboard) joined the set.
         assertEquals(setOf("CONTROL_POWER", "CONTROL_AUDIO", "CONTROL_INPUT_TV", "READ_TV_CHANNEL_LIST", "READ_CURRENT_CHANNEL",
-            "READ_INPUT_DEVICE_LIST"), (0 until permissions.length()).map { permissions.getString(it) }.toSet())
+            "READ_INPUT_DEVICE_LIST", "LAUNCH", "READ_INSTALLED_APPS", "READ_RUNNING_APPS", "CONTROL_INPUT_TEXT"),
+            (0 until permissions.length()).map { permissions.getString(it) }.toSet())
         val again = JSONObject(LgWebOsMessages.register(2, "0123456789abcdef0123456789abcdef"))
         assertEquals("0123456789abcdef0123456789abcdef", again.getJSONObject("payload").getString("client-key"))
         // A key that is not one never reaches a message; neither does an id outside the range.
