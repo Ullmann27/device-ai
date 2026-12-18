@@ -109,6 +109,33 @@ class CodingAgentWorkshopFlowTest {
         assertFalse(rig.controller.take("Stopp", "Jarvis"))
     }
 
+    @Test fun theHandsFreeStopEndsAPreparationAndNothingElse() {
+        // Review: in the hands-free conversation „Stopp“ never reaches the send route (Decision.STOP ends the
+        // conversation); without its own call the plan went on for up to four minutes and asked afterwards.
+        val rig = rig()
+        var waiting: Pair<CodingAgentPlanJob, (CodingAgentPlanEnd) -> Unit>? = null
+        rig.host.planner = { job, done -> waiting = job to done }
+        assertTrue(rig.controller.take(order, "Jarvis"))
+        assertTrue(rig.controller.stopPreparing())
+        val (job, done) = waiting!!
+        assertSame(CodingAgentPlanEnd.Stopped, job.run(AgentModel { _, _, _, _ -> AgentModelOutput("scripted-local", cleanPlan) }))
+        done(CodingAgentPlanEnd.Stopped)
+        assertEquals(CodingAgentTexts.PREPARATION_STOPPED, rig.host.said.last())
+        assertNull(rig.controller.pendingConfirmation())
+        assertTrue(rig.cloud.calls.isEmpty())
+        // Nothing prepared: nothing ends and nothing is said.
+        val said = rig.host.said.size
+        assertFalse(rig.controller.stopPreparing())
+        assertEquals(said, rig.host.said.size)
+
+        val main = listOf(java.io.File("src/main/java/at/heinz/deviceai"), java.io.File("app/src/main/java/at/heinz/deviceai"))
+            .first { it.isDirectory }
+        val activity = main.resolve("AgentActivity.kt").readText()
+        val conversation = activity.substringAfter("private fun deliverConversationSpeech(")
+        val stop = conversation.substringAfter("ContinuousConversationMode.Decision.STOP -> {").substringBefore("\n            }")
+        assertTrue(stop, stop.contains("codingAgents.stopPreparing()"))
+    }
+
     @Test fun theTimeLimitAsksWithoutAPlanAndALateEndChangesNothing() {
         val rig = rig()
         var late: Pair<CodingAgentPlanJob, (CodingAgentPlanEnd) -> Unit>? = null

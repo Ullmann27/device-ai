@@ -553,6 +553,17 @@ class CodingAgentController(
         changed()
     }
 
+    /**
+     * The owner's „Stopp“ that reached the app on another way (the hands-free conversation ends with it): ends an order
+     * still being prepared, as [stop] does. True when there was one. A run at Anthropic is not touched and nothing is
+     * said when nothing is prepared.
+     */
+    fun stopPreparing(): Boolean {
+        val prep = preparation ?: return false
+        stopPreparation(prep)
+        return true
+    }
+
     /** „Stopp“ while an order is being prepared: the plan job ends at its next checkpoint, nothing is asked or started. */
     private fun stopPreparation(prep: Preparation) {
         prep.cancelled = true

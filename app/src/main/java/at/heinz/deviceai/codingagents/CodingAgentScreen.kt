@@ -61,6 +61,9 @@ class CodingAgentScreen(
 
     fun controls(spoken: String): Boolean = controller.controls(spoken, assistantName())
 
+    /** The hands-free „Stopp“: ends an order still being prepared (GitHub reads, plan on the device); see the controller. */
+    fun stopPreparing(): Boolean = controller.stopPreparing()
+
     override fun post(action: () -> Unit) { main.post { if (alive()) action() } }
 
     private val waiting = ArrayDeque<String>()

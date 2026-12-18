@@ -19612,6 +19612,8 @@ class AgentActivity : Activity() {
                 // A mission takes the stop word first, so its remaining steps are not started.
                 if (!ownerMission.intercept(spoken.trim())) ownerDocumentDesk.stop(spoken.trim())
                 endContinuousConversation("Gesprächsmodus beendet.")
+                // An order of the coding workshop still being prepared (GitHub reads, plan on the device) ends too.
+                codingAgents.stopPreparing()
             }
             at.heinz.deviceai.cognitive.ContinuousConversationMode.Decision.PAUSE ->
                 pauseContinuousConversationNotice("Auf deinen Wunsch.")
