@@ -425,4 +425,20 @@ class OwnerFigureLaneTest {
         switch.reset()
         assertEquals(OwnerWish.HEAD, bench.lane.wish)
     }
+
+    /**
+     * The figure follows the stage's rest (the head while it rests, the body once it speaks): its record must not wake
+     * the resting stage again, or the stage never comes to rest and the figure changes every few seconds
+     * (Gegenprüfung avatar, board 111). Every other area record still wakes it. Reads the activity source.
+     */
+    @Test
+    fun theFiguresRecordNeverWakesTheRestingStage() {
+        val activity = listOf(java.io.File("src/main/java/at/heinz/deviceai/AgentActivity.kt"),
+            java.io.File("app/src/main/java/at/heinz/deviceai/AgentActivity.kt")).first { it.isFile }.readText()
+        val stage = activity.substringAfter("override fun stage(key: String, payload: org.json.JSONObject?) {")
+            .substringBefore("\n        }")
+        assertTrue(stage, stage.contains("if (key != at.heinz.deviceai.avatar.stagecraft.OwnerFigureLane.KEY) stageRestChanged()"))
+        assertEquals(stage, 1, Regex("stageRestChanged\\(\\)").findAll(stage).count())
+        assertEquals("figure", OwnerFigureLane.KEY)
+    }
 }

@@ -13594,7 +13594,9 @@ class AgentActivity : Activity() {
         override fun stage(key: String, payload: org.json.JSONObject?) {
             if (key.isBlank() || key.length > 40) return
             if (payload == null) ownerAreaStage.remove(key) else ownerAreaStage[key] = payload
-            stageRestChanged()
+            // The figure follows the stage's rest (the head while it rests): its record must not wake the stage again,
+            // or the stage never comes to rest and the figure changes every few seconds (Gegenprüfung avatar).
+            if (key != at.heinz.deviceai.avatar.stagecraft.OwnerFigureLane.KEY) stageRestChanged()
             scheduleCommand03HtmlState()
             if (key == "navigation") mainHandler.post { applyKeepScreenOn() }
         }
