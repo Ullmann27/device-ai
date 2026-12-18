@@ -122,6 +122,8 @@ class Command03HoloDeckTest {
     @Test fun aRunningDraftNeverShowsAStartedDirective() {
         assertEquals("Koffein wirkt.", Command03HoloScript.strip("Koffein wirkt.\n[[D1 balken | Koffein pro Ta"))
         assertEquals("Koffein wirkt.", Command03HoloScript.strip("Koffein wirkt.\n[[TAF"))
+        assertEquals("Koffein wirkt.", Command03HoloScript.strip("Koffein wirkt.\n[[GRO"))
+        assertEquals("Koffein wirkt.", Command03HoloScript.strip("Koffein wirkt.\n[[GROSS verlauf | Spie"))
         assertEquals("Koffein wirkt.", Command03HoloScript.strip("Koffein wirkt.\n[["))
         assertEquals("Koffein wirkt.", Command03HoloScript.strip("Koffein wirkt. ["))
         assertEquals("Liste: [[1, 2", Command03HoloScript.strip("Liste: [[1, 2"))
@@ -168,8 +170,9 @@ class Command03HoloDeckTest {
         assertEquals("talk", empty.getString("mode"))
         assertEquals(0, empty.getJSONArray("displays").length())
         assertTrue(empty.isNull("board")); assertTrue(empty.isNull("focus")); assertTrue(empty.isNull("screen"))
-        assertEquals(setOf("revision", "open", "mode", "title", "focus", "caption", "displays", "board", "screen"),
-            empty.keys().asSequence().toSet())
+        assertEquals(setOf("revision", "open", "mode", "title", "focus", "caption", "displays", "board", "big", "screen",
+            "shown", "queue"), empty.keys().asSequence().toSet())
+        assertTrue(empty.isNull("big")); assertEquals(0, empty.getInt("shown")); assertEquals(0, empty.getJSONArray("queue").length())
         assertTrue(deck.setOpen(false)); assertFalse(deck.setOpen(false))
         assertFalse(deck.snapshot("s1").getBoolean("open"))
     }
@@ -196,17 +199,143 @@ class Command03HoloDeckTest {
         val deck = Command03HoloDeck()
         val cues = Command03HoloScript.parse(coffee).cues
         deck.present("s1", "Koffein", cues, staged = true)
-        assertEquals(0, deck.snapshot("s1").getJSONArray("displays").length())
+        val waiting = deck.snapshot("s1")
+        assertEquals(0, waiting.getJSONArray("displays").length())
+        assertEquals("The answer's snapshot already carries what waits for the voice, in its order",
+            listOf("D1", "D2"), objects(waiting.getJSONArray("queue")).map { it.getString("slot") })
+        assertEquals(0, waiting.getInt("shown"))
         assertEquals(Change.NONE, deck.advance(0.1))
         val first = deck.revision
         assertEquals(Change.SHOWN, deck.advance(cues[0].relative))
-        assertTrue(deck.revision > first)
-        assertEquals(listOf("D1"), objects(deck.snapshot("s1").getJSONArray("displays")).map { it.getString("slot") })
-        assertEquals("D1", deck.snapshot("s1").getString("focus"))
+        assertEquals("A display the voice reached needs no new snapshot: the light cue releases it", first, deck.revision)
+        assertEquals(1, deck.live().getInt("shown"))
+        val one = deck.snapshot("s1")
+        assertEquals(listOf("D1"), objects(one.getJSONArray("displays")).map { it.getString("slot") })
+        assertEquals(listOf("D2"), objects(one.getJSONArray("queue")).map { it.getString("slot") })
+        assertEquals(1, one.getInt("shown"))
+        assertEquals("D1", one.getString("focus"))
         assertEquals(Change.NONE, deck.advance(cues[0].relative + 0.05))
         assertEquals(Change.SHOWN, deck.advance(0.99))
         assertEquals("D2", deck.snapshot("s1").getString("focus"))
+        assertEquals(2, deck.live().getInt("shown"))
+        assertEquals(0, deck.snapshot("s1").getJSONArray("queue").length())
         assertFalse("Everything is visible already", deck.revealAll())
+    }
+
+    @Test fun whatWasShownStaysShownWhenTheVoiceIsReportedFurtherBack() {
+        val deck = Command03HoloDeck()
+        val cues = Command03HoloScript.parse(coffee).cues
+        deck.present("s1", "Koffein", cues, staged = true)
+        assertEquals(Change.SHOWN, deck.advance(1.0))
+        assertEquals(2, deck.live().getInt("shown"))
+        // A resumed or repeated piece reports an earlier place: the beam may move back, the displays stay.
+        assertEquals(Change.FOCUS, deck.advance(cues[0].relative))
+        assertEquals(2, deck.live().getInt("shown"))
+        assertEquals(2, deck.snapshot("s1").getJSONArray("displays").length())
+    }
+
+    @Test fun theBoardWaitsInTheQueueInItsOwnShape() {
+        val deck = Command03HoloDeck()
+        val cues = Command03HoloScript.parse("Erst der Überblick über alles.\n[[TAFEL | Merke | Zeile eins; =a + b]]\n" +
+            "Dann die Einzelheiten dazu.\n[[D4 liste | Punkte | eins; zwei]]\nEnde.").cues
+        deck.present("s1", "", cues, staged = true)
+        val queue = objects(deck.snapshot("s1").getJSONArray("queue"))
+        assertEquals(listOf("TAFEL", "D4"), queue.map { it.getString("slot") })
+        assertEquals("Merke", queue[0].getJSONObject("board").getString("title"))
+        assertEquals("formula", queue[0].getJSONObject("board").getJSONArray("lines").getJSONObject(1).getString("kind"))
+        assertEquals("text", queue[1].getString("kind")); assertEquals("green", queue[1].getString("tone"))
+    }
+
+    @Test fun theLargeScreenStandsInPlaceOfTheUpperDisplaysUntilOneOfThemReturns() {
+        val parsed = Command03HoloScript.parse("Zuerst das große Bild vom Verlauf.\n" +
+            "[[GROSS verlauf | Blutspiegel | 0; 62; 100; 79; 55 | %]]\nDaneben bleibt die Kennzahl stehen.\n" +
+            "[[D3 zahl | Halbwertszeit | 5 h | im Mittel]]\nJetzt wieder die vier Displays im Vergleich.\n" +
+            "[[D1 balken | Tassen | Espresso=63; Filter=95 | mg]]\nDas war es.")
+        assertEquals(listOf("GROSS", "D3", "D1"), parsed.cues.map { it.slot })
+        assertFalse(parsed.text.contains("[["))
+        val deck = Command03HoloDeck()
+        deck.present("s1", "Koffein", parsed.cues, staged = true)
+        assertEquals("talk", deck.snapshot("s1").getString("mode"))
+        assertEquals(Change.SHOWN, deck.advance(parsed.cues[0].relative))
+        val big = deck.snapshot("s1")
+        assertEquals("big", big.getString("mode"))
+        assertEquals("GROSS", big.getJSONObject("big").getString("slot"))
+        assertEquals("line", big.getJSONObject("big").getString("kind"))
+        assertEquals("GROSS", big.getString("focus"))
+        assertEquals(Change.SHOWN, deck.advance(parsed.cues[1].relative))
+        assertEquals("A lower display does not close the large screen", "big", deck.snapshot("s1").getString("mode"))
+        assertEquals("D3", deck.snapshot("s1").getString("focus"))
+        assertEquals(Change.SHOWN, deck.advance(parsed.cues[2].relative))
+        val back = deck.snapshot("s1")
+        assertEquals("talk", back.getString("mode")); assertTrue(back.isNull("big"))
+        assertEquals(listOf("D1", "D3"), objects(back.getJSONArray("displays")).map { it.getString("slot") })
+        // A video outranks the large screen.
+        deck.present("s1", "Koffein", parsed.cues.take(1), staged = false)
+        deck.video(Command03HoloDeck.Video("Film", state = "PLAYING"))
+        assertEquals("cinema", deck.snapshot("s1").getString("mode"))
+    }
+
+    @Test fun aCueRemembersTheWordsThatFollowIt() {
+        val cues = Command03HoloScript.parse(coffee).cues
+        assertTrue(cues[0].anchor.startsWith("Ein Filterkaffee hat also deutlich mehr"))
+        assertTrue(cues[1].anchor.startsWith("Nach etwa fünf Stunden"))
+        assertTrue(cues.all { it.anchor.length <= Command03HoloScript.ANCHOR })
+        val list = Command03HoloScript.auto("Das ist die Reihenfolge, in der du vorgehst:\n1. Wasser aufkochen lassen\n2. Kaffee mahlen\n3. Aufgießen")
+        assertTrue(list.single().anchor.startsWith("1. Wasser aufkochen"))
+    }
+
+    @Test fun theVoiceFindsEachCueInTheSpokenFormOfTheAnswer() {
+        // Written: figures and an abbreviation. Spoken: written out – the same place is a different share of the text.
+        val written = "Koffein wirkt je nach Getränk sehr unterschiedlich stark auf den Körper.\n" +
+            "[[D1 balken | Koffein | Espresso=63; Filter=95 | mg]]\n" +
+            "95 mg stecken in einer Tasse Filterkaffee, 63 mg in einem Espresso.\n" +
+            "[[D2 zahl | Halbwertszeit | 5 h | im Mittel]]\n" +
+            "Die Halbwertszeit liegt bei rund 5 Stunden."
+        val parsed = Command03HoloScript.parse(written)
+        val spoken = listOf("Koffein wirkt je nach Getränk sehr unterschiedlich stark auf den Körper. " +
+            "Fünfundneunzig Milligramm stecken in einer Tasse Filterkaffee, dreiundsechzig Milligramm in einem Espresso.",
+            "Die Halbwertszeit liegt bei rund fünf Stunden.")
+        val deck = Command03HoloDeck()
+        deck.present("s1", "Koffein", parsed.cues, staged = true)
+        val speech = Command03HoloSpeech()
+        speech.arm(parsed.text)
+        val timing = speech.begin("t1", parsed.text, spoken, deck.marks)!!
+        assertEquals(2, timing.positions.size)
+        val total = (spoken.sumOf { it.length + 1 }).toDouble()
+        // „stecken“ is the first long word after the first cue; its sentence starts at „Fünfundneunzig“.
+        assertEquals(spoken[0].indexOf("Fünfundneunzig") / total, timing.positions[0]!!, 0.0001)
+        assertEquals((spoken[0].length + 1) / total, timing.positions[1]!!, 0.0001)
+        assertEquals("With real places the lead is seven characters – the time a display needs to switch on",
+            7.0 / total, timing.lead, 0.0001)
+        deck.retime(timing.positions, timing.lead)
+        // Word by word, as the speech output reports it.
+        speech.piece("t1", 0)
+        var shownAt = -1
+        Regex("""\S+""").findAll(spoken[0]).forEach { word ->
+            val update = speech.range(word.range.first)!!
+            if (deck.advance(update.progress!!) == Change.SHOWN && shownAt < 0) shownAt = word.range.first
+        }
+        val sentence = spoken[0].indexOf("Fünfundneunzig")
+        assertTrue("D1 appears with the last short word before its sentence or with its first word, not later (was $shownAt)",
+            shownAt in (sentence - 8)..sentence)
+        assertEquals(1, deck.live().getInt("shown"))
+        assertEquals(Change.SHOWN, deck.advance(speech.piece("t1", 1)!!.progress!!))
+        assertEquals(2, deck.live().getInt("shown"))
+    }
+
+    @Test fun aCueWhoseWordsAreNotSpokenKeepsItsWrittenPlaceBetweenItsNeighbours() {
+        val deck = Command03HoloDeck()
+        val cues = listOf(Cue("D1", 0.2, """{"kind":"stat","title":"A","value":"1"}""", "Erstens kommt"),
+            Cue("D2", 0.5, """{"kind":"stat","title":"B","value":"2"}""", "Xyzzyqq gibt es nicht"),
+            Cue("D3", 0.8, """{"kind":"stat","title":"C","value":"3"}""", "Drittens folgt"))
+        deck.present("s1", "", cues, staged = true)
+        deck.retime(listOf(0.6, null, 0.7), 0.001)
+        assertEquals(listOf(0.6, 0.6, 0.7), deck.marks.map { it.relative })
+        deck.retime(listOf(0.1), 0.001)
+        assertEquals("A list of another length changes nothing", listOf(0.6, 0.6, 0.7), deck.marks.map { it.relative })
+        assertEquals(Change.NONE, deck.advance(0.55))
+        assertEquals(Change.SHOWN, deck.advance(0.6))
+        assertEquals(2, deck.live().getInt("shown"))
     }
 
     @Test fun aStoppedVoiceRevealsTheRest() {
@@ -332,13 +461,14 @@ class Command03HoloDeckTest {
     @Test fun theInstructionNamesEveryKindTheReaderUnderstands() {
         val text = Command03HoloScript.INSTRUCTION
         val directives = Regex("""\[\[[^\n]+]]""").findAll(text).map { it.value }.toList()
-        assertEquals(10, directives.size)
+        assertEquals(11, directives.size)
         // Each example line of the instruction is itself a readable directive of the kind it names.
         val kinds = directives.mapNotNull { example ->
             val concrete = example.replace("Zahl", "7").replace("Wert / Maximum", "3 / 9").replace("Wert mit Einheit", "5 h")
             Command03HoloScript.parse("Vorher.\n$concrete\nNachher.").cues.singleOrNull()
         }
-        assertEquals(10, kinds.size)
+        assertEquals(11, kinds.size)
         assertNotNull(kinds.firstOrNull { it.slot == Command03HoloScript.BOARD })
+        assertNotNull(kinds.firstOrNull { it.slot == Command03HoloScript.BIG })
     }
 }

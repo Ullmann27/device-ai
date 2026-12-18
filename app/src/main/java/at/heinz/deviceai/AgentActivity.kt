@@ -2513,14 +2513,14 @@ class AgentActivity : Activity() {
     }
 
     /**
-     * Holo-Deck: what the voice just reported. New displays need a snapshot; a moved beam or the next sentence
-     * only the light cue.
+     * Holo-Deck: what the voice just reported. A display the voice reached, a moved beam and the next sentence all
+     * go out at once with the light cue; the page already holds the waiting displays from the answer's snapshot,
+     * so nothing waits for the merged snapshot (150 ms) at the moment a word is spoken.
      */
     private fun holoSpeech(update: at.heinz.deviceai.ui.Command03HoloSpeech.Update?) {
         update ?: return
         val change = update.progress?.let(command03Holo::advance) ?: at.heinz.deviceai.ui.Command03HoloDeck.Change.NONE
         val sentence = command03Holo.caption(update.caption)
-        if (change == at.heinz.deviceai.ui.Command03HoloDeck.Change.SHOWN) { scheduleCommand03HtmlState(); return }
         if (change == at.heinz.deviceai.ui.Command03HoloDeck.Change.NONE && !sentence) return
         // The view that is bound right now; a light cue never binds a view itself.
         command03MainStage?.let { stage -> stage.binding?.let { scope -> stage.presentHolo(scope, command03Holo.live()) } }
@@ -12207,7 +12207,9 @@ class AgentActivity : Activity() {
         speechTurnId = turn
         resumableSpeech.begin(turn, sessionId, pieces)
         // Holo-Deck: caption and displays follow this reply's pieces as they become audible.
-        command03HoloSpeech.begin(turn, message, pieces)
+        // The cues' places are looked up in the spoken form, so a display appears with its sentence's first word.
+        command03HoloSpeech.begin(turn, message, pieces, command03Holo.marks)
+            ?.let { command03Holo.retime(it.positions, it.lead) }
         mainHandler.removeCallbacks(conversationLatencyCue)
         // Outside the hands-free conversation no spoken turn set a tone: use the neutral one.
         if (!continuousConversation.active)

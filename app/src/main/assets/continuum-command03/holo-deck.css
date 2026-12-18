@@ -379,6 +379,27 @@ body[data-design="command03"].holo-on .center-stage .presence[data-holo-mode="ci
 .presence[data-holo-mode="cinema"] #holo-deck .holo-slot[data-slot="D1"],
 .presence[data-holo-mode="cinema"] #holo-deck .holo-slot[data-slot="D2"] {display:none;}
 
+/* ---------- Großbild: ein großer Schirm für eine Darstellung, an der Stelle von D1 und D2 ---------- */
+#holo-deck .holo-big {display:none;cursor:default;}
+body[data-design="command03"].holo-on .center-stage .presence[data-holo-mode="big"] {
+  grid-template-rows:auto minmax(0,1.35fr) minmax(0,1fr) auto auto auto;
+  grid-template-areas:"hud hud hud" "screen screen screen" "d3 core d4" "cap cap cap" "board board board" "dock dock dock";}
+.presence[data-holo-mode="big"] #holo-deck .holo-screen {grid-area:screen;z-index:4;position:relative;display:grid;min-height:0;min-width:0;}
+.presence[data-holo-mode="big"] #holo-deck .holo-screen > div {display:none;}
+.presence[data-holo-mode="big"] #holo-deck .holo-big {display:grid;padding:13px 18px 11px;gap:9px;}
+.presence[data-holo-mode="big"] #holo-deck .holo-screen::before {content:"";position:absolute;inset:14px;z-index:-1;opacity:.6;
+  box-shadow:0 0 60px 8px rgba(69,160,255,.4);}
+#holo-deck[data-focus="GROSS"] .holo-screen::before {opacity:1;box-shadow:0 0 70px 14px rgba(69,243,255,.5);}
+.presence[data-holo-mode="big"] #holo-deck .holo-slot[data-slot="D1"],
+.presence[data-holo-mode="big"] #holo-deck .holo-slot[data-slot="D2"] {display:none;}
+#holo-deck .holo-big .holo-tag {padding:4px 7px;font-size:9.5px;letter-spacing:2px;}
+#holo-deck .holo-big .holo-title {font-size:13px;letter-spacing:2px;}
+#holo-deck .holo-big .holo-foot {font-size:11px;}
+#holo-deck .holo-big .holo-body {justify-items:stretch;}
+#holo-deck .holo-big .holo-body > * {min-width:0;}
+#holo-deck .holo-big .holo-line {max-height:none;}
+#holo-deck .holo-big .holo-ring,#holo-deck .holo-big .holo-gauges {justify-self:center;}
+
 /* ---------- Schmale Schirme: Kopf oben, vier Displays als Block darunter ---------- */
 @media(max-width:699px) {
   body[data-design="command03"].holo-on .center-stage .presence {
@@ -390,6 +411,10 @@ body[data-design="command03"].holo-on .center-stage .presence[data-holo-mode="ci
     grid-template-rows:auto auto minmax(110px,18vh) minmax(0,1fr) auto auto auto;
     grid-template-areas:"hud hud" "screen screen" "core core" "d3 d4" "cap cap" "board board" "dock dock";}
   .presence[data-holo-mode="cinema"] #holo-deck .holo-screen {height:auto;width:100%;}
+  body[data-design="command03"].holo-on .center-stage .presence[data-holo-mode="big"] {
+    grid-template-rows:auto minmax(0,1.25fr) minmax(110px,18vh) minmax(0,1fr) auto auto auto;
+    grid-template-areas:"hud hud" "screen screen" "core core" "d3 d4" "cap cap" "board board" "dock dock";}
+  .presence[data-holo-mode="big"] #holo-deck .holo-big {padding:9px 11px 8px;gap:6px;}
   #holo-deck .holo-slot[data-slot="D1"],#holo-deck .holo-slot[data-slot="D3"] {transform:perspective(900px) rotateY(calc(7deg + var(--holo-tilt-x,0) * 4deg)) rotateX(calc(var(--holo-tilt-y,0) * -3deg));}
   #holo-deck .holo-slot[data-slot="D2"],#holo-deck .holo-slot[data-slot="D4"] {transform:perspective(900px) rotateY(calc(-7deg + var(--holo-tilt-x,0) * 4deg)) rotateX(calc(var(--holo-tilt-y,0) * -3deg));}
   #holo-deck .holo-pane {padding:8px 9px 7px;gap:5px;
@@ -539,6 +564,20 @@ body[data-native-effects="full"] #holo-deck .holo-slot[data-enter="a"] .holo-lin
 body[data-native-effects="balanced"] #holo-deck .holo-slot[data-enter="a"] .holo-line .curve {transform-box:fill-box;transform-origin:0 50%;animation:holo-wipe 1.1s .35s ease-out both;}
 body[data-native-effects="full"] #holo-deck .holo-slot[data-enter="b"] .holo-line .curve,
 body[data-native-effects="balanced"] #holo-deck .holo-slot[data-enter="b"] .holo-line .curve {transform-box:fill-box;transform-origin:0 50%;animation:holo-wipe-b 1.1s .35s ease-out both;}
+body[data-native-effects="full"] #holo-deck .holo-big[data-enter="a"],
+body[data-native-effects="balanced"] #holo-deck .holo-big[data-enter="a"] {animation:holo-power .55s cubic-bezier(.2,.8,.2,1) both;}
+body[data-native-effects="full"] #holo-deck .holo-big[data-enter="b"],
+body[data-native-effects="balanced"] #holo-deck .holo-big[data-enter="b"] {animation:holo-power-b .55s cubic-bezier(.2,.8,.2,1) both;}
+body[data-native-effects="full"] #holo-deck .holo-big[data-enter="a"] .holo-body > *,
+body[data-native-effects="balanced"] #holo-deck .holo-big[data-enter="a"] .holo-body > * {animation:holo-rise .5s .3s ease both;}
+body[data-native-effects="full"] #holo-deck .holo-big[data-enter="b"] .holo-body > *,
+body[data-native-effects="balanced"] #holo-deck .holo-big[data-enter="b"] .holo-body > * {animation:holo-rise-b .5s .3s ease both;}
+body[data-native-effects="full"] #holo-deck .holo-big[data-enter="a"] .holo-line .curve,
+body[data-native-effects="balanced"] #holo-deck .holo-big[data-enter="a"] .holo-line .curve {transform-box:fill-box;transform-origin:0 50%;animation:holo-wipe 1.1s .35s ease-out both;}
+body[data-native-effects="full"] #holo-deck .holo-big[data-enter="b"] .holo-line .curve,
+body[data-native-effects="balanced"] #holo-deck .holo-big[data-enter="b"] .holo-line .curve {transform-box:fill-box;transform-origin:0 50%;animation:holo-wipe-b 1.1s .35s ease-out both;}
+body[data-native-effects="full"] #holo-deck .holo-big .holo-scan::after {animation:holo-sweep 5.5s linear infinite;}
+body[data-native-effects="full"] #holo-deck .holo-big .holo-led {animation:holo-led 1.8s ease-in-out infinite;}
 body[data-native-effects="full"] #holo-deck .holo-board-lines li[data-enter="a"],
 body[data-native-effects="balanced"] #holo-deck .holo-board-lines li[data-enter="a"] {animation:holo-rise .45s ease both;}
 body[data-native-effects="full"] #holo-deck .holo-board-lines li[data-enter="b"],

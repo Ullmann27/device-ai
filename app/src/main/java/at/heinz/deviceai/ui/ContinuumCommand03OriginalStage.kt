@@ -328,14 +328,16 @@ internal class ContinuumCommand03OriginalStage(
     }
 
     /**
-     * Holo-Deck light cue: which display is meant right now and the sentence being spoken. Ephemeral like a
-     * mouth pose – never queued, never replayed after a page load.
+     * Holo-Deck light cue: which display is meant right now, the sentence being spoken and how many of the
+     * answer's waiting displays the voice has reached. Ephemeral like a mouth pose – never queued, never replayed
+     * after a page load; the next snapshot carries the same count.
      */
     fun presentHolo(scope: Command03Binding, cue: JSONObject) {
         if (disposed || scope != binding || !pageReady) return
         val data = envelope(scope).put("revision", cue.optLong("revision", -1))
             .put("focus", cue.opt("focus") ?: JSONObject.NULL)
             .put("caption", Command03BridgeContract.messageText(cue.optString("caption")))
+            .put("shown", cue.optInt("shown", 0).coerceIn(0, 64))
         evaluateJavascript("window.ContinuumNative?.holo($data);", null)
     }
 

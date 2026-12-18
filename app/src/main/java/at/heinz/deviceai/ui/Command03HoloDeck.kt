@@ -18,6 +18,10 @@ import org.json.JSONObject
  *     [[D4 tabelle | Sorten | Sorte, Koffein; Arabica, 1,2 %; Robusta, 2,2 %]]
  *     [[D3 schritte | Ablauf | Schritt eins; Schritt zwei]]
  *     [[TAFEL | Herleitung | Zeile; =Formel; #Überschrift]]
+ *     [[GROSS verlauf | Blutspiegel über acht Stunden | 0; 62; 100; 79; 55; 38; 27 | %]]
+ *
+ * D1–D4 are the four displays beside the head, TAFEL the board below it. GROSS is one large screen above the head
+ * for what deserves room; it takes the place of D1 and D2 until the next directive for one of them closes it.
  *
  * A directive is never shown as text and never spoken: [parse] takes it out and returns it as a [Cue] together with
  * the place in the answer it stood at. Only the strict form above counts as a directive, so nested brackets in code
@@ -28,13 +32,18 @@ import org.json.JSONObject
 object Command03HoloScript {
     const val MAX_DIRECTIVES = 8
     const val BOARD = "TAFEL"
+    /** The large screen. It stands where D1 and D2 are; a later cue for D1 or D2 brings the four displays back. */
+    const val BIG = "GROSS"
     val SLOTS = listOf("D1", "D2", "D3", "D4")
 
     /**
-     * One thing to show. [slot]: D1–D4 or [BOARD]. [relative]: where in the answer it belongs (0 = start, 1 = end).
-     * [wire]: the display's JSON without `slot`/`live` (for the board: `{title, lines}`), already bounded.
+     * One thing to show. [slot]: D1–D4, [BIG] or [BOARD]. [relative]: where in the answer it belongs (0 = start,
+     * 1 = end). [wire]: the display's JSON without `slot`/`live` (for the board: `{title, lines}`), already bounded.
+     * [anchor]: the words of the answer that follow the cue; the voice's place is found by them even when the spoken
+     * form of the answer differs from the written one (numbers, abbreviations, lists).
      */
-    data class Cue(val slot: String, val relative: Double, val wire: String)
+    data class Cue(val slot: String, val relative: Double, val wire: String, val anchor: String = "")
+    const val ANCHOR = 96
     data class Parsed(val text: String, val cues: List<Cue>)
 
     /**
@@ -56,13 +65,16 @@ object Command03HoloScript {
         "[[D4 tabelle | Titel | Spalte, Spalte; Zelle, Zelle; Zelle, Zelle]]\n" +
         "[[D3 schritte | Titel | Schritt; Schritt]]\n" +
         "[[TAFEL | Titel | Zeile; Zeile; =Formel]]\n" +
+        "[[GROSS verlauf | Titel | Zahl; Zahl; Zahl | Einheit]]\n" +
+        "GROSS ist ein großer Schirm über dir für die eine Darstellung, die Platz braucht (jede Art von oben); er " +
+        "steht anstelle von D1 und D2, und die nächste Anweisung für D1 oder D2 holt die vier Displays zurück. " +
         "Regeln: höchstens vier Anweisungen je Antwort; nur Werte, die in deiner Antwort oder in Belegen stehen, " +
         "nie erfundene Zahlen; Titel höchstens 40 Zeichen; bei kurzen Plauderantworten keine Anweisung. Sprich nicht " +
         "über die Anweisungen selbst, sondern beziehe dich natürlich auf das Gezeigte („links siehst du …“).\n"
 
-    private val DIRECTIVE = Regex("""\[\[[ \t]*(D[1-4]|TAFEL)\b([^\[\]\n]{0,600})]]""")
+    private val DIRECTIVE = Regex("""\[\[[ \t]*(D[1-4]|TAFEL|GROSS)\b([^\[\]\n]{0,600})]]""")
     /** The unfinished start of a directive at the end of a running draft (`[[D1 balken | Tit`). */
-    private val OPEN_TAIL = Regex("""\[\[[ \t]*(?:(?:D[1-4]|TAFEL)(?![A-Za-z0-9_])[^\[\]\n]{0,600}|TAFE|TAF|TA|T|D)?$""")
+    private val OPEN_TAIL = Regex("""\[\[[ \t]*(?:(?:D[1-4]|TAFEL|GROSS)(?![A-Za-z0-9_])[^\[\]\n]{0,600}|TAFE|TAF|TA|T|GROS|GRO|GR|G|D)?$""")
     private val UNIT = Regex("""[%°€$\p{L}/²³]{0,10}""")
     private val NUMBER = Regex("""[-−]?\d[\d.]*(?:,\d+)?""")
 
@@ -95,7 +107,8 @@ object Command03HoloScript {
         val text = out.toString().trim()
         val size = text.length.coerceAtLeast(1)
         return Parsed(text, found.map { (offset, cue) ->
-            Cue(cue.first, ((offset - leading).coerceIn(0, size)).toDouble() / size, cue.second)
+            val place = (offset - leading).coerceIn(0, text.length)
+            Cue(cue.first, place.toDouble() / size, cue.second, text.substring(place).trimStart().take(ANCHOR))
         })
     }
 
@@ -143,7 +156,7 @@ object Command03HoloScript {
                     items.take(MAX_BOARD_LINES).forEach { list.put(JSONObject().put("text", bound(it, 160))
                         .put("state", "DONE").put("kind", "point")) }
                 })
-            cues.add(Cue(BOARD, lines[index].start / size, board.toString()))
+            cues.add(Cue(BOARD, lines[index].start / size, board.toString(), anchorAt(answer, lines[index].start)))
         }
         block(Regex("""\s{0,3}[-*•–]\s+(.+)"""))?.let { (index, items) ->
             val figures = items.mapNotNull { item ->
@@ -158,12 +171,14 @@ object Command03HoloScript {
                 val rows = JSONArray()
                 figures.take(MAX_ROWS).forEach { rows.put(JSONObject().put("label", bound(it.first, 40)).put("value", it.second)) }
                 cues.add(Cue("D1", lines[index].start / size, JSONObject().put("kind", "bars")
-                    .put("title", headBefore(index, "In Zahlen")).put("unit", bound(units.single(), 10)).put("rows", rows).toString()))
+                    .put("title", headBefore(index, "In Zahlen")).put("unit", bound(units.single(), 10)).put("rows", rows).toString(),
+                    anchorAt(answer, lines[index].start)))
             } else {
                 val list = JSONArray()
                 items.take(5).forEach { list.put(bound(it, 120)) }
                 cues.add(Cue("D2", lines[index].start / size, JSONObject().put("kind", "text")
-                    .put("title", headBefore(index, "Auf einen Blick")).put("lines", list).toString()))
+                    .put("title", headBefore(index, "Auf einen Blick")).put("lines", list).toString(),
+                    anchorAt(answer, lines[index].start)))
             }
         }
         // A Markdown table: header, separator, at least one row.
@@ -174,10 +189,12 @@ object Command03HoloScript {
             val rows = lines.drop(first + 2).takeWhile { it.text.trim().startsWith("|") }.take(5)
                 .map { cells(it.text).take(4) }.filter { row -> row.any { it.isNotEmpty() } }
             if (columns.size >= 2 && rows.isNotEmpty()) cues.add(Cue("D3", lines[first].start / size,
-                table(headBefore(first, "Übersicht"), columns, rows).toString()))
+                table(headBefore(first, "Übersicht"), columns, rows).toString(), anchorAt(answer, lines[first].start)))
         }
         return cues.sortedBy { it.relative }
     }
+
+    private fun anchorAt(answer: String, start: Int) = answer.substring(start.coerceIn(0, answer.length)).trimStart().take(ANCHOR)
 
     /** The first figure of [text] with its unit: "ca. 63 mg (klein)" → 63.0 to "mg". Null without a leading figure. */
     private fun figure(text: String): Pair<Double, String>? {
@@ -325,21 +342,29 @@ object Command03HoloScript {
 
 /**
  * The state of the room for the snapshot's "holo" field:
- * `{revision, open, mode, title, focus, caption, displays: [{slot, live, kind, …}], board, screen}`.
+ * `{revision, open, mode, title, focus, caption, displays: [{slot, live, kind, …}], board, big, screen, shown, queue}`.
  *
  * It holds what was handed over and reveals it in the order of the spoken answer: a cue becomes visible when the
- * voice reaches its place ([advance]); without a voice everything is visible at once ([revealAll]). Every change of
- * what is shown raises [revision], and only then does the page get a new snapshot.
+ * voice reaches its place ([advance]); without a voice everything is visible at once ([revealAll]).
+ *
+ * The page gets everything of an answer with one snapshot: what is visible already (`displays`, `board`, `big`) and,
+ * in `queue`, what is still waiting for the voice. A cue that the voice reaches is then released by the light cue
+ * alone (`shown` in [live]) – the page shows it in the same moment, without waiting for another snapshot. The
+ * snapshot stays the truth: it always says how many cues are visible, so a missed light cue heals itself.
  */
 class Command03HoloDeck(open: Boolean = true) {
     enum class Change { NONE, FOCUS, SHOWN }
     data class Video(val headline: String, val channel: String = "", val state: String = "LOADING", val note: String = "")
+    /** Where a cue stands in the answer and the words that follow it, for [Command03HoloSpeech.begin]. */
+    data class Mark(val relative: Double, val anchor: String)
 
     private var open = open
     private var session: String? = null
     private var title = ""
     private var cues: List<Command03HoloScript.Cue> = emptyList()
-    private var progress = 1.0
+    /** How many of [cues] are visible. They are ordered by their place, so these are always the first ones. */
+    private var shown = 0
+    private var lead = LEAD
     private var focus: String? = null
     private var caption = ""
     private var video: Video? = null
@@ -347,6 +372,7 @@ class Command03HoloDeck(open: Boolean = true) {
 
     @get:Synchronized val isOpen: Boolean get() = open
     @get:Synchronized val hasCues: Boolean get() = cues.isNotEmpty()
+    @get:Synchronized val marks: List<Mark> get() = cues.map { Mark(it.relative, it.anchor) }
 
     /** The owner's switch. @return true when it changed. */
     @Synchronized fun setOpen(value: Boolean): Boolean {
@@ -358,7 +384,7 @@ class Command03HoloDeck(open: Boolean = true) {
     /** A new request of the owner: what the last answer showed makes room. */
     @Synchronized fun beginTurn(sessionId: String): Boolean {
         val changed = cues.isNotEmpty() || title.isNotEmpty() || caption.isNotEmpty() || session != sessionId
-        session = sessionId; cues = emptyList(); title = ""; progress = 1.0; focus = null; caption = ""
+        session = sessionId; cues = emptyList(); title = ""; shown = 0; lead = LEAD; focus = null; caption = ""
         if (changed) revision++
         return changed
     }
@@ -368,38 +394,54 @@ class Command03HoloDeck(open: Boolean = true) {
      * otherwise all at once. A running draft hands its finished directives over with [staged] = false.
      */
     @Synchronized fun present(sessionId: String, heading: String, items: List<Command03HoloScript.Cue>, staged: Boolean): Boolean {
-        val next = items.filter { it.slot in Command03HoloScript.SLOTS || it.slot == Command03HoloScript.BOARD }
-            .take(Command03HoloScript.MAX_DIRECTIVES).sortedBy { it.relative }
+        val next = items.filter { it.slot in TONES }.take(Command03HoloScript.MAX_DIRECTIVES).sortedBy { it.relative }
         val nextTitle = plain(heading, 140)
-        val nextProgress = if (staged && next.isNotEmpty()) 0.0 else 1.0
-        if (session == sessionId && next == cues && nextTitle == title && nextProgress == progress) return false
-        session = sessionId; cues = next; title = nextTitle; progress = nextProgress
-        focus = if (nextProgress >= 1.0) next.lastOrNull { it.slot != Command03HoloScript.BOARD }?.slot else null
+        val nextShown = if (staged) next.count { it.relative <= LEAD } else next.size
+        if (session == sessionId && next == cues && nextTitle == title && nextShown == shown) return false
+        session = sessionId; cues = next; title = nextTitle; shown = nextShown; lead = LEAD
+        focus = if (staged) null else next.lastOrNull { it.slot != Command03HoloScript.BOARD }?.slot
         revision++
         return true
+    }
+
+    /**
+     * The places of the cues in the reply as it is really spoken ([Command03HoloSpeech.Timing]): [positions] in the
+     * order of [marks], null where the words were not found (the written place stays, kept between its neighbours).
+     * [leadFraction]: how much earlier than its sentence a display appears, as a share of the answer.
+     */
+    @Synchronized fun retime(positions: List<Double?>, leadFraction: Double) {
+        if (positions.size != cues.size || cues.isEmpty()) return
+        val places = DoubleArray(cues.size) { index -> positions[index]?.takeIf { it.isFinite() }?.coerceIn(0.0, 1.0) ?: Double.NaN }
+        for (index in places.indices) if (places[index].isNaN()) {
+            val low = (index - 1 downTo 0).firstOrNull { !places[it].isNaN() }?.let { places[it] } ?: 0.0
+            val high = (index + 1 until places.size).firstOrNull { !places[it].isNaN() }?.let { places[it] } ?: 1.0
+            places[index] = cues[index].relative.coerceIn(low, maxOf(low, high))
+        }
+        var floor = 0.0
+        cues = cues.mapIndexed { index, cue ->
+            floor = maxOf(floor, places[index])
+            if (floor == cue.relative) cue else cue.copy(relative = floor)
+        }
+        lead = if (leadFraction.isFinite()) leadFraction.coerceIn(0.0, LEAD) else LEAD
     }
 
     /** The voice reached [spoken] (0…1) of the answer. */
     @Synchronized fun advance(spoken: Double): Change {
         if (cues.isEmpty() || spoken.isNaN()) return Change.NONE
         val next = spoken.coerceIn(0.0, 1.0)
-        val before = visible(progress).map { it.wire }
-        if (next > progress) progress = next
-        val now = visible(progress)
-        val nextFocus = cues.lastOrNull { it.slot != Command03HoloScript.BOARD && it.relative <= next + LEAD }?.slot ?: focus
-        val shown = now.map { it.wire } != before
+        val reached = cues.count { it.relative <= next + lead }
+        val revealed = reached > shown
+        if (revealed) shown = reached
+        val nextFocus = cues.take(reached).lastOrNull { it.slot != Command03HoloScript.BOARD }?.slot ?: focus
         val moved = nextFocus != focus
         focus = nextFocus
-        if (shown) revision++
-        return when { shown -> Change.SHOWN; moved -> Change.FOCUS; else -> Change.NONE }
+        return when { revealed -> Change.SHOWN; moved -> Change.FOCUS; else -> Change.NONE }
     }
 
     /** Nothing is spoken (any more): everything the answer brought is visible. */
     @Synchronized fun revealAll(): Boolean {
-        if (cues.isEmpty() || progress >= 1.0) return false
-        val before = visible(progress).size
-        progress = 1.0
-        if (visible(progress).size == before) return false
+        if (shown >= cues.size) return false
+        shown = cues.size
         revision++
         return true
     }
@@ -421,35 +463,59 @@ class Command03HoloDeck(open: Boolean = true) {
         return true
     }
 
-    /** The light cue for the page's `holo` channel: `{revision, focus, caption}`. */
+    /**
+     * The light cue for the page's `holo` channel: `{revision, focus, caption, shown}`. `shown` releases the waiting
+     * cues of the snapshot's `queue` up to that count.
+     */
     @Synchronized fun live(): JSONObject = JSONObject().put("revision", revision)
-        .put("focus", focus ?: JSONObject.NULL).put("caption", caption)
+        .put("focus", focus ?: JSONObject.NULL).put("caption", caption).put("shown", shown)
 
     /** The "holo" field of the snapshot. Displays of another conversation are not shown. */
     @Synchronized fun snapshot(sessionId: String): JSONObject {
         val mine = session == sessionId
-        val shown = if (mine) visible(progress) else emptyList()
+        val scene = Scene()
+        if (mine) cues.take(shown).forEach(scene::put)
         val displays = JSONArray()
-        // The newest cue of a slot is what the slot shows.
-        Command03HoloScript.SLOTS.forEach { slot ->
-            shown.lastOrNull { it.slot == slot }?.let { cue ->
-                displays.put(JSONObject(cue.wire).put("slot", slot).put("live", true).put("tone", TONES.getValue(slot)))
-            }
+        Command03HoloScript.SLOTS.forEach { slot -> scene.displays[slot]?.let { displays.put(display(it)) } }
+        val queue = JSONArray()
+        if (mine) cues.drop(shown).forEach { cue ->
+            queue.put(if (cue.slot == Command03HoloScript.BOARD)
+                JSONObject().put("slot", Command03HoloScript.BOARD).put("board", JSONObject(cue.wire)) else display(cue))
         }
-        val board = shown.lastOrNull { it.slot == Command03HoloScript.BOARD }?.let { JSONObject(it.wire) }
         val film = video
         return JSONObject().put("revision", revision).put("open", open)
-            .put("mode", if (film != null) "cinema" else "talk")
+            .put("mode", when { film != null -> "cinema"; scene.big != null -> "big"; else -> "talk" })
             .put("title", if (mine) title else "")
             .put("focus", (if (mine) focus else null) ?: JSONObject.NULL)
             .put("caption", if (mine) caption else "")
             .put("displays", displays)
-            .put("board", board ?: JSONObject.NULL)
+            .put("board", scene.board?.let { JSONObject(it.wire) } ?: JSONObject.NULL)
+            .put("big", scene.big?.let(::display) ?: JSONObject.NULL)
             .put("screen", film?.let { JSONObject().put("note", listOf(it.headline, it.channel, it.note)
                 .filter(String::isNotEmpty).joinToString(" · ")).put("state", it.state) } ?: JSONObject.NULL)
+            .put("shown", if (mine) shown else 0)
+            .put("queue", queue)
     }
 
-    private fun visible(until: Double) = cues.filter { it.relative <= until + LEAD }
+    /**
+     * What the visible cues add up to: the newest cue of a slot is what the slot shows; the large screen stands in
+     * place of D1 and D2, so a newer cue for one of them closes it. The page folds its queue by the same rule.
+     */
+    private class Scene {
+        val displays = HashMap<String, Command03HoloScript.Cue>()
+        var board: Command03HoloScript.Cue? = null
+        var big: Command03HoloScript.Cue? = null
+        fun put(cue: Command03HoloScript.Cue) {
+            when (cue.slot) {
+                Command03HoloScript.BOARD -> board = cue
+                Command03HoloScript.BIG -> big = cue
+                else -> { displays[cue.slot] = cue; if (cue.slot == "D1" || cue.slot == "D2") big = null }
+            }
+        }
+    }
+
+    private fun display(cue: Command03HoloScript.Cue): JSONObject =
+        JSONObject(cue.wire).put("slot", cue.slot).put("live", true).put("tone", TONES.getValue(cue.slot))
 
     private fun plain(text: String, max: Int): String {
         val clean = text.filter { !it.isISOControl() }.trim()
@@ -461,9 +527,15 @@ class Command03HoloDeck(open: Boolean = true) {
 
     companion object {
         const val MAX_CAPTION = 260
-        /** A display appears a moment before its sentence, never after it. */
+        /**
+         * The most a display may appear before its sentence, as a share of the answer; used while the exact places
+         * in the spoken reply are not known. With them ([retime]) the lead is a few characters – the time the
+         * display needs to switch on.
+         */
         const val LEAD = 0.02
-        private val TONES = mapOf("D1" to "cyan", "D2" to "violet", "D3" to "amber", "D4" to "green")
+        /** Every place a cue can go to, with its colour; the board has none. */
+        private val TONES = mapOf("D1" to "cyan", "D2" to "violet", "D3" to "amber", "D4" to "green",
+            Command03HoloScript.BIG to "cyan", Command03HoloScript.BOARD to "")
         private val VIDEO_STATES = setOf("READY", "LOADING", "PLAYING", "PAUSED", "ERROR")
     }
 }
@@ -472,10 +544,16 @@ class Command03HoloDeck(open: Boolean = true) {
  * Where the voice is in the answer, from what the speech output really reports: which piece of the reply started
  * and which character range of that piece is being spoken. It yields the sentence for the caption and, when the
  * spoken reply is the armed model answer, how far that answer is spoken (0…1) for [Command03HoloDeck.advance].
+ *
+ * The reply is spoken in its speaking form (numbers and abbreviations written out, lists reworded), so a place in
+ * the written answer is not the same share of the spoken one. [begin] therefore looks each cue up by the words that
+ * follow it and returns its real place ([Timing]); a display then appears with the first word of its sentence.
  */
 class Command03HoloSpeech {
     /** [progress]: null when the spoken reply is not the armed answer (caption only). */
     data class Update(val progress: Double?, val caption: String, val captionChanged: Boolean)
+    /** [positions]: each cue's place in the spoken answer (0…1), null where its words were not found. */
+    data class Timing(val positions: List<Double?>, val lead: Double)
 
     private var armed: String? = null
     private var turn: String? = null
@@ -494,8 +572,13 @@ class Command03HoloSpeech {
     /** The model answer about to be shown; the next spoken reply that ends with it is that answer. */
     @Synchronized fun arm(answer: String?) { armed = answer?.takeIf { it.isNotBlank() } }
 
-    /** A spoken reply starts: [message] as handed to the speech output, [spoken] its pieces in speaking form. */
-    @Synchronized fun begin(turnId: String, message: String, spoken: List<String>) {
+    /**
+     * A spoken reply starts: [message] as handed to the speech output, [spoken] its pieces in speaking form,
+     * [marks] the cues of the armed answer. @return where those cues stand in the spoken reply, or null when this
+     * reply is not the armed answer.
+     */
+    @Synchronized fun begin(turnId: String, message: String, spoken: List<String>,
+                            marks: List<Command03HoloDeck.Mark> = emptyList()): Timing? {
         val answer = armed
         armed = null
         turn = turnId; pieces = spoken; piece = -1; caption = ""; sentences = emptyList()
@@ -505,6 +588,7 @@ class Command03HoloSpeech {
         total = sum.coerceAtLeast(1)
         bound = answer != null && message.isNotEmpty() && message.endsWith(answer)
         lead = if (bound) (message.length - answer!!.length).toDouble() / message.length else 0.0
+        return if (bound && marks.isNotEmpty() && lead < 1.0) timing(marks) else null
     }
 
     @Synchronized fun piece(turnId: String, index: Int): Update? {
@@ -537,6 +621,59 @@ class Command03HoloSpeech {
         return Update(progress, sentence, changed)
     }
 
+    /**
+     * Each mark's place in the spoken text. A mark is found by its first long word, confirmed by the next one close
+     * behind it, and only near the place the written answer suggests; from the word it goes back to the start of
+     * its spoken sentence. Places never run backwards.
+     */
+    private fun timing(marks: List<Command03HoloDeck.Mark>): Timing {
+        val joined = pieces.joinToString(" ")
+        val low = lower(joined)
+        val span = 1.0 - lead
+        val slack = maxOf(MIN_SLACK, total / 4)
+        var from = (lead * total).toInt().coerceIn(0, low.length)
+        val positions = marks.map { mark ->
+            val words = WORD.findAll(mark.anchor).take(2).map { it.range.first to lower(it.value) }.toList()
+            if (words.isEmpty()) return@map null
+            val (offset, first) = words[0]
+            val expected = ((lead + mark.relative.coerceIn(0.0, 1.0) * span) * total).toInt()
+            var at = word(low, first, maxOf(from, expected - slack))
+            var found = -1
+            var tries = 0
+            while (at >= 0 && at <= expected + slack && tries < MAX_TRIES) {
+                val second = if (words.size < 2) at else word(low, words[1].second, at + first.length)
+                if (second >= 0 && second - at <= NEAR) { found = at; break }
+                at = word(low, first, at + 1); tries++
+            }
+            if (found < 0) return@map null
+            val sentence = sentenceStart(joined, found)
+            val start = (if (found - sentence <= offset + NEAR_START) sentence else found - offset).coerceIn(from, low.length)
+            from = start
+            ((start.toDouble() / total - lead) / span).coerceIn(0.0, 1.0)
+        }
+        return Timing(positions, LEAD_CHARS / total / span)
+    }
+
+    private fun lower(text: String) = String(CharArray(text.length) { text[it].lowercaseChar() })
+
+    /** [needle] as the beginning of a word of [text], from [from] on; -1 when there is none. */
+    private fun word(text: String, needle: String, from: Int): Int {
+        var at = text.indexOf(needle, from.coerceAtLeast(0))
+        while (at > 0 && text[at - 1].isLetterOrDigit()) at = text.indexOf(needle, at + 1)
+        return at
+    }
+
+    /** The start of the sentence that contains [index]. */
+    private fun sentenceStart(text: String, index: Int): Int {
+        var at = index.coerceIn(0, text.length)
+        while (at > 0) {
+            val c = text[at - 1]
+            if (at >= 2 && c.isWhitespace() && text[at - 2].let { it == '.' || it == '!' || it == '?' || it == '…' || it == ':' }) break
+            at--
+        }
+        return at
+    }
+
     private fun split(text: String): List<IntRange> {
         val ranges = ArrayList<IntRange>()
         var start = 0
@@ -553,5 +690,14 @@ class Command03HoloSpeech {
         return ranges
     }
 
-    private companion object { const val MIN_SENTENCE = 12 }
+    private companion object {
+        const val MIN_SENTENCE = 12
+        /** A display switches on in about half a second; that many characters before its sentence it starts. */
+        const val LEAD_CHARS = 7.0
+        const val MIN_SLACK = 240
+        const val NEAR = 160
+        const val NEAR_START = 48
+        const val MAX_TRIES = 8
+        val WORD = Regex("""\p{L}{5,}""")
+    }
 }

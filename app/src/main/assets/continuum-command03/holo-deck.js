@@ -1,15 +1,20 @@
 /*
  * Holo-Deck · Android-Zusatz zur Kommando-03-Bühne (keine Originaldatei, wird von native-bridge.js nachgeladen).
  *
- * Zeigt nur, was Android liefert: vier Displays (D1–D4), eine Tafel, einen Untertitel. Jeder Wert wird hier noch
- * einmal geprüft und begrenzt; Text wird ausschließlich als Text gesetzt, nie als Markup. Ohne Daten von Android
- * bleiben die Displays in Bereitschaft bzw. zeigen die echten Gerätewerte, die die Bühne ohnehin erhält.
+ * Zeigt nur, was Android liefert: vier Displays (D1–D4), ein Großbild, eine Tafel, einen Untertitel. Jeder Wert wird
+ * hier noch einmal geprüft und begrenzt; Text wird ausschließlich als Text gesetzt, nie als Markup. Ohne Daten von
+ * Android bleiben die Displays in Bereitschaft bzw. zeigen die echten Gerätewerte, die die Bühne ohnehin erhält.
+ *
+ * Gleichlauf mit der Stimme: Das Abbild einer Antwort bringt alles mit – was schon zu sehen ist und, in „queue“, was
+ * noch auf die Stimme wartet. Erreicht die Stimme eine Stelle, gibt der leichte Hinweis (live) nur noch die Anzahl frei;
+ * das Display steht dann im selben Bild, ohne auf ein weiteres Abbild zu warten.
  */
 (() => {
   'use strict';
   if (window.ContinuumHolo) return;
   const SVG = 'http://www.w3.org/2000/svg';
   const SLOTS = Object.freeze(['D1', 'D2', 'D3', 'D4']);
+  const BIG = 'GROSS', BOARD = 'TAFEL';
   const KINDS = new Set(['bars', 'line', 'ring', 'gauges', 'stat', 'compare', 'sources', 'steps', 'text', 'table',
     'timeline', 'video', 'image']);
   const TONES = new Set(['cyan', 'violet', 'amber', 'green', 'red', 'blue']);
@@ -78,8 +83,9 @@
     }
     return items;
   }
-  function displayOf(value) {
-    if (!value || typeof value !== 'object' || !SLOTS.includes(value.slot) || !KINDS.has(value.kind)) return null;
+  function displayOf(value, big = false) {
+    if (!value || typeof value !== 'object' || !KINDS.has(value.kind)) return null;
+    if (big ? value.slot !== BIG : !SLOTS.includes(value.slot)) return null;
     const display = {slot: value.slot, kind: value.kind, title: text(value.title, 48), note: text(value.note, 70),
       unit: text(value.unit, 10), tone: tone(value.tone), live: value.live !== false};
     switch (value.kind) {
@@ -182,9 +188,24 @@
       const display = displayOf(entry);
       if (display && !displays.has(display.slot)) displays.set(display.slot, display);
     }
-    return {revision: value.revision, open: value.open === true, mode: value.mode === 'cinema' ? 'cinema' : 'talk',
-      title: text(value.title, 140), focus: SLOTS.includes(value.focus) ? value.focus : null,
-      caption: text(value.caption, 260), displays, board: boardOf(value.board), screen: screenOf(value.screen)};
+    // What still waits for the voice, in the order it will appear. An entry that cannot be read keeps its place
+    // (null), so that the count Android releases always means the same entries.
+    const queue = [];
+    for (const entry of Array.isArray(value.queue) ? value.queue.slice(0, 8) : []) {
+      if (entry?.slot === BOARD) {const board = boardOf(entry.board); queue.push(board ? {slot: BOARD, board} : null);}
+      else {const display = displayOf(entry, entry?.slot === BIG); queue.push(display ? {slot: display.slot, display} : null);}
+    }
+    return {revision: value.revision, open: value.open === true, cinema: value.mode === 'cinema',
+      title: text(value.title, 140), focus: focusOf(value.focus),
+      caption: text(value.caption, 260), displays, board: boardOf(value.board), big: displayOf(value.big, true),
+      screen: screenOf(value.screen), shown: Number.isSafeInteger(value.shown) && value.shown >= 0 ? value.shown : 0, queue};
+  }
+  const focusOf = value => SLOTS.includes(value) || value === BIG ? value : null;
+  /** One waiting entry becomes visible. Same rule as on Android: the large screen stands in place of D1 and D2. */
+  function reveal(state, entry) {
+    if (entry.slot === BOARD) state.board = entry.board;
+    else if (entry.slot === BIG) state.big = entry.display;
+    else {state.displays.set(entry.slot, entry.display); if (entry.slot === 'D1' || entry.slot === 'D2') state.big = null;}
   }
   function screenOf(value) {
     if (!value || typeof value !== 'object') return null;
@@ -374,6 +395,7 @@
   let current = null, ambient = null, override = null, androidOpen = false, zoom = null, liveFocus = undefined, liveCaption = undefined;
   let typing = false;
   const signatures = new Map(), boardSignatures = [];
+  let bigSignature = '';
   let beamFrame = 0, layoutFrame = 0;
 
   function build() {
@@ -421,7 +443,14 @@
       slots.set(name, {slot, pane, title, body, note});
     }
     const screen = el('div', 'holo-screen'), screenBox = el('div'), screenNote = el('span', 'holo-screen-note');
-    screenBox.appendChild(screenNote); screen.appendChild(screenBox);
+    screenBox.appendChild(screenNote);
+    // The large screen for one display; it shares the place of the video screen.
+    const big = el('article', 'holo-pane holo-big'), bigHead = el('div', 'holo-head'), bigTitle = el('span', 'holo-title');
+    bigHead.append(el('span', 'holo-tag', 'GROSSBILD'), bigTitle, el('i', 'holo-led'));
+    const bigBody = el('div', 'holo-body'), bigFoot = el('div', 'holo-foot'), bigNote = el('span');
+    bigFoot.append(bigNote, el('i'));
+    big.append(bigHead, bigBody, bigFoot, el('i', 'holo-scan'));
+    screen.append(screenBox, big);
 
     const caption = el('div', 'holo-caption'), eq = el('span', 'holo-eq'), captionText = el('div', 'holo-caption-text');
     for (let index = 0; index < 5; index++) eq.appendChild(el('i'));
@@ -449,7 +478,7 @@
     root.append(back, beams, hud, ...[...slots.values()].map(entry => entry.slot), screen, caption, board, dock);
     stage.insertBefore(root, stage.firstChild);
     parts = {slots, topic, chip, clock, caption, captionText, board, boardTitle, boardCount, boardLines, beam, cone, lineA, lineB, lineC,
-      fill, stroke, stop, screen, screenBox, screenNote};
+      fill, stroke, stop, screen, screenBox, screenNote, big, bigTitle, bigBody, bigNote};
     tick();
 
     // The way in, shown in the normal stage next to the room's headline.
@@ -536,14 +565,36 @@
     const set = (name, value) => stage.style.setProperty(name, Math.round(value) + 'px');
     set('--holo-orb-w', orbWidth); set('--holo-orb-h', orbHeight); set('--holo-orb-top', top);
     set('--holo-av-w', avatarWidth); set('--holo-av-h', avatarHeight); set('--holo-av-top', top + (orbHeight - avatarHeight) * .62);
+    fitBig();
     placeBeam();
     reportScreen();
   }
+  /**
+   * The large screen shows the same drawing as a display, enlarged as a whole so that it fills the screen: first by
+   * the width, then – if it would be too tall – by the height. Measured once per change of content or size.
+   */
+  function fitBig() {
+    const content = parts.bigBody.firstElementChild;
+    if (!content || stage.dataset.holoMode !== 'big') return;
+    const width = parts.bigBody.clientWidth, height = parts.bigBody.clientHeight;
+    if (width < 40 || height < 40) return;
+    const fills = parts.bigBody.dataset.fill === 'true';
+    let scale = Math.max(1, Math.min(3, width / 420));
+    content.style.zoom = String(Math.round(scale * 100) / 100);
+    if (!fills) {
+      const tall = content.getBoundingClientRect().height;
+      if (tall > height && tall > 0) {
+        scale = Math.max(1, scale * height / tall * .97);
+        content.style.zoom = String(Math.round(scale * 100) / 100);
+      }
+    }
+  }
   function placeBeam() {
     const focus = effectiveFocus();
-    const target = focus ? parts.slots.get(focus) : null;
+    const onBig = focus === BIG && stage.dataset.holoMode === 'big';
+    const target = onBig ? {pane: parts.big} : focus ? parts.slots.get(focus) : null;
     const system = stage.querySelector('.presence-system');
-    if (!target || !system || target.slot.dataset.live !== 'true' || (zoom && zoom !== focus)) {
+    if (!target || !system || (!onBig && (target.slot.dataset.live !== 'true' || (zoom && zoom !== focus)))) {
       parts.beam.dataset.on = 'false'; return;
     }
     const base = stage.getBoundingClientRect(), cell = system.getBoundingClientRect(), pane = target.pane.getBoundingClientRect();
@@ -552,7 +603,9 @@
     const narrow = window.innerWidth < 700;
     const centerX = orb.left + orb.width / 2 - base.left, centerY = orb.top + orb.height * .44 - base.top;
     let ax, ay, bx, by;
-    if (narrow) {            // displays below the head: the beam lands on the top edge
+    if (onBig) {             // the large screen above the head: the beam lands on its lower edge
+      ax = pane.left + pane.width * .36 - base.left; bx = pane.right - pane.width * .36 - base.left; ay = by = pane.bottom - base.top - 3;
+    } else if (narrow) {     // displays below the head: the beam lands on the top edge
       ax = pane.left + pane.width * .2 - base.left; bx = pane.right - pane.width * .2 - base.left; ay = by = pane.top - base.top + 3;
     } else {                 // displays beside the head: the beam lands on the inner edge
       const left = pane.left + pane.width / 2 < cell.left + cell.width / 2;
@@ -635,12 +688,15 @@
       const live = !!display && display.live;
       part.slot.dataset.live = String(live);
       if (live && (!wasLive || given.has(name))) restart(part.slot, 'enter');
-      // Bars and rings grow from zero: the value is applied one frame after the element exists.
-      if (live) for (const node of part.body.querySelectorAll('.holo-bar-fill,.holo-ring .value')) {
-        const value = node.style.getPropertyValue('--v');
-        node.style.setProperty('--v', '0');
-        requestAnimationFrame(() => requestAnimationFrame(() => node.style.setProperty('--v', value)));
-      }
+      if (live) grow(part.body);
+    }
+  }
+  /** Bars and rings grow from zero: the value is applied one frame after the element exists. */
+  function grow(body) {
+    for (const node of body.querySelectorAll('.holo-bar-fill,.holo-ring .value')) {
+      const value = node.style.getPropertyValue('--v');
+      node.style.setProperty('--v', '0');
+      requestAnimationFrame(() => requestAnimationFrame(() => node.style.setProperty('--v', value)));
     }
   }
   function renderBoard() {
@@ -675,6 +731,7 @@
       lines: steps.map(step => ({text: step.label, state: step.state, kind: 'point'}))};
   }
   const effectiveFocus = () => liveFocus !== undefined ? liveFocus : current?.focus ?? null;
+  const modeOf = state => state?.cinema ? 'cinema' : state?.big ? 'big' : 'talk';
   function renderFocus() {
     const focus = effectiveFocus();
     if (focus) root.dataset.focus = focus; else delete root.dataset.focus;
@@ -695,12 +752,25 @@
     if (parts.topic.textContent !== topic) parts.topic.textContent = topic;
   }
   function renderScreen() {
-    const mode = current?.mode === 'cinema' ? 'cinema' : 'talk';
+    const mode = modeOf(current);
     if (stage.dataset.holoMode !== mode) {stage.dataset.holoMode = mode; scheduleLayout();}
     const screen = current?.screen;
     parts.screenNote.textContent = screen?.note ?? '';
     parts.screenBox.style.backgroundImage = screen?.thumb ? `url("${screen.thumb}")` : '';
     parts.screen.dataset.state = screen?.state ?? 'READY';
+    const big = mode === 'big' ? current.big : null, signature = big ? JSON.stringify(big) : '';
+    if (signature === bigSignature) return;
+    bigSignature = signature;
+    if (!big) {parts.bigBody.replaceChildren(); return;}
+    parts.bigBody.replaceChildren(drawBody(big));
+    parts.bigBody.dataset.fill = String(['line', 'video', 'image'].includes(big.kind));
+    parts.bigTitle.textContent = big.title || 'Großbild';
+    parts.bigNote.textContent = big.note || (big.unit && (big.kind === 'bars' || big.kind === 'line') ? 'Einheit: ' + big.unit : '');
+    if (big.tone) parts.big.dataset.tone = big.tone; else delete parts.big.dataset.tone;
+    parts.big.setAttribute('aria-label', 'Großbild' + (big.title ? ' · ' + big.title : ''));
+    restart(parts.big, 'enter');
+    grow(parts.bigBody);
+    scheduleLayout();
   }
 
   /* ---------- Neigung des Geräts: leichte räumliche Verschiebung ---------- */
@@ -763,11 +833,23 @@
     syncTilt();
     scheduleLayout();
   }
-  /** A light cue while the answer is spoken: which display is meant right now and the sentence being said. */
+  /**
+   * A light cue while the answer is spoken: which display is meant right now, the sentence being said, and how many
+   * of the answer's displays the voice has reached. Waiting displays up to that count appear in this very call.
+   */
   function live(packet) {
     if (!mounted || !packet || typeof packet !== 'object' || !current || packet.revision !== current.revision) return;
-    if ('focus' in packet) liveFocus = SLOTS.includes(packet.focus) ? packet.focus : null;
+    if ('focus' in packet) liveFocus = focusOf(packet.focus);
     if ('caption' in packet) liveCaption = text(packet.caption, 260);
+    if (Number.isSafeInteger(packet.shown) && packet.shown > current.shown && current.queue.length) {
+      let changed = false;
+      while (current.shown < packet.shown && current.queue.length) {
+        const entry = current.queue.shift();
+        current.shown++;
+        if (entry) {reveal(current, entry); changed = true;}
+      }
+      if (changed) {renderScreen(); renderDisplays(); renderBoard();}
+    }
     renderFocus();
   }
   /** The measured mouth opening of the voice (0…1), null when nothing is spoken. */
@@ -777,8 +859,11 @@
     stage.style.setProperty('--holo-voice', value.toFixed(2));
   }
   function reset() {
-    current = null; liveFocus = undefined; liveCaption = undefined; signatures.clear(); boardSignatures.length = 0;
-    if (parts) {parts.boardLines.replaceChildren(); for (const part of parts.slots.values()) part.body.replaceChildren();}
+    current = null; liveFocus = undefined; liveCaption = undefined; signatures.clear(); boardSignatures.length = 0; bigSignature = '';
+    if (parts) {
+      parts.boardLines.replaceChildren(); parts.bigBody.replaceChildren();
+      for (const part of parts.slots.values()) part.body.replaceChildren();
+    }
   }
   window.ContinuumHolo = Object.freeze({mount, apply, live, voice, reset, isOpen, holoOf});
 })();
