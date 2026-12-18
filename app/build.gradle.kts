@@ -273,6 +273,22 @@ android {
         for (buildType in listOf("debug", "release"))
             sourceSets.getByName(buildType).manifest.srcFile("src/notificationAccess/AndroidManifest.xml")
     }
+    // Full edition (Vollversion) of the owner: call, call-log and SMS permissions of the phone lane plus the notification
+    // listener (app/src/vollversion). Play Protect blocks such an APK outside adb and Google Play accepts none of it, so
+    // only the owner's own build sets -PcontinuumVollversion=true; the published customer build never does. The app
+    // reads its edition from the installed manifest. A source set has one manifest file: the overlay brings the
+    // listener itself, so it is never combined with continuumNotificationAccess. Signing switches are not touched.
+    val continuumVollversionText = providers.gradleProperty("continuumVollversion").orNull
+    require(continuumVollversionText == null || continuumVollversionText in setOf("true", "false")) {
+        "continuumVollversion must be true or false."
+    }
+    require(continuumVollversionText != "true" || providers.gradleProperty("continuumNotificationAccess").orNull != "true") {
+        "continuumVollversion already contains the notification listener; set only one of the two switches."
+    }
+    if (continuumVollversionText == "true") {
+        for (buildType in listOf("debug", "release"))
+            sourceSets.getByName(buildType).manifest.srcFile("src/vollversion/AndroidManifest.xml")
+    }
 
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17

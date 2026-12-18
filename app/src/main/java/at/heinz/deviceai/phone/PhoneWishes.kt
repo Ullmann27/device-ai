@@ -13,6 +13,15 @@ sealed interface PhoneWish {
     data class CallControl(val command: PhoneCallCommand) : PhoneWish
 
     /**
+     * „Wähl 0660 1234567“, „Wähl die Nummer von Anna“: exactly one of [name] (the contacts decide who that is) and
+     * [number] (already checked) is set. Whether this opens the dialer or places the call after a question is decided
+     * by the edition, not by the words. `toString()` is redacted.
+     */
+    class Dial internal constructor(val name: String?, val number: PhoneNumber?) : PhoneWish {
+        override fun toString(): String = "Dial(recipient=" + (if (name != null) "name" else "number") + ")"
+    }
+
+    /**
      * An order to write an SMS. At most one of [name], [number] and [unsplit] is set:
      *  - [name]: the recipient as the owner said it („Anna“, „meinem Vater“); the contacts decide who that is.
      *  - [number]: a number he dictated, already checked.
@@ -36,15 +45,18 @@ sealed interface PhoneWish {
 }
 
 /**
- * Recognises a spoken or typed phone order in German. Pure: it reads the words, nothing else. It is not hooked into
- * any lane by itself; the switch in front of the model belongs to the coordinator.
+ * Recognises a spoken or typed phone order in German. Pure: it reads the words, nothing else. [OwnerPhoneLane] asks it
+ * in the area switch before the model; what the order then does is decided there.
  *
  * Fail closed. It accepts ONLY
  *  - the call log („Zeig mir die verpassten Anrufe“, „Wer hat angerufen?“, „Wen habe ich zuletzt angerufen?“),
  *  - reading SMS („Lies mir die neuen SMS vor“, „Habe ich neue SMS?“),
  *  - writing an SMS – an imperative to write or send in front and the word „SMS“ in the order itself
  *    („Schreib Anna eine SMS: Komme später“, „Schick eine SMS an 0660 1234567, dass ich später komme“),
- *  - answering or ending a call, as the whole utterance („Geh ran“, „Leg auf“).
+ *  - answering or ending a call, as the whole utterance („Geh ran“, „Leg auf“),
+ *  - dialling a number, as the whole utterance („Wähl 0660 1234567“, „Wähle die Nummer von Anna“). A number of fewer
+ *    than seven digits only with the word „Nummer“ („Wähl die Nummer 112“): „Wähl die 101“ may mean a TV channel.
+ *    „Wähl Anna“ alone is not taken – „wählen“ is also choosing.
  * For the fixed forms the WHOLE utterance must fit; one word more – a time, a sender, a negation – means: not a
  * phone order, the other lanes keep their turn. Nothing is guessed from a part of a sentence.
  *
@@ -140,7 +152,44 @@ object PhoneWishes {
         if (said.length < 3 || !PhoneText.visibleLine(said)) return null
         val text = OwnerAppLookupIntent.stripAddress(said, assistantName).replace(leadCourtesy, "").trim()
         if (text.isEmpty()) return null
-        return fixed(text) ?: write(text)
+        return fixed(text) ?: dial(text) ?: write(text)
+    }
+
+    /**
+     * The owner's answer to „An wen soll die SMS gehen?“: a checked number or a name that passes the same rules as a
+     * recipient in an order. Null for anything else – a question, a negation, a plain yes or no, an order.
+     */
+    fun recipientAnswer(said: String?, assistantName: String? = null): Pair<String?, PhoneNumber?>? {
+        if (said == null || said.length > MAX_FIXED) return null
+        val text = OwnerAppLookupIntent.stripAddress(said.trim(), assistantName).trim().trimEnd('.', '!', ' ').trim()
+        if (text.isEmpty() || text.endsWith('?') || !PhoneText.visibleLine(text) || negation.containsMatchIn(text)) return null
+        if (text.lowercase(Locale.GERMAN).split(whitespace).any { it.trim(',') in notAnAnswer }) return null
+        return recipient(text)
+    }
+
+    private val notAnAnswer = setOf("ja", "jo", "nein", "nö", "ok", "okay", "danke", "egal", "niemand", "niemandem",
+        "keiner", "keinem", "abbrechen", "stopp", "stop", "schreib", "schreibe", "schick", "schicke", "sende", "ruf",
+        "rufe", "wähl", "wähle", "zeig", "zeige", "lies", "öffne", "spiel", "mach")
+
+    private const val DIAL_VERB = "(?:wähl|wähle|waehl|waehle)"
+    /** Group 1: the word „Nummer“ (decides about short numbers), group 2: the number as said. */
+    private val dialNumber = Regex("(?iu)^$DIAL_VERB\\s+$PARTICLES(?:(?:die|diese)\\s+)?(nummer\\s+)?([+0-9][0-9 ()/.\\-]{1,38})$")
+    private val dialName = Regex("(?iu)^$DIAL_VERB\\s+$PARTICLES(?:die\\s+)?nummer\\s+von\\s+(.+)$")
+    private val trailingCourtesy = Regex("(?iu)\\s+bitte$")
+
+    private fun dial(text: String): PhoneWish? {
+        // A question („Wählst du …?“, „Wähl 0660 …?“) is no order to dial.
+        if (text.length > MAX_FIXED || text.trimEnd().endsWith('?')) return null
+        val plain = text.trim().trimEnd('.', '!', ' ').replace(whitespace, " ").replace(trailingCourtesy, "")
+        dialNumber.matchEntire(plain)?.let { match ->
+            val number = (PhoneNumbers.parse(match.groupValues[2].trim()) as? PhoneNumberResult.Valid)?.number ?: return null
+            if (number.kind == PhoneNumberKind.SHORT && match.groupValues[1].isEmpty()) return null
+            return PhoneWish.Dial(null, number)
+        }
+        val tail = dialName.matchEntire(plain)?.groupValues?.get(1) ?: return null
+        if (negation.containsMatchIn(tail)) return null
+        val recipient = recipient(tail) ?: return null
+        return PhoneWish.Dial(recipient.first, recipient.second)
     }
 
     private fun fixed(text: String): PhoneWish? {

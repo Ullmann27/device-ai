@@ -231,6 +231,71 @@ class PhoneWishesTest {
         assertNull(OwnerSendIntentParser.parse(short))
     }
 
+    private fun dial(sentence: String): PhoneWish.Dial =
+        PhoneWishes.parse(sentence) as? PhoneWish.Dial ?: error("no dial order: $sentence -> " + PhoneWishes.parse(sentence))
+
+    private val dialSentences = listOf("Wähl 0660 1234567", "Wähle bitte +43 660 1234567.", "Waehl mal die Nummer 0660/1234567 bitte",
+        "Wähl die Nummer 112", "Wähl die Nummer von Anna", "Wähle bitte die Nummer von meinem Vater")
+
+    @Test fun dialingANumberIsTheWholeUtteranceOrNothing() {
+        assertEquals("06601234567", dial("Wähl 0660 1234567").number?.dial)
+        assertEquals("+436601234567", dial("Wähle bitte +43 660 1234567.").number?.dial)
+        assertEquals("06601234567", dial("Waehl mal die Nummer 0660/1234567 bitte").number?.dial)
+        // A short number only with the word „Nummer“: „Wähl die 101“ may mean a TV channel.
+        assertEquals("112", dial("Wähl die Nummer 112").number?.dial)
+        assertEquals("Anna", dial("Wähl die Nummer von Anna").name)
+        assertEquals("meinem Vater", dial("Wähle bitte die Nummer von meinem Vater").name)
+        assertEquals("06601234567", dial("Wähl die Nummer von 0660 1234567").number?.dial)
+        assertEquals("Anna", dial("Jarvis, wähl die Nummer von Anna").name)
+        for (sentence in dialSentences) {
+            val wish = dial(sentence)
+            assertTrue(sentence, (wish.name == null) != (wish.number == null))
+        }
+        for (sentence in listOf("Wähl 112", "Wähl die 101", "Wähl Anna", "Wähl den zweiten", "Wähl 0660 1234567?",
+            "Wählst du 0660 1234567", "Wähl die Nummer von Anna nicht", "Wähl nicht 0660 1234567", "Wähl die Nummer *21#",
+            "Wähl 0660 1234567 und sag hallo", "Wähl die Nummer von mir", "Wähl die Nummer von Anna und Ben",
+            "Wähl eine Farbe", "Wähl das zweite Lied", "Wähl die Nummer", "Wähl die Nummer von", "Wähl die Nummer 0660 12*34",
+            "Wähl die Nummer von Anna, wenn sie Zeit hat", "Wähl " + "1".repeat(16), "Wähle Option 2", "Wähl Kanal 4"))
+            assertNull(sentence, PhoneWishes.parse(sentence))
+        assertEquals("Dial(recipient=name)", dial("Wähl die Nummer von Anna").toString())
+        assertEquals("Dial(recipient=number)", dial("Wähl 0660 1234567").toString())
+    }
+
+    @Test fun theDialSentencesBelongToNoOtherLane() {
+        for (sentence in dialSentences) {
+            assertNull(sentence, OwnerSendIntentParser.parse(sentence))
+            assertNull(sentence, ContinuumBriefingCommands.parse(sentence))
+            assertEquals(sentence, OwnerComputerIntentParser.Result.NotComputerCommand, OwnerComputerIntentParser.parse(sentence))
+        }
+    }
+
+    /**
+     * The neighbour areas' own recognizers, seen from the phone's side: none of them takes a phone order. The mission
+     * planner runs before the area switch, so a sentence it took would never reach the phone lane.
+     */
+    @Test fun theNeighbourAreasRecognizersDoNotTakeThePhoneSentences() {
+        val mine = callLogSentences.keys + smsReadSentences.keys + answerSentences + endSentences + writeSentences + dialSentences
+        for (sentence in mine) {
+            assertNull(sentence, at.heinz.deviceai.smarthome.HomeCommandParser.parse(sentence))
+            assertNull(sentence, at.heinz.deviceai.media.hub.MediaWishes.parse(sentence))
+            assertNull(sentence, at.heinz.deviceai.avatar.stagecraft.FigureWishes.parse(sentence))
+            assertNull(sentence, at.heinz.deviceai.worldview.WorldQuestions.parse(sentence))
+            assertNull(sentence, at.heinz.deviceai.cognitive.OwnerMissionPlanner.plan(sentence))
+        }
+    }
+
+    @Test fun theAnswerToWhoGetsTheSmsIsANameOrANumberAndNothingElse() {
+        assertEquals("Anna" to null, PhoneWishes.recipientAnswer("Anna"))
+        assertEquals("Anna Beispiel" to null, PhoneWishes.recipientAnswer("An Anna Beispiel."))
+        assertEquals("meinem Vater" to null, PhoneWishes.recipientAnswer("meinem Vater"))
+        assertEquals("Anna" to null, PhoneWishes.recipientAnswer("Jarvis, Anna"))
+        assertEquals("06601234567", PhoneWishes.recipientAnswer("0660 1234567")?.second?.dial)
+        for (answer in listOf(null, "", "Ja", "Nein", "Ok", "Niemandem", "Egal", "Abbrechen", "Wie wird das Wetter?", "Anna?",
+            "Schreib Anna", "Nicht Anna", "Keinem", "Anna und Ben", "mir", "*21#", "Anna\u202e", "A".repeat(81),
+            "Ruf Anna an", "Zeig mir die Anrufliste"))
+            assertNull(answer, PhoneWishes.recipientAnswer(answer))
+    }
+
     @Test fun hostileAndOversizedInputIsNoOrder() {
         assertNull(PhoneWishes.parse(null))
         for (input in listOf("", " ", "a", "ab", "\n\n\n", "Leg\nauf", "Leg\tauf", "Leg auf\u0000", "Leg auf\u202e", "\u202eLeg auf",

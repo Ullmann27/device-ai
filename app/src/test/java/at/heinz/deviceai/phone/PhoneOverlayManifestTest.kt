@@ -11,7 +11,8 @@ import javax.xml.parsers.DocumentBuilderFactory
 /**
  * Keeps the manifest overlay of the full edition and the ability table in step, and the published build free of all
  * of it. It reads the files as text and as XML; it does NOT merge manifests and proves nothing about what a build
- * with the overlay contains – no build wires the overlay in yet.
+ * with the overlay contains. The overlay is merged into debug and release only with -PcontinuumVollversion=true
+ * (app/build.gradle.kts; pinned in NormalInstallManifestTest).
  */
 class PhoneOverlayManifestTest {
     private val android = "http://schemas.android.com/apk/res/android"
@@ -72,6 +73,16 @@ class PhoneOverlayManifestTest {
         assertFalse(names(main, "service").any { it.endsWith("ContinuumNotificationListener") })
         // Every ability of the customer edition works with what the published build declares today: nothing.
         for (ability in PhoneAbilities.available(PhoneEdition.CUSTOMER)) assertTrue(ability.name, ability.permissions.isEmpty())
+    }
+
+    @Test fun theOverlayIsWiredForBothBuildTypesOnlyBehindItsSwitch() {
+        val build = file("build.gradle.kts").readText()
+        val switch = build.indexOf("if (continuumVollversionText == \"true\")")
+        assertTrue(switch > 0)
+        val wired = build.substring(switch, build.indexOf('}', switch))
+        assertTrue(wired, wired.contains("listOf(\"debug\", \"release\")"))
+        assertTrue(wired, wired.contains("manifest.srcFile(\"$overlay\")"))
+        assertEquals(1, Regex(Regex.escape("src/vollversion/AndroidManifest.xml")).findAll(build).count())
     }
 
     @Test fun anInstallationWithExactlyTheOverlayIsTheFullEdition() {
