@@ -15,6 +15,7 @@ import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.ZoneId
+import java.time.ZoneOffset
 
 /**
  * The lane of the area waechter (§ 12.7 of the specification) with a host, a book and a calendar without Android.
@@ -86,7 +87,8 @@ class OwnerDueLaneTest {
         assertEquals(DueText.CALENDAR_OPEN + " " + DueText.G7, host.replies[2])
         val draft = calendar.opened.single()
         assertTrue(draft.allDay)
-        val begin = LocalDate.of(2027, 1, 4).atStartOfDay(vienna)
+        // All-day: midnight UTC, the calendar's convention (technical cross-check; local midnight is the day before in UTC).
+        val begin = LocalDate.of(2027, 1, 4).atStartOfDay(ZoneOffset.UTC)
         assertEquals(begin.toInstant().toEpochMilli(), draft.beginMillis)
         assertEquals(begin.plusDays(1).toInstant().toEpochMilli(), draft.endMillis)
         assertEquals("Frist (Rekurs) – letzter Tag", draft.title)
@@ -111,7 +113,7 @@ class OwnerDueLaneTest {
         val second = calendar.opened[1]
         assertEquals("Vorfrist (Rekurs) – letzter Tag 04.01.", second.title)
         assertEquals(entry.marker + "-V", second.marker)
-        assertEquals(LocalDate.of(2026, 12, 28).atStartOfDay(vienna).toInstant().toEpochMilli(), second.beginMillis)
+        assertEquals(LocalDate.of(2026, 12, 28).atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli(), second.beginMillis)
         assertTrue(say("gespeichert"))
         assertEquals(entry.marker + "-V" to LocalDate.of(2026, 12, 28), calendar.looked[1])
         assertEquals("Steht drin: Montag, 28. Dezember, ganztägig.", host.replies.last())
@@ -541,7 +543,7 @@ class OwnerDueLaneTest {
         val first = calendar.opened.single()
         assertTrue(first.title, first.title.contains("Müll") && !first.title.contains("jeden"))
         assertTrue(first.allDay)
-        assertEquals(LocalDate.of(2026, 12, 21).atStartOfDay(vienna).toInstant().toEpochMilli(), first.beginMillis)
+        assertEquals(LocalDate.of(2026, 12, 21).atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli(), first.beginMillis)
         assertEquals(DueText.RECURRING_OPEN, host.replies.last())
         assertTrue(say("Erinnere mich alle 30 Minuten ans Trinken"))
         assertEquals(DueText.RECURRING_SHORT, host.replies.last())

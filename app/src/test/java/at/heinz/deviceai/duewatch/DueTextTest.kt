@@ -20,6 +20,7 @@ import org.junit.Test
 import java.time.LocalDate
 import java.time.LocalTime
 import java.time.ZoneId
+import java.time.ZoneOffset
 
 /** Sentences and displays of § 8 and § 10; made-up entries only. */
 class DueTextTest {
@@ -183,8 +184,9 @@ class DueTextTest {
         assertEquals("Vorfrist (Rekurs) – letzter Tag 04.01.", DueText.vorfristTitle(entryOf(r)))
         val draft = DueCalendar.draft(entryOf(r), vienna)
         assertTrue(draft.allDay)
-        assertEquals(LocalDate.of(2027, 1, 4).atStartOfDay(vienna).toInstant().toEpochMilli(), draft.beginMillis)
-        assertEquals(LocalDate.of(2027, 1, 5).atStartOfDay(vienna).toInstant().toEpochMilli(), draft.endMillis)
+        // All-day: midnight UTC to midnight UTC (the calendar's convention for all-day entries).
+        assertEquals(LocalDate.of(2027, 1, 4).atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli(), draft.beginMillis)
+        assertEquals(LocalDate.of(2027, 1, 5).atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli(), draft.endMillis)
         assertEquals("CF-K7Q2MX", draft.marker)
         for (text in listOf(draft.description, DueCalendar.draft(entryOf(r), vienna, vorfrist = true).description)) {
             assertTrue(text.contains("keine Rechtsberatung"))
@@ -194,7 +196,7 @@ class DueTextTest {
         assertTrue(DueCalendar.carries(draft.description, "CF-K7Q2MX"))
         val vorfrist = DueCalendar.draft(entryOf(r), vienna, vorfrist = true)
         assertEquals("CF-K7Q2MX-V", vorfrist.marker)
-        assertEquals(LocalDate.of(2026, 12, 28).atStartOfDay(vienna).toInstant().toEpochMilli(), vorfrist.beginMillis)
+        assertEquals(LocalDate.of(2026, 12, 28).atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli(), vorfrist.beginMillis)
         assertFalse(DueCalendar.carries(vorfrist.description, "CF-K7Q2MX"))
         assertTrue(DueCalendar.carries(vorfrist.description, "CF-K7Q2MX-V"))
         // A plan with a time is a 15-minute appointment in its own words.

@@ -12,7 +12,10 @@ import org.junit.Test
 import java.time.Clock
 import java.time.Instant
 import java.time.LocalDate
+import java.time.LocalDateTime
+import java.time.LocalTime
 import java.time.ZoneId
+import java.time.ZoneOffset
 
 /**
  * The technical cross-check of the area waechter: sentences that are no order of this area (negations, conditions,
@@ -195,5 +198,29 @@ class DueTechReviewTest {
         assertEquals(emptyList<String>(), context.modelContext.sessionEvidence(inner.sessionId).orEmpty())
         // The owner's own line in the chat still shows what he said.
         assertEquals(sentences, inner.accepted)
+    }
+
+    // ---------------------------------------------------------------------------------------------------------------
+    // (d) The calendar's all-day proposal: midnight UTC, the convention of the calendar for all-day entries.
+
+    @Test fun anAllDayProposalBeginsAtMidnightUtcATimedOneAtLocalTime() {
+        val winter = DueEntry(id = "frst01", kind = DueKind.DEADLINE, title = "Rekurs", due = LocalDate.of(2027, 1, 4),
+            vorfrist = LocalDate.of(2026, 12, 28))
+        val summer = winter.copy(id = "frst02", due = LocalDate.of(2027, 7, 15), vorfrist = LocalDate.of(2027, 7, 8))
+        for (entry in listOf(winter, summer)) {
+            val draft = DueCalendar.draft(entry, vienna)
+            assertTrue(draft.allDay)
+            assertEquals(entry.due.atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli(), draft.beginMillis)
+            assertEquals(entry.due.plusDays(1).atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli(), draft.endMillis)
+            val early = DueCalendar.draft(entry, vienna, vorfrist = true)
+            assertEquals(entry.vorfrist!!.atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli(), early.beginMillis)
+        }
+        val first = DueCalendar.firstOfRecurring("den Müll", LocalDate.of(2026, 12, 21), null, vienna)
+        assertEquals(LocalDate.of(2026, 12, 21).atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli(), first.beginMillis)
+        // With a time: the owner's local time.
+        val timed = DueCalendar.draft(DueEntry(id = "plan01", kind = DueKind.PLAN, title = "Anruf", due = LocalDate.of(2026, 12, 19),
+            time = LocalTime.of(9, 0)), vienna)
+        assertFalse(timed.allDay)
+        assertEquals(LocalDateTime.of(2026, 12, 19, 9, 0).atZone(vienna).toInstant().toEpochMilli(), timed.beginMillis)
     }
 }

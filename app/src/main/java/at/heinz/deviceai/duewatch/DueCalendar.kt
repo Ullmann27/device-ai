@@ -2,6 +2,7 @@ package at.heinz.deviceai.duewatch
 
 import java.time.LocalDate
 import java.time.ZoneId
+import java.time.ZoneOffset
 
 /**
  * A proposal for the calendar's own editor. The app writes nothing into the calendar: the owner saves the entry there
@@ -38,8 +39,11 @@ internal object DueCalendar {
     fun vorfristMarker(entry: DueEntry): String = entry.marker + "-V"
 
     /**
-     * The proposal for [entry]: a deadline (and a plan without a time) is all-day on its day, beginning at 00:00 in
-     * [zone]; a plan with a time is a 15-minute appointment. [vorfrist]: the Vorfrist entry of a deadline instead.
+     * The proposal for [entry]: a deadline (and a plan without a time) is all-day on its day, from midnight UTC to the
+     * next midnight UTC – the calendar's own convention for all-day entries (CalendarContract.Events: an all-day event
+     * lies on UTC midnight boundaries; the editor reads its begin as a UTC date, and [AndroidDueCalendar] reads it back
+     * the same way). Local midnight would land on the day before east of UTC. A plan with a time is a 15-minute
+     * appointment at that time in [zone]. [vorfrist]: the Vorfrist entry of a deadline instead.
      */
     fun draft(entry: DueEntry, zone: ZoneId, vorfrist: Boolean = false): CalendarDraft {
         val day = if (vorfrist) entry.vorfrist ?: entry.due else entry.due
@@ -48,7 +52,7 @@ internal object DueCalendar {
         val description = DueText.calendarDescription(entry, marker)
         val time = if (entry.kind == DueKind.PLAN && !vorfrist) entry.time else null
         return if (time == null) {
-            val begin = day.atStartOfDay(zone)
+            val begin = day.atStartOfDay(ZoneOffset.UTC)
             CalendarDraft(title, description, begin.toInstant().toEpochMilli(), begin.plusDays(1).toInstant().toEpochMilli(),
                 allDay = true, marker = marker)
         } else {
@@ -58,12 +62,12 @@ internal object DueCalendar {
         }
     }
 
-    /** A recurring reminder's first appointment: the owner's words; the repetition is set in the calendar. */
+    /** A recurring reminder's first appointment: the owner's words; the repetition is set in the calendar. All-day as [draft]. */
     fun firstOfRecurring(what: String, day: LocalDate, time: java.time.LocalTime?, zone: ZoneId): CalendarDraft {
         val title = DueText.sanitize(what).take(80)
         val description = "Vorgeschlagen von Continuum. Die Wiederholung stellst du hier im Kalender ein."
         return if (time == null) {
-            val begin = day.atStartOfDay(zone)
+            val begin = day.atStartOfDay(ZoneOffset.UTC)
             CalendarDraft(title, description, begin.toInstant().toEpochMilli(), begin.plusDays(1).toInstant().toEpochMilli(),
                 allDay = true, marker = "")
         } else {
