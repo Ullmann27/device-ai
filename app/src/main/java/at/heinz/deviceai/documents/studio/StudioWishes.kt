@@ -204,6 +204,8 @@ internal object StudioWishes {
     /** „über das Auto“, „über das Haus“: the owner's own car or home, which other areas know – not an essay. */
     private val FOREIGN_THING = Regex("(?iu)^(?:das|dem|den|die)\\s+(?:auto|fahrzeug|wagen|handy|telefon|haus|zuhause|" +
         "wohnung|fernseher|tv|licht|heizung)$")
+    /** „von einem Sonnenuntergang“, „einer Katze“: one thing named with an indefinite article – a picture, no values. */
+    private val A_THING = Regex("(?iu)^(?:von\\s+)?(?:einem|einer|eines)$END\\s*\\S.*$")
     /** The events of a day the model on the device cannot know. */
     private val FOREIGN_TIME = Regex("(?iu)(?<![\\p{L}\\p{N}])(?:heute|gestern|morgen|vorgestern|übermorgen|uebermorgen|" +
         "(?:diese|dieser|diesen|letzte|letzten|nächste|nächsten|naechste|naechsten|kommende|kommenden)\\s+woche)$END")
@@ -397,6 +399,9 @@ internal object StudioWishes {
                 // No numbers, but a topic of another area or one with numbers in it: not a list to ask for.
                 return null
             }
+            // „eine Grafik von einem Sonnenuntergang“, „ein Schaubild von einer Katze“: the picture of a thing, not values
+            // to ask for – that stays with the drawing and the model.
+            if (split.data == null && A_THING.matches(headText)) return null
             title = title(named) ?: title
         }
         return StudioWish.Figures(target.chart, target.table, split.data, title, template, show = order.verb == Verb.SHOW,
