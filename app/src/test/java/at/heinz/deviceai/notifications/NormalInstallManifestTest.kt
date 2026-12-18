@@ -50,7 +50,31 @@ class NormalInstallManifestTest {
             "android.permission.MANAGE_EXTERNAL_STORAGE",
             // Added deliberately for the daily briefing (19.11.2026), see readCalendarIsTheOnlyPermissionAddedForTheBriefing.
             "android.permission.READ_CALENDAR",
+            // Added deliberately for Zuhause (18.12.2026), see wifiMulticastIsTheOnlyPermissionAddedForTheHomeLane.
+            "android.permission.CHANGE_WIFI_MULTICAST_STATE",
             "com.termux.permission.RUN_COMMAND"))
+    }
+
+    /**
+     * Zuhause („Such meine Geräte im WLAN“, „Schalte den Fernseher ein“, owner decision 18.12.2026): Android filters
+     * multicast in the WLAN unless an app holds a WifiManager.MulticastLock, which needs CHANGE_WIFI_MULTICAST_STATE –
+     * a normal permission granted at install, without a dialog (protection level „normal“ in Android's platform
+     * manifest). The lane holds the lock only for one search. No location, no nearby-devices and no Wi-Fi state
+     * permission comes with it: SSDP answers carry the sender's address, and sockets are bound to the WLAN through
+     * ConnectivityManager (ACCESS_NETWORK_STATE, already declared).
+     */
+    @Test fun wifiMulticastIsTheOnlyPermissionAddedForTheHomeLane() {
+        val manifest = source("src/main/AndroidManifest.xml").replace(Regex("<!--[\\s\\S]*?-->"), "")
+        val declared = Regex("<uses-permission\\s+android:name=\"([^\"]+)\"").findAll(manifest).map { it.groupValues[1] }.toList()
+        assertTrue(declared.count { it == "android.permission.CHANGE_WIFI_MULTICAST_STATE" } == 1)
+        listOf("ACCESS_WIFI_STATE", "CHANGE_WIFI_STATE", "NEARBY_WIFI_DEVICES", "ACCESS_FINE_LOCATION",
+            "ACCESS_COARSE_LOCATION", "ACCESS_BACKGROUND_LOCATION", "BLUETOOTH_SCAN", "BLUETOOTH_CONNECT").forEach {
+            assertFalse(it, declared.contains("android.permission.$it"))
+        }
+        // The lock is taken and released within one search; nothing listens in the background.
+        val transport = source("src/main/java/at/heinz/deviceai/smarthome/AndroidHomeTransport.kt")
+        assertTrue(transport.contains("createMulticastLock") && transport.contains("lock.release()"))
+        assertTrue(transport.contains("setReferenceCounted(false)"))
     }
 
     /**
