@@ -216,7 +216,7 @@ internal object CarAnswers {
     private fun vin(findings: CarFindings, full: Boolean): String {
         val vin = findings.vin ?: return "Die Fahrgestellnummer hat das Auto nicht gemeldet."
         return if (full) "Die Fahrgestellnummer lautet ${vin.full}."
-        else "Die Fahrgestellnummer lautet gekürzt ${vin.masked}. Die ganze Nummer nenne ich nur, wenn du ausdrücklich danach fragst."
+        else "Die Fahrgestellnummer lautet gekürzt ${vin.masked}. Die ganze Nummer nenne ich nur als direkte Antwort, wenn du ausdrücklich danach fragst."
     }
 
     private fun connected(plug: String, profile: AdapterProfile): String {

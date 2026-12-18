@@ -176,9 +176,16 @@ internal class OwnerCarLane(
     private fun deliver(request: String, wish: CarWish, candidate: CarAdapterCandidate, outcome: CarReadOutcome, turn: Long) {
         host.stage(CarStageRecord.KEY, CarStageRecord.of(wish, candidate.name, outcome))
         host.activity(CarAnswers.logLine(outcome))
-        val text = CarAnswers.reply(wish, candidate.name, outcome)
-        if (host.ownerTurn == turn) host.replyWithDisplays(request, text)
-        else host.say(CarAnswers.LATER + CarAnswers.withoutDisplays(text))
+        // The whole vehicle number identifies the car and its keeper: only the direct answer gives it, privately
+        // (device voice, not kept in the chat, not in the model's context); a later report keeps to the short one.
+        val whole = wish is CarWish.Vin && wish.full
+        if (host.ownerTurn == turn) {
+            val text = CarAnswers.reply(wish, candidate.name, outcome)
+            if (whole) host.replyPrivateWithDisplays(request, text) else host.replyWithDisplays(request, text)
+        } else {
+            val text = CarAnswers.reply(if (whole) CarWish.Vin(full = false) else wish, candidate.name, outcome)
+            host.say(CarAnswers.LATER + CarAnswers.withoutDisplays(text))
+        }
     }
 
     companion object {

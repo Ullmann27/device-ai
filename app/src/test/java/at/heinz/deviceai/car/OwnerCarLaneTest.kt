@@ -67,6 +67,9 @@ internal class CarFakeHost : OwnerAreaHost {
         withDisplays += text
         super.replyWithDisplays(request, text)
     }
+    /** What the lane handed over privately with its displays: device voice, not kept, not in the model's context. */
+    val privately = mutableListOf<String>()
+    override fun replyPrivateWithDisplays(request: String, text: String) { privately += text }
     override fun say(text: String) { said += text }
     override fun activity(line: String) { log += line }
     override fun idle(): Boolean = !busy
@@ -342,6 +345,31 @@ class OwnerCarLaneTest {
         assertTrue(later, later.startsWith(CarAnswers.LATER + "Ich habe die Fehlerspeicher"))
         assertFalse(later, later.contains("[["))
         assertEquals("read", host.staged.getValue(CarStageRecord.KEY)!!.getString("state"))
+    }
+
+    @Test fun theWholeVehicleNumberStaysOnTheDevice() {
+        // Asked for explicitly, the whole number identifies the car and its keeper: it is the private reply – shown with
+        // the deck and the device voice, not kept in the chat, not in the model's context, never with a cloud voice.
+        assertTrue(lane.handle("Sag mir die ganze Fahrgestellnummer vom Auto"))
+        val direct = host.privately.single()
+        assertTrue(direct, direct.contains("Die Fahrgestellnummer lautet 1D4GP00R55B123456."))
+        assertTrue(host.withDisplays.isEmpty())
+        assertTrue(host.replies.none { it.contains("1D4GP00R55B123456") })
+        // The stage record keeps only the shortened number.
+        assertEquals("1D4…3456", host.staged.getValue(CarStageRecord.KEY)!!.getString("vin"))
+
+        // A result that comes after another sentence is a later report in the chat: only the shortened number.
+        host.privately.clear()
+        host.holdJobs = true
+        lane.handle("Sag mir die ganze Fahrgestellnummer vom Auto")
+        host.turns++
+        host.runJobs()
+        assertTrue(host.privately.isEmpty())
+        val later = host.said.single()
+        assertTrue(later, later.startsWith(CarAnswers.LATER + "Die Fahrgestellnummer lautet gekürzt 1D4…3456."))
+        assertFalse(later, later.contains("1D4GP00R55B123456"))
+        assertTrue(later, later.contains("nur als direkte Antwort"))
+        assertTrue(host.replies.none { it.contains("1D4GP00R55B123456") })
     }
 
     @Test fun aChangedConversationDropsTheResult() {
