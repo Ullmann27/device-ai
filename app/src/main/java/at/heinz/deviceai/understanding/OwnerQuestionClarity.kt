@@ -216,6 +216,8 @@ object OwnerQuestionClarity {
     private val FIRST = setOf("erste", "erstes", "ersten", "ersteres", "erstere")
     private val SECOND = setOf("zweite", "zweites", "zweiten", "letztere", "letzteres", "letzte", "letztes")
     private val BOTH = setOf("beides", "beide", "egal", "allgemein", "überblick", "grob", "grundsätzlich", "alles")
+    /** „Nicht das erste“, „beides nicht“: a negated pick is no pick – no guess, the turn keeps its own route. */
+    private val NEGATIONS = setOf("nicht", "kein", "keine", "keinen", "keinem", "keiner", "keines", "keins", "weder")
 
     /**
      * @param utterance the owner's message.
@@ -272,6 +274,9 @@ object OwnerQuestionClarity {
      * "bitte" ("Coding-Agent, schreib Tests für die App") or as an infinitive ("Akku prüfen"). Not an order: a word of
      * this question's own sides ("den Speicher"), a word that is mostly a noun or a filler ("der Teil", "halt") further
      * in, and a verb right after "ich"/"wir" ("ich suche eher was zur Technik").
+     *
+     * A negated pick ("Nicht das erste", "Beides nicht") is no pick: null, never the side it names. A named side or
+     * part keeps the owner's own words, negation included ("gemeint: Nicht den Motor, das Äußere").
      */
     fun clarification(wide: WideQuestion, reply: String, assistantName: String? = null): String? {
         val raw = reply.trim().trimEnd('.', '!', '?', ' ').trim()
@@ -292,6 +297,7 @@ object OwnerQuestionClarity {
         val second = words.any { it in SECOND }
         return when {
             namesSide || namesFacet -> "gemeint: $raw"
+            words.any { it in NEGATIONS } -> null
             first && !second -> "gemeint: ${wide.sideA}"
             second && !first -> "gemeint: ${wide.sideB}"
             words.any { it in BOTH } || (first && second) -> wide.overviewClarification

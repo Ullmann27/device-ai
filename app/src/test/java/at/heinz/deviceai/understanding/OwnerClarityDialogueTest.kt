@@ -122,6 +122,21 @@ class OwnerClarityDialogueTest {
         assertEquals(w.overviewClarification, OwnerQuestionClarity.clarification(w, "egal"))
     }
 
+    @Test fun aNegatedPickIsNoPick() {
+        val w = checkNotNull(wide("Wie funktioniert ein Auto?"))
+        listOf("Nicht das erste", "Das zweite nicht", "Beides nicht", "Nicht beides", "Keins von beiden",
+            "Weder das erste noch das zweite", "Nicht so grob")
+            .forEach { assertNull(it, OwnerQuestionClarity.clarification(w, it)) }
+        // A named side keeps the owner's own words – the model reads the negation as he said it.
+        assertEquals("gemeint: Nicht den Motor, das Äußere",
+            OwnerQuestionClarity.clarification(w, "Nicht den Motor, das Äußere"))
+        // Through the dialogue: no clarified question, the turn keeps its own route.
+        val d = OwnerClarityDialogue()
+        assertTrue(d.beforeModel("Wie funktioniert ein Auto?", "s1", 3, mayAsk = true) is OwnerClarityDialogue.Step.Ask)
+        assertNull(d.answer("Nicht das erste", "s1", 3))
+        assertFalse(d.waiting("s1", 3))
+    }
+
     @Test fun ordersQuestionsAndStrayWordsAreNoAnswer() {
         val w = checkNotNull(wide("Wie funktioniert ein Auto?"))
         (neighbours + listOf("Ja", "Nein", "Danke", "Was ist mit dem Motor?", "Mach den Motor an",
