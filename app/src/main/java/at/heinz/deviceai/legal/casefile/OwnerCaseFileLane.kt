@@ -30,15 +30,22 @@ internal class OwnerCaseFileLane(private val host: OwnerAreaHost) : OwnerAreaLan
     /** What the owner gets once the file is built. */
     private enum class Then { SUMMARY, CONTRADICTIONS }
 
+    /**
+     * A question waits for the owner's very next turn in the same chat – the app's rule for open questions. [turn] is
+     * the owner's turn the question was asked in (recorded after that turn was accepted): a turn an earlier route
+     * takes (capabilities, a routine, an incoming message, another lane's question) or a chat switch ends it, so a
+     * later „Ja“ that belongs to something else never starts the long build on the device.
+     */
     private sealed interface Question {
         val session: String
+        val turn: Long
 
         /** The owner confirms or corrects the registration of [entries]. */
-        class Registration(override val session: String, val entries: List<PaperEntry>, val left: List<String>,
-                           val then: Then, val replacing: Boolean) : Question
+        class Registration(override val session: String, override val turn: Long, val entries: List<PaperEntry>,
+                           val left: List<String>, val then: Then, val replacing: Boolean) : Question
 
         /** The passage to check was not said yet. */
-        class Passage(override val session: String) : Question
+        class Passage(override val session: String, override val turn: Long) : Question
     }
 
     /** The file of [session]; [seen]: the keys of every paper of the conversation when it was built. */
@@ -80,14 +87,10 @@ internal class OwnerCaseFileLane(private val host: OwnerAreaHost) : OwnerAreaLan
         return true
     }
 
-    override fun awaitingAnswer(): Boolean = question?.session == host.sessionId
+    override fun awaitingAnswer(): Boolean = open() != null
 
     override fun answer(request: String): Boolean {
-        val asked = question ?: return false
-        if (asked.session != host.sessionId) {
-            question = null
-            return false
-        }
+        val asked = open() ?: return false
         val wish = CaseFileWishes.parse(request, host.assistantName)
         return when (asked) {
             is Question.Registration -> when {
@@ -103,6 +106,14 @@ internal class OwnerCaseFileLane(private val host: OwnerAreaHost) : OwnerAreaLan
 
     override fun reset() {
         question = null
+    }
+
+    /** The open question while this is still the owner's next turn in its chat; an outdated one is dropped. */
+    private fun open(): Question? {
+        val asked = question ?: return null
+        if (asked.session == host.sessionId && asked.turn == host.ownerTurn) return asked
+        question = null
+        return null
     }
 
     // ── Registration and building ────────────────────────────────────────────────────────────────────────────────
@@ -123,8 +134,9 @@ internal class OwnerCaseFileLane(private val host: OwnerAreaHost) : OwnerAreaLan
             host.replyPrivate(request, CaseFileReports.noTextAtAll(left))
             return
         }
-        val asked = Question.Registration(host.sessionId, usable.take(CaseFile.MAX_DOCUMENTS).map(CaseFileRegistration::guess),
-            left, then, replacing = built != null)
+        // Asked after [handle] accepted the turn: the owner's next turn is the answer.
+        val asked = Question.Registration(host.sessionId, host.ownerTurn,
+            usable.take(CaseFile.MAX_DOCUMENTS).map(CaseFileRegistration::guess), left, then, replacing = built != null)
         question = asked
         host.replyPrivateWithDisplays(request, CaseFileReports.registration(asked.entries, left, preface, asked.replacing))
     }
@@ -147,7 +159,8 @@ internal class OwnerCaseFileLane(private val host: OwnerAreaHost) : OwnerAreaLan
                     question = null
                     host.reply(request, CaseFileReports.NOTHING_LEFT)
                 } else {
-                    val next = Question.Registration(asked.session, entries, asked.left, asked.then, asked.replacing)
+                    // The correction was this turn; the next one confirms it.
+                    val next = Question.Registration(asked.session, host.ownerTurn, entries, asked.left, asked.then, asked.replacing)
                     question = next
                     host.replyPrivateWithDisplays(request,
                         CaseFileReports.registration(entries, asked.left, null, asked.replacing, notes, changed = true))
@@ -216,7 +229,7 @@ internal class OwnerCaseFileLane(private val host: OwnerAreaHost) : OwnerAreaLan
                 host.reply(request, CaseFileReports.NO_DOCUMENTS_FOR_QUOTE)
                 return
             }
-            question = Question.Passage(host.sessionId)
+            question = Question.Passage(host.sessionId, host.ownerTurn)
             host.reply(request, CaseFileReports.WHICH_QUOTE)
             return
         }

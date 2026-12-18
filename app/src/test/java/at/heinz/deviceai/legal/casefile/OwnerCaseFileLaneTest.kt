@@ -327,6 +327,43 @@ class OwnerCaseFileLaneTest {
     }
 
     @Test
+    fun aTurnAnEarlierRouteTookEndsTheQuestionSoALaterYesBuildsNothing() {
+        val host = host(klage, antwort)
+        val lane = OwnerCaseFileLane(host)
+        val lanes = OwnerAreaLanes(listOf(lane))
+        // „Stimmt das?“, then the owner's next turn went to an earlier route of the Activity (capabilities, a routine,
+        // an incoming message, another lane's question – each shows the turn and so counts it): his following „Ja“
+        // belongs to that, not to the registration, and must not start the long build on the device.
+        assertTrue(lanes.handle("Leg eine Akte aus den Dokumenten an"))
+        assertTrue(lane.awaitingAnswer())
+        host.ownerTurn++
+        assertFalse(lane.awaitingAnswer())
+        assertFalse(lanes.serve("Ja"))
+        // The same after a correction was taken, and for the passage of a quote.
+        assertTrue(lanes.handle("Leg eine Akte aus den Dokumenten an"))
+        assertTrue(lanes.serve("Das erste ist vom 20. März 2031"))
+        host.ownerTurn++
+        assertFalse(lanes.serve("Ja"))
+        assertTrue(lanes.handle("Prüf dieses Zitat"))
+        host.ownerTurn++
+        assertFalse(lanes.serve("„Außer Streit steht, dass am 3. Februar 2031 ein Kaufvertrag geschlossen wurde.“"))
+        // A chat switch and back (the Activity counts both) ends it as well.
+        assertTrue(lanes.handle("Leg eine Akte aus den Dokumenten an"))
+        host.sessionId = "erfunden-2"
+        host.ownerTurn++
+        host.sessionId = "erfunden-1"
+        host.ownerTurn++
+        assertFalse(lanes.serve("Ja"))
+        assertTrue(host.jobs.isEmpty())
+        assertTrue(host.said.isEmpty())
+        // The owner's own next turn is the answer, also across a correction.
+        assertTrue(lanes.handle("Leg eine Akte aus den Dokumenten an"))
+        assertTrue(lanes.serve("Das erste ist vom 20. März 2031"))
+        assertTrue(lanes.serve("Ja"))
+        assertEquals(listOf("AKTE · anlegen"), host.jobs)
+    }
+
+    @Test
     fun aBareWishNeedsPapersAndNeighboursAreNotTaken() {
         val empty = CaseFileFakeHost()
         val lane = OwnerCaseFileLane(empty)
