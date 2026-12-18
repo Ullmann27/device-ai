@@ -322,8 +322,15 @@ internal object SpokenDates {
         val future = q.contains("nächst") || q.contains("kommend") || (lean == Lean.PAST && q == "ab")
         val before = today.with(TemporalAdjusters.previous(target))
         val after = today.with(TemporalAdjusters.next(target))
+        // „ab Mittwoch“ said on a Friday about a pick-up period: the coming Wednesday is five days away, the past one two
+        // days back. A pick-up period begins with the deposit, at most a few days after the slip – so a coming day
+        // more than three days away is asked against the past one: read wrongly, the later day would make the last day
+        // too late (§ 17 Abs 3 ZustG).
+        val doubtful = q == "ab" && lean == Lean.PAST && today.dayOfWeek != target && ChronoUnit.DAYS.between(today, after) > 3
         return when {
             past -> Read.Day(before)
+            doubtful -> Read.Ask("Kommenden ${WEEKDAY_NAMES.getValue(target)}, ${dayAndMonth(after)}, oder vergangenen " +
+                "${WEEKDAY_NAMES.getValue(target)}, ${dayAndMonth(before)}?", listOf(after, before))
             future -> Read.Day(if (q == "ab" && today.dayOfWeek == target) today else after)
             lean == Lean.FUTURE -> Read.Day(after)
             today.dayOfWeek == target ->

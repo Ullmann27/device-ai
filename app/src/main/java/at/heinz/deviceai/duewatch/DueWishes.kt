@@ -20,7 +20,8 @@ internal enum class DueCadence { DAILY, WEEKLY, MONTHLY, YEARLY, SHORT }
  * What a sentence says about a deadline. Only the owner's words: what is not said stays null (the lane asks, it never
  * guesses). [dayText]: the part of the sentence that names the delivery day, read later with the lane's clock; null
  * when the only day named is the day the owner fetched a deposited letter (§ 17 Abs 3 ZustG counts the first day of
- * the pick-up period, never the day of fetching).
+ * the pick-up period, never the day of fetching) or any other day that is not the one the law counts from (see
+ * [DueWishes.dayText]).
  */
 internal data class DueFacts(
     val delivery: DueDelivery? = null,
@@ -195,7 +196,21 @@ internal object DueWishes {
         """vom briefträger|von der briefträgerin|vom postler)\b""")
     private val UNKNOWN = rx("""\b(weiß (ich )?nicht|weiß ich nimmer|keine ahnung|unsicher|kann mich nicht erinnern)\b""")
     private val PICKED_UP = rx("""\b(abgeholt|geholt)\b""")
-    private val PERIOD_START = rx("""\b(abholbereit|abholbar|bereit|hinterlegt|liegt)?\s*(ab|seit)\s+(dem |den )?([^,;]{2,40})""")
+    // § 17 Abs 3 ZustG (NOR40096031): the first day of the pick-up period – „abholbereit ab Montag“, „ab Montag“, „liegt
+    // seit Montag“. A bare „seit“ is no start („ich habe seit gestern einen gelben Zettel“ is the day it was found).
+    private val PERIOD_START = rx("""\b(?:(?:abholbereit|abholbar|bereit|hinterlegt|liegt|liegen)\s+(?:ab|seit)|ab)\s+""" +
+        """(?:dem |den )?([^,;]{2,40})""")
+    private val DAY = SpokenDates.DAY_EXPRESSION
+    // The day of the deposit or of the slip: never after the first day of the pick-up period.
+    private val DEPOSIT_DAY = rx("""\b(?:hinterlegt (?:am|vom)|hinterlegung (?:am|vom)|zettel vom)\s+(?:dem |den )?""" +
+        """(?:letzten |vorigen |vergangenen )?(?:$DAY)""")
+    // § 26 Abs 2 ZustG (NOR40096041): served on the third Werktag after the hand-over to the post – the date of the letter
+    // at the earliest („Brief vom 14. Dezember“, „datiert mit 14.12.“). The day it lay in the letterbox is later.
+    private val LETTER_DATE = rx("""\b(?:vom|datiert(?: mit| am| vom| auf)?|datum(?: ist)?(?: der)?)\s+(?:dem |den )?""" +
+        """(?:letzten |vorigen |vergangenen )?(?:$DAY)""")
+    // § 35 Abs 5 and 6 ZustG (NOR40211388): served when fetched, at the latest the first Werktag after the notification –
+    // the day an electronic letter was opened can be later than both.
+    private val OPENED = rx("""\b(geöffnet|aufgemacht|abgerufen|angeschaut|gelesen|heruntergeladen|runtergeladen)\b""")
 
     private val ARTICLE = rx("""^(der|die|das|den|dem|meine[nmr]?|mein|eine[nmr]?|ein)\s+""")
     private val PREPOSITION = rx("""^(?:(?:an|ans|am|zu|dass)\b|daran\b,?(?: dass\b| zu\b)?)?\s*(.+)$""")
@@ -369,18 +384,10 @@ internal object DueWishes {
             authorityPaper && !court -> DueAuthority.AUTHORITY
             else -> DueAuthority.UNSURE
         }
-        val dayText = when {
-            !SpokenDates.containsDay(s) -> null
-            delivery == DueDelivery.DEPOSITED && pickedUp ->
-                PERIOD_START.findAll(s).map { it.value }.firstOrNull { SpokenDates.containsDay(it) && !PICKED_UP.containsMatchIn(it) }
-            delivery == DueDelivery.DEPOSITED ->
-                PERIOD_START.findAll(s).map { it.value }.firstOrNull { SpokenDates.containsDay(it) } ?: s
-            else -> s
-        }
         return DueFacts(
             delivery = delivery,
             deliveryUnknown = unknown && delivery == null,
-            dayText = dayText,
+            dayText = dayText(s, delivery),
             dayUnknown = unknown,
             pickedUp = pickedUp,
             authority = authority,
@@ -391,6 +398,27 @@ internal object DueWishes {
             outOfScope = OUT_OF_SCOPE.containsMatchIn(s),
             absent = ABSENT.containsMatchIn(s),
         )
+    }
+
+    /**
+     * The part of [s] that names the day the law counts from for [delivery], or null – then the lane asks. A day of
+     * finding, fetching or opening comes after the day of service; counted from it, the last day would come too late:
+     * - deposited: only the start of the pick-up period or the day of the deposit (§ 17 Abs 3 ZustG), never the day
+     *   of fetching;
+     * - letterbox: only the date of the letter (§ 26 Abs 2 ZustG), never the day it was found;
+     * - electronic: not when the sentence names the day it was opened (§ 35 Abs 5 and 6 ZustG);
+     * - handed over, or the way is not known yet: the sentence as it is (read again once the way is known).
+     */
+    fun dayText(s: String, delivery: DueDelivery?): String? {
+        if (!SpokenDates.containsDay(s)) return null
+        fun first(vararg patterns: Regex): String? = patterns.asSequence().flatMap { it.findAll(s) }.map { it.value }
+            .firstOrNull { SpokenDates.containsDay(it) && !PICKED_UP.containsMatchIn(it) }
+        return when (delivery) {
+            DueDelivery.DEPOSITED -> first(PERIOD_START, DEPOSIT_DAY)
+            DueDelivery.PLAIN_MAIL -> first(LETTER_DATE)
+            DueDelivery.ELECTRONIC -> s.takeUnless { OPENED.containsMatchIn(it) }
+            DueDelivery.PERSONAL, null -> s
+        }
     }
 
     /** „Rekurs“, „Berufung“, „Stellungnahme“ – the remedy as the title of the entry. */

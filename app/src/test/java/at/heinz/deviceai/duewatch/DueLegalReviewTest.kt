@@ -1,0 +1,114 @@
+package at.heinz.deviceai.duewatch
+
+import at.heinz.deviceai.duewatch.law.AustrianDeadlines
+import at.heinz.deviceai.duewatch.law.DueAuthority
+import at.heinz.deviceai.duewatch.law.DueDelivery
+import at.heinz.deviceai.duewatch.law.DueInput
+import at.heinz.deviceai.duewatch.law.DueOutcome
+import at.heinz.deviceai.duewatch.law.DueRemedy
+import at.heinz.deviceai.duewatch.law.DueResult
+import at.heinz.deviceai.duewatch.law.DueStepPart
+import at.heinz.deviceai.duewatch.law.DueUnit
+import at.heinz.deviceai.lanes.OwnerAreaLanes
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.time.Clock
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
+
+/**
+ * Gegenprüfung Recht: what the legal review found against the RIS text, each finding first shown red
+ * ([theDateOfTheLetterSaidRightAwayIsTaken] guards what was already right). Today is Friday, 18 December 2026, 10:00 in
+ * Vienna. Every case is made up.
+ */
+class DueLegalReviewTest {
+    private val vienna = ZoneId.of("Europe/Vienna")
+    private val clock = Clock.fixed(Instant.parse("2026-12-18T09:00:00Z"), vienna)
+    private val today = LocalDate.of(2026, 12, 18)
+    private val host = DueFakeHost()
+    private val store = FakeDueStore()
+    private val calendar = FakeDueCalendar()
+    private val lane = OwnerDueLane(host, clock, store = { store }, calendar = { calendar })
+    private val lanes = OwnerAreaLanes(listOf(lane))
+
+    private fun say(sentence: String): Boolean = lanes.serve(sentence) || lanes.handle(sentence)
+
+    private fun book(): List<DueEntry> = DueBook(store) { today }.open().openEntries()
+
+    private fun compute(input: DueInput): DueResult = (AustrianDeadlines.compute(input) as DueOutcome.Result).result
+
+    // --- The day the owner names must be the day the law counts from -------------------------------------------------
+
+    /**
+     * § 26 Abs 2 ZustG (NOR40096041): served on the third Werktag after the hand-over to the post – the date of the
+     * letter at the earliest. The day the letter lay in the letterbox is later; counted from it the last day comes too late
+     * (letter of Monday 14.12.: served Thursday 17.12., two weeks end on Thursday 31.12.; from the 17th it would be 04.01.).
+     */
+    @Test fun theDayALetterWasFoundIsNotTheDateOfTheLetter() {
+        assertTrue(say("Ich habe gestern einen normalen Brief vom Magistrat im Postkasten gefunden, Einspruch zwei Wochen"))
+        assertEquals(DueText.askDay(DueDelivery.PLAIN_MAIL), host.replies.last())
+        assertTrue(book().isEmpty())
+        assertTrue(say("vom 14. Dezember"))
+        val entry = book().single()
+        assertEquals(LocalDate.of(2026, 12, 17), entry.served)
+        assertEquals(LocalDate.of(2026, 12, 31), entry.due)
+    }
+
+    @Test fun theDateOfTheLetterSaidRightAwayIsTaken() {
+        assertTrue(say("Ich habe einen normalen Brief vom 14. Dezember im Postkasten gehabt, Einspruch zwei Wochen"))
+        assertEquals(LocalDate.of(2026, 12, 31), book().single().due)
+    }
+
+    /** A letter that „came today“, then said to have been in the letterbox: today is not the date of the letter. */
+    @Test fun aDayOfArrivalSaidFirstIsNotTakenAsTheDateOfTheLetter() {
+        assertTrue(say("Heute ist ein Bescheid von der Bezirkshauptmannschaft gekommen, Beschwerde vier Wochen."))
+        assertEquals(DueText.ASK_DELIVERY, host.replies.last())
+        assertTrue(say("einfach im Postkasten"))
+        assertEquals(DueText.askDay(DueDelivery.PLAIN_MAIL), host.replies.last())
+        assertTrue(book().isEmpty())
+    }
+
+    /**
+     * § 17 Abs 3 ZustG (NOR40096031): served on the first day of the pick-up period. The day the slip was found or the
+     * letter was fetched can be later – only a day named as the start of the period is taken, else it is asked.
+     */
+    @Test fun theDayTheSlipWasFoundIsNotTheFirstDayOfThePickUpPeriod() {
+        assertTrue(say("Ich habe gestern einen gelben Zettel vom Gericht im Postkasten gefunden, Rekurs vierzehn Tage"))
+        assertEquals(DueText.askDay(DueDelivery.DEPOSITED), host.replies.last())
+        assertTrue(book().isEmpty())
+        // On a Friday „ab Mittwoch“ is either the coming Wednesday or the past one; the later reading would be unsafe.
+        assertTrue(say("ab Mittwoch"))
+        assertEquals("Kommenden Mittwoch, 23. Dezember, oder vergangenen Mittwoch, 16. Dezember?", host.replies.last())
+        assertTrue(book().isEmpty())
+        assertTrue(say("den vergangenen"))
+        assertEquals(LocalDate.of(2026, 12, 16), book().single().served)
+    }
+
+    @Test fun aDayOfReceiptSaidBeforeTheYellowSlipWasNamedIsAskedAgain() {
+        assertTrue(say("Ich habe am Montag einen Beschluss vom Gericht auf der Post bekommen, Rekurs vierzehn Tage"))
+        assertEquals(DueText.ASK_DELIVERY, host.replies.last())
+        assertTrue(say("hinterlegt mit gelbem Zettel"))
+        assertEquals(DueText.askDay(DueDelivery.DEPOSITED), host.replies.last())
+        assertTrue(book().isEmpty())
+    }
+
+    @Test fun theStartOfThePickUpPeriodIsStillTakenRightAway() {
+        assertTrue(DueWishes.facts("Ich hab einen gelben Zettel vom Gericht, abholbereit ab Montag").dayText!!.contains("ab Montag"))
+        assertTrue(DueWishes.facts("Gelber Zettel vom Gericht, hinterlegt am 14. Dezember").dayText!!.contains("14. Dezember"))
+        assertNull(DueWishes.facts("Ich habe gestern einen gelben Zettel gefunden").dayText)
+    }
+
+    /**
+     * § 35 Abs 5, 6 ZustG (NOR40211388): served when fetched, at the latest on the first Werktag after the first
+     * notification. The day it was opened can be later than both.
+     */
+    @Test fun theDayAnElectronicLetterWasOpenedIsNotItsArrival() {
+        assertTrue(say("Ich habe gestern im Postkorb einen Beschluss vom Gericht geöffnet, Rekurs vierzehn Tage"))
+        assertEquals(DueText.askDay(DueDelivery.ELECTRONIC), host.replies.last())
+        assertTrue(book().isEmpty())
+    }
+}

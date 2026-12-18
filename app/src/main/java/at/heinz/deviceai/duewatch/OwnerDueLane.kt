@@ -312,7 +312,12 @@ internal class OwnerDueLane(
         val said = DueWishes.facts(text)
         if (said.delivery == null && !said.deliveryUnknown) return dropped(request, text)
         take(request)
-        if (said.delivery == null) unknown(request) else proceed(request, case.copy(facts = said.mergedWith(case.facts)))
+        if (said.delivery == null) return true.also { unknown(request) }
+        // A day said before the way was known is read again for it: the day a letter came is neither the date of the
+        // letter (§ 26 Abs 2 ZustG) nor the first day of a pick-up period (§ 17 Abs 3 ZustG).
+        val earlier = case.facts.takeIf { it.delivery == null }
+            ?.let { it.copy(dayText = it.dayText?.let { text -> DueWishes.dayText(text, said.delivery) }) } ?: case.facts
+        proceed(request, case.copy(facts = said.mergedWith(earlier)))
         return true
     }
 
@@ -322,7 +327,7 @@ internal class OwnerDueLane(
         // „Heute oder letzten Montag?“
         val chosen = if (ask.options.size == 2) when {
             LAST.containsMatchIn(text) -> ask.options[1]
-            TODAY.containsMatchIn(text) -> ask.options[0]
+            TODAY.containsMatchIn(text) || NEXT.containsMatchIn(text) -> ask.options[0]
             else -> null
         } else null
         if (chosen == null && !SpokenDates.containsDay(text) && SpokenDates.impossible(text) == null) {
@@ -942,6 +947,8 @@ internal class OwnerDueLane(
         private const val I = "(?iu)"
         private val LAST = Regex(SpokenDates.de("""$I(?<![\p{L}])(letzte[nmrs]?|vorige[nmrs]?|vergangene[nmrs]?)(?![\p{L}])"""))
         private val TODAY = Regex("""$I(?<![\p{L}])heute(?![\p{L}])""")
+        /** „den kommenden“ in answer to „Kommenden Mittwoch … oder vergangenen Mittwoch …?“ – the first option. */
+        private val NEXT = Regex(SpokenDates.de("""$I(?<![\p{L}])(kommende[nmrs]?|nächste[nmrs]?)(?![\p{L}])"""))
         /** „ab Montag“ – only before a weekday; „ab nächstem Montag“ and „ab 21. Dezember“ stay as they are. */
         private val FROM = Regex("""$I(?<![\p{L}])ab(?=\s+(?:montag|dienstag|mittwoch|donnerstag|freitag|samstag|sonntag)(?![\p{L}]))""")
         private val SAVED = Regex(SpokenDates.de("""^(ja )?(ich )?((hab|habe)( ich| es| ihn| sie)? )?(gespeichert|eingetragen)( hab| habe)?( danke)?$|""" +
