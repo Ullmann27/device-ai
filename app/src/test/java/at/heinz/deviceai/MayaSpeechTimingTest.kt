@@ -70,4 +70,24 @@ class MayaSpeechTimingTest {
             assertTrue(listener.events.isEmpty())
         }
     }
+
+    /** The word's last audio frame reaches the listener, so the avatar can follow the spoken duration. */
+    @Test fun wordEndFramesReachTheListenerFromTheVoicesOwnTiming() {
+        val timed = CopyOnWriteArrayList<String>()
+        val done = CountDownLatch(1)
+        val listener = object : MayaSpeech.Listener {
+            override fun started(id: String, pcm: ByteArray) {}
+            override fun timedRange(id: String, start: Int, end: Int, frame: Int, endFrame: Int) {
+                timed += "$start-$end@$frame..$endFrame"
+            }
+            override fun finished(id: String) { done.countDown() }
+            override fun failed(id: String) { done.countDown() }
+        }
+        MayaSpeech({ Request(MayaSpeech.Synthesis(pcm, ranges)) },
+            { Player(listOf(0, 10, 35, 45, 100)) }, { it() }, listener).use {
+            assertTrue(it.speak("turn", "Hi du", "synthetic_test_key") { true })
+            assertTrue(done.await(3, TimeUnit.SECONDS))
+            assertEquals(listOf("0-2@0..20", "3-5@35..60"), timed)
+        }
+    }
 }
