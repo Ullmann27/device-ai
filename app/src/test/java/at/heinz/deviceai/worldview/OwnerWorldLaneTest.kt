@@ -54,18 +54,29 @@ class OwnerWorldLaneTest {
         val permissionsAsked = mutableListOf<List<String>>()
         var permissionGranted = false
         val granted = mutableSetOf<String>()
+        /** When set, [later] waits here until the test lets the UI thread go on (as Android's main queue does). */
+        var deferLater = false
+        val laterQueue = mutableListOf<() -> Unit>()
+        /**
+         * Android delivers the permission answer before the Activity is in the foreground again; the Activity then
+         * refuses a web consent at once (confirmWebRequest: not in the foreground). Counted here.
+         */
+        private var answeringPermission = false
+        var consentsRefusedInPermissionAnswer = 0
 
         override fun acceptOwnerTurn(request: String) { turns += request; ownerTurn++ }
         override fun reply(request: String, text: String) { replies += text }
         override fun say(text: String) { said += text }
         override fun activity(line: String) { activities += line }
         override fun idle() = !busy
-        override fun later(action: () -> Unit) = action()
+        override fun later(action: () -> Unit) { if (deferLater) laterQueue += action else action() }
+        fun runLater() { while (laterQueue.isNotEmpty()) laterQueue.removeAt(0)() }
         override fun afterMillis(millis: Long, action: () -> Unit) { timers += millis to action }
         override fun internetMode() = internet
 
         override fun confirmWeb(call: WebToolRequest, explanation: String?, notGranted: String?,
                                 completed: (ApprovedWebResearchSession?) -> Unit) {
+            if (answeringPermission) { consentsRefusedInPermissionAnswer++; return }
             webCalls += call
             explanations += explanation
             if (!grant) {
@@ -100,7 +111,9 @@ class OwnerWorldLaneTest {
         override fun launch(intent: Intent): Boolean = error("Intents gehen im Test über die eingesetzte Öffnung")
         override fun requestPermissions(permissions: Array<String>, done: (Boolean) -> Unit) {
             permissionsAsked += permissions.toList()
-            done(permissionGranted)
+            if (permissionGranted) granted += permissions
+            answeringPermission = true
+            try { done(permissionGranted) } finally { answeringPermission = false }
         }
         override fun hasPermission(permission: String) = permission in granted
     }
@@ -392,6 +405,59 @@ class OwnerWorldLaneTest {
         position.start = LocateStart.OFF
         lane.handle("Wo ist die nächste Apotheke")
         assertTrue(host.said.last(), host.said.last().startsWith("Die Standortermittlung des Geräts ist ausgeschaltet."))
+    }
+
+    @Test fun `a location permission just granted is used once the screen is back, not inside Android's answer`() {
+        host.deferLater = true
+        host.permissionGranted = true
+        // A fresh last position: Android hands it over at once, inside the permission answer.
+        position.fix = WorldFix(device, 12.0, 0L)
+        host.respond = { overpass(farMarket, nearMarket) }
+        val lane = lane()
+        assertTrue(lane.handle("Wo ist der nächste Supermarkt"))
+        assertEquals(listOf(listOf(OwnerWorldLane.COARSE_LOCATION)), host.permissionsAsked)
+        // In the answer itself nothing is looked for and no web consent is asked (the Activity would refuse it).
+        assertEquals(0, host.consentsRefusedInPermissionAnswer)
+        assertEquals(0, position.asked)
+        assertTrue(host.webCalls.isEmpty() && host.said.isEmpty())
+        // The screen is back: the position is taken and the shops are read under the owner's grant.
+        host.runLater()
+        assertEquals(0, host.consentsRefusedInPermissionAnswer)
+        assertEquals(1, position.asked)
+        assertEquals(1, host.webCalls.size)
+        assertTrue(host.said.single(), host.said.single().contains("Testmarkt Mitte"))
+        // Refused: the owner is asked for a place, again only after the answer.
+        host.permissionGranted = false
+        host.granted.clear()
+        lane.handle("Wo ist der nächste Supermarkt")
+        assertEquals(1, host.said.size)
+        host.runLater()
+        assertTrue(host.said.last(), host.said.last().startsWith("Ohne Freigabe für den ungefähren Standort weiß ich nicht, wo du bist."))
+    }
+
+    @Test fun `a search for the position is stopped when the owner went on, and a newer search is left running`() {
+        host.granted += OwnerWorldLane.COARSE_LOCATION
+        val lane = lane()
+        lane.handle("Wo ist die nächste Apotheke")
+        val (_, firstTimeout) = host.timers.single()
+        // The owner says something else meanwhile (another route answers it); the position never came.
+        host.ownerTurn++
+        val before = position.stops
+        firstTimeout()
+        assertEquals(before + 1, position.stops)
+        assertTrue(host.said.isEmpty())
+        // A newer question looks for the position itself; the older question's timer leaves that search alone.
+        lane.handle("Wo ist die nächste Apotheke")
+        lane.handle("Wo ist die nächste Bäckerei")
+        val (_, older) = host.timers[1]
+        val (_, newest) = host.timers[2]
+        val running = position.stops
+        older()
+        assertEquals(running, position.stops)
+        assertTrue(host.said.isEmpty())
+        newest()
+        assertEquals(running + 1, position.stops)
+        assertTrue(host.said.single(), host.said.single().startsWith("Ich bekomme gerade keine Position vom Gerät. Wo soll ich suchen?"))
     }
 
     @Test fun `a rough position is said to be rough and the circle starts at its size`() {

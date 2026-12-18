@@ -228,7 +228,11 @@ internal object WorldQuestions {
         "info", "schwerpunkt", "knackpunkt", "witz", "spaß", "spass", "schuld", "risiko", "chance", "zusammenhang",
         "widerspruch", "regel", "vorschrift", "ruhe", "zeit", "begraben", "rest", "schlüsselwort",
         // The phone's camera and its modes (the phone area): "öffne die Kamera im Porträtmodus".
-        "kamera", "selfie", "zoom", "blitz", "hochformat", "querformat", "weitwinkel", "porträt", "portraet", "portrait")
+        "kamera", "selfie", "zoom", "blitz", "hochformat", "querformat", "weitwinkel", "porträt", "portraet", "portrait",
+        // The phone's own functions and what it keeps: "wo ist die Taschenlampe", "wo finde ich das Update".
+        "update", "download", "mikrofon", "taschenlampe", "verlauf", "lautstärke", "lautstaerke", "bluetooth", "hotspot",
+        "benachrichtigung", "benachrichtigungen", "klingelton", "wecker", "timer", "stoppuhr", "screenshot", "papierkorb",
+        "ladegerät", "ladegeraet")
 
     /** Endings that make a word one of the home, the phone or the files ("Vorzimmer", "Nachtmodus", "Textdatei"). */
     private val foreignEndings = listOf("zimmer", "modus", "datei", "dateien", "ordner", "einstellung", "einstellungen")
@@ -255,7 +259,9 @@ internal object WorldQuestions {
      * real names ("Englischer Garten", "Bad Ischl", "Weißes Haus") and count together with a named region.
      */
     private val bareRefused = setOf("garten", "hof", "haus", "keller", "bad", "gang", "flur", "welt", "stadt", "ort", "dorf",
-        "land", "straße", "strasse", "gasse", "platz", "nachbarschaft", "arbeit", "firma", "schule", "kirche", "park", "bahnhof")
+        "land", "straße", "strasse", "gasse", "platz", "nachbarschaft", "arbeit", "firma", "schule", "kirche", "park", "bahnhof",
+        // The phone's picture gallery and the sky ("wo ist die Galerie", "wo ist der Mond") – but "Neue Galerie", "Gasthof zur Sonne".
+        "galerie", "sonne", "mond")
 
     private val articles = setOf("der", "die", "das", "dem", "den", "des")
     /** Places whose own name starts with a word that looks like a German article; it stays. */

@@ -10,6 +10,7 @@ import android.location.LocationManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.provider.ContactsContract
@@ -98,6 +99,12 @@ internal class AndroidWorldContacts(private val context: Context) : WorldContact
 internal class AndroidWorldPosition(private val context: Context) : WorldPosition {
     private var manager: LocationManager? = null
     private val listeners = ArrayList<LocationListener>()
+    /**
+     * Ends a search that nobody ended: the screen that asked may be gone before its own timer ran (its timers do not
+     * run then), and a registered location request keeps the radios and the receiver busy.
+     */
+    private var watchdog: Handler? = null
+    private val giveUp = Runnable { stop() }
 
     private fun granted(permission: String) = context.checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED
 
@@ -145,6 +152,7 @@ internal class AndroidWorldPosition(private val context: Context) : WorldPositio
                 listeners += listener
                 locations.requestLocationUpdates(provider, UPDATE_MILLIS, 0f, listener, Looper.getMainLooper())
             }
+            (watchdog ?: Handler(Looper.getMainLooper()).also { watchdog = it }).postDelayed(giveUp, GIVE_UP_MILLIS)
             LocateStart.STARTED
         } catch (_: SecurityException) {
             stop()
@@ -156,6 +164,7 @@ internal class AndroidWorldPosition(private val context: Context) : WorldPositio
     }
 
     override fun stop() {
+        watchdog?.removeCallbacks(giveUp)
         val locations = manager
         val running = listeners.toList()
         manager = null
@@ -171,6 +180,8 @@ internal class AndroidWorldPosition(private val context: Context) : WorldPositio
 
     companion object {
         const val UPDATE_MILLIS = 1_000L
+        /** A search still running after this long is ended here (the lane itself gives up after 20 seconds). */
+        const val GIVE_UP_MILLIS = 30_000L
         /** A last position at most this old is taken as it is (ten minutes). */
         const val FRESH_MILLIS = 600_000L
         const val UNKNOWN_ACCURACY = 2_000.0
