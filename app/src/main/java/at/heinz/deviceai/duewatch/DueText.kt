@@ -66,6 +66,13 @@ internal object DueText {
     const val POST = "Zur Post gebracht genügt am letzten Tag – die Tage des Postlaufs zählen nicht (§ 89 Abs 1 GOG, " +
         "§ 33 Abs 3 AVG). Elektronisch bei Gericht zählt, wann es vollständig eingelangt ist (§ 89d Abs 1 GOG)."
 
+    /**
+     * Where the suspension never applies: § 222 Abs 1 ZPO (NOR40124564) names only appeal proceedings; § 39 Abs 4 ASGG
+     * (NOR40124905), § 78 Abs 2 Z 3 EO (NOR40233593) and § 254 Abs 1 Z 4 IO (NOR40254170) exclude it.
+     */
+    const val HEMMUNG_ONLY = "Die Hemmung gilt nur für Berufung, Rekurs, Revision und Revisionsrekurs samt Beantwortung – " +
+        "nie beim Arbeits- und Sozialgericht, in Exekution oder Insolvenz."
+
     // § 4 A: the questions of a deadline case, at most three, each only when the fact is missing.
     const val ASK_DELIVERY = "Wie kam es zu dir: persönlich übernommen, hinterlegt mit gelbem Zettel, einfach im " +
         "Postkasten oder elektronisch?"
@@ -207,7 +214,7 @@ internal object DueText {
         val day = SpokenDates.spoken(later, today)
         return when (r.laterKind) {
             DueLaterKind.HEMMUNG -> "Nur wenn es ein Zivilprozess ohne Ausnahme ist, verlängert die ${hemmung(r)} bis $day; " +
-                "darauf würde ich mich nicht verlassen."
+                "darauf würde ich mich nicht verlassen. " + HEMMUNG_ONLY
             DueLaterKind.AVG_CHRISTMAS_EVE -> "Nur bei einer Verwaltungsbehörde zählt der 24. Dezember nicht – dann wäre es " +
                 "$day; darauf würde ich mich nicht verlassen."
             DueLaterKind.OPENED_LATER -> "Nur wenn du es nicht vor ${SpokenDates.spoken(r.servedLatest, today)} geöffnet " +

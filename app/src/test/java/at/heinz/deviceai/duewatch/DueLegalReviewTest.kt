@@ -111,4 +111,40 @@ class DueLegalReviewTest {
         assertEquals(DueText.askDay(DueDelivery.ELECTRONIC), host.replies.last())
         assertTrue(book().isEmpty())
     }
+
+    // --- Where the suspension of § 222 ZPO never applies -----------------------------------------------------------
+
+    /**
+     * § 39 Abs 4 ASGG (NOR40124905), § 78 Abs 2 Z 3 EO (NOR40233593), § 254 Abs 1 Z 4 IO (NOR40254170): „§ 222 ZPO ist
+     * nicht anzuwenden“ – so no suspension is offered there, and its condition says so.
+     */
+    @Test fun theSuspensionIsNeverOfferedBeforeTheLabourCourtInExecutionOrInsolvency() {
+        for (sentence in listOf(
+            "Ich habe ein Urteil vom Arbeits- und Sozialgericht bekommen, Berufung vier Wochen",
+            "Ich habe ein Urteil vom Arbeitsgericht bekommen, Berufung vier Wochen",
+            "Ein Beschluss vom Sozialgericht, Rekurs vierzehn Tage",
+            "Ich habe eine Exekutionsbewilligung bekommen, Rekurs vierzehn Tage",
+            "Beschluss im Insolvenzverfahren, Rekurs vierzehn Tage",
+            "Beschluss im Schuldenregulierungsverfahren, Rekurs vierzehn Tage",
+            "Ein Beschluss im Konkurs, Rekurs vierzehn Tage",
+        )) assertEquals(sentence, true, DueWishes.facts(sentence).exception)
+        assertEquals(DueAuthority.COURT_UNSURE, DueWishes.facts("Ein Schreiben vom Sozialgericht").authority)
+        assertTrue(say("Ich habe am Montag ein Urteil vom Arbeits- und Sozialgericht persönlich übernommen, Berufung vier Wochen"))
+        val entry = book().single()
+        assertEquals(LocalDate.of(2027, 1, 11), entry.due)
+        assertNull("keine Hemmung vor dem Arbeits- und Sozialgericht", entry.later)
+    }
+
+    @Test fun theConditionOfTheSuspensionNamesWhereItNeverApplies() {
+        val condition = AustrianDeadlines.LATER_IF_HEMMUNG
+        assertTrue(condition, condition.startsWith("nur im Zivilprozess"))
+        for (word in listOf("Arbeits- und Sozialgericht", "Exekution", "Insolvenz", "Berufung", "Rekurs", "Revision")) {
+            assertTrue("$word: $condition", condition.contains(word))
+        }
+        val s1 = compute(DueInput(LocalDate.of(2026, 12, 21), DueDelivery.DEPOSITED, 14, DueUnit.DAYS,
+            DueAuthority.COURT_UNSURE, DueRemedy.APPEAL_LIKE))
+        val spoken = DueText.later(s1, today)!!
+        assertTrue(spoken, spoken.contains("Arbeits- und Sozialgericht"))
+        assertTrue(spoken, spoken.contains("Exekution") && spoken.contains("Insolvenz"))
+    }
 }

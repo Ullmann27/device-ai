@@ -21,7 +21,7 @@ internal enum class DueCadence { DAILY, WEEKLY, MONTHLY, YEARLY, SHORT }
  * guesses). [dayText]: the part of the sentence that names the delivery day, read later with the lane's clock; null
  * when the only day named is the day the owner fetched a deposited letter (§ 17 Abs 3 ZustG counts the first day of
  * the pick-up period, never the day of fetching) or any other day that is not the one the law counts from (see
- * [DueWishes.dayText]).
+ * [DueWishes.dayText]). [exception]: true also for a procedure in which § 222 ZPO does not apply at all.
  */
 internal data class DueFacts(
     val delivery: DueDelivery? = null,
@@ -174,18 +174,24 @@ internal object DueWishes {
     private val REMEDY_RX = rx("""\b($REMEDY)\b""")
 
     private val COURT = rx("""\b(gericht|bezirksgericht|landesgericht|oberlandesgericht|beschluss|urteil|zahlungsbefehl|ladung|klage|""" +
-        """rsa|rsb|justizonline|richter|außerstreit|zivilprozess)""")
+        """rsa|rsb|justizonline|richter|außerstreit|zivilprozess|arbeits- und sozialgericht|arbeitsgericht|sozialgericht|""" +
+        """handelsgericht|exekutionsgericht)""")
     private val CIVIL = rx("""\b(zahlungsbefehl|klage|zivilprozess|zivilverfahren|mahnverfahren)\b""")
     private val NONCONTENTIOUS = rx("""\b(außerstreit\p{L}*|pflegschaft\p{L}*|verlassenschaft\p{L}*|obsorge\p{L}*)\b""")
     private val AUTHORITY = rx("""\b(bescheid|strafverfügung|straferkenntnis|behörde|bh|bezirkshauptmannschaft|magistrat|gemeinde|amt|""" +
         """landespolizeidirektion|polizei)\b""")
     private val OUT_OF_SCOPE = rx("""\b(finanzamt|steuer\p{L}*|staatsanwaltschaft|strafsache|strafgericht|strafverfahren|vwgh|""" +
         """verwaltungsgerichtshof|vfgh|verfassungsgerichtshof|revision an den)\b""")
-    // § 222 Abs 2 ZPO (NOR40124564): matters in which the summer and Christmas periods do not suspend the time limit.
+    // § 222 Abs 2 ZPO (NOR40124564): matters in which the summer and Christmas periods do not suspend the time limit; and
+    // the proceedings in which § 222 ZPO does not apply at all: § 39 Abs 4 ASGG (NOR40124905, labour and social
+    // matters), § 78 Abs 2 Z 3 EO (NOR40233593, execution), § 254 Abs 1 Z 4 IO (NOR40254170, insolvency).
     private val EXCEPTION = rx("""\b(unterhalt\p{L}*|einstweilige[nr]? verfügung\p{L}*|verfahrenshilfe\p{L}*|versäumungsurteil|""" +
         """anerkenntnisurteil|besitzstörung\p{L}*|besitzstörungs\p{L}*|wechsel(streit|klage|zahlungsauftrag)\p{L}*|""" +
         """beweissicherung\p{L}*|sicherung von beweisen|wiedereinsetzung\p{L}*|ablehnung\p{L}*|angefangenen baues|""" +
-        """oppositionsklage|impugnationsklage|exszindierungsklage)\b""")
+        """oppositionsklage|impugnationsklage|exszindierungsklage|""" +
+        """arbeits- und sozialgericht\p{L}*|arbeitsgericht\p{L}*|sozialgericht\p{L}*|arbeitsrechtssache\p{L}*|""" +
+        """sozialrechtssache\p{L}*|exekution\p{L}*|insolvenz\p{L}*|konkurs\p{L}*|privatkonkurs\p{L}*|""" +
+        """schuldenregulierung\p{L}*|sanierungsverfahren\p{L}*|zahlungsplan\p{L}*|abschöpfung\p{L}*)\b""")
     private val ABSENT = rx("""\b(nicht (zu ?hause|daheim)|urlaub|verreist|im (spital|krankenhaus))\b""")
 
     private val DEPOSITED = rx("""\b(hinterlegt|gelbe[nr]? zettel|abgeholt|geholt|post(amt|filiale|partner)|abholbereit|abholbar|""" +

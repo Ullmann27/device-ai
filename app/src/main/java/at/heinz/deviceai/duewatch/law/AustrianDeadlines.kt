@@ -101,7 +101,9 @@ internal sealed interface DueOutcome {
  * At most one later variant, A before B before C:
  * - A, § 222 Abs 1 ZPO (NOR40124564): the Notfristen of appeal proceedings are suspended from 15 July to 17 August and
  *   from 24 December to 6 January (both inclusive). Not in non-contentious proceedings (§ 23 Abs 1 AußStrG,
- *   NOR40124990: „ausgenommen § 222 ZPO“), not before an authority, not in the cases of § 222 Abs 2 ZPO.
+ *   NOR40124990: „ausgenommen § 222 ZPO“), not before an authority, not in the cases of § 222 Abs 2 ZPO, and not in
+ *   labour and social matters, execution or insolvency: „§ 222 ZPO ist nicht anzuwenden.“ (§ 39 Abs 4 ASGG,
+ *   NOR40124905), likewise § 78 Abs 2 Z 3 EO (NOR40233593) and § 254 Abs 1 Z 4 IO (NOR40254170).
  * - B, § 33 Abs 2 AVG (NOR40254631): an end on the 24th of December moves on – only before an administrative authority.
  * - C, electronic: the day counted from the deemed service day, only when it was not opened earlier.
  */
@@ -113,10 +115,16 @@ internal object AustrianDeadlines {
     const val MAX_WEEKS = 52
     const val MAX_MONTHS = 24
 
-    const val LATER_IF_HEMMUNG = "nur im Zivilprozess (nicht Außerstreit, nicht Behörde) und wenn keine Ausnahme des " +
-        "§ 222 Abs 2 ZPO greift (etwa Unterhalt, einstweilige Verfügung, Verfahrenshilfe, Versäumungs- oder " +
-        "Anerkenntnisurteil, Besitzstörung, Wechsel, Bau, Streit nach §§ 35–37 EO, Beweissicherung, Wiedereinsetzung, " +
-        "Ablehnung)"
+    /**
+     * § 222 Abs 1 ZPO: only the Notfristen „im Berufungs- und Revisionsverfahren sowie im Rekurs- und
+     * Revisionsrekursverfahren“; never in the proceedings of § 23 Abs 1 AußStrG, § 39 Abs 4 ASGG, § 78 Abs 2 Z 3 EO and
+     * § 254 Abs 1 Z 4 IO, never in the cases of § 222 Abs 2 ZPO.
+     */
+    const val LATER_IF_HEMMUNG = "nur im Zivilprozess (nicht Außerstreit, nicht Arbeits- und Sozialgericht, nicht " +
+        "Exekution oder Insolvenz, nicht Behörde), nur für Berufung, Rekurs, Revision oder Revisionsrekurs samt " +
+        "Beantwortung und wenn keine Ausnahme des § 222 Abs 2 ZPO greift (etwa Unterhalt, einstweilige Verfügung, " +
+        "Verfahrenshilfe, Versäumungs- oder Anerkenntnisurteil, Besitzstörung, Wechsel, Bau, Streit nach §§ 35–37 EO, " +
+        "Beweissicherung, Wiedereinsetzung, Ablehnung)"
     const val LATER_IF_AVG = "nur bei einer Verwaltungsbehörde nach dem AVG – dort zählt der 24. Dezember nicht"
 
     fun laterIfOpened(deemed: LocalDate): String = "nur wenn du es nicht vor ${shortDate(deemed)} geöffnet hast"
