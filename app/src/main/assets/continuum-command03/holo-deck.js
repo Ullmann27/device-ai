@@ -1,0 +1,766 @@
+/*
+ * Holo-Deck · Android-Zusatz zur Kommando-03-Bühne (keine Originaldatei, wird von native-bridge.js nachgeladen).
+ *
+ * Zeigt nur, was Android liefert: vier Displays (D1–D4), eine Tafel, einen Untertitel. Jeder Wert wird hier noch
+ * einmal geprüft und begrenzt; Text wird ausschließlich als Text gesetzt, nie als Markup. Ohne Daten von Android
+ * bleiben die Displays in Bereitschaft bzw. zeigen die echten Gerätewerte, die die Bühne ohnehin erhält.
+ */
+(() => {
+  'use strict';
+  if (window.ContinuumHolo) return;
+  const SVG = 'http://www.w3.org/2000/svg';
+  const SLOTS = Object.freeze(['D1', 'D2', 'D3', 'D4']);
+  const KINDS = new Set(['bars', 'line', 'ring', 'gauges', 'stat', 'compare', 'sources', 'steps', 'text', 'table',
+    'timeline', 'video', 'image']);
+  const TONES = new Set(['cyan', 'violet', 'amber', 'green', 'red', 'blue']);
+  const STEP_STATES = new Set(['DONE', 'ACTIVE', 'WAITING', 'FAILED']);
+  const LINE_KINDS = new Set(['point', 'head', 'formula']);
+  const VIDEO_STATES = new Set(['READY', 'LOADING', 'PLAYING', 'PAUSED', 'ERROR']);
+  const MAX_ROWS = 6, MAX_POINTS = 48, MAX_BOARD = 8, MAX_IMAGE = 400000;
+  const number = new Intl.NumberFormat('de-AT', {maximumFractionDigits: 2});
+
+  const own = (object, key) => Object.prototype.hasOwnProperty.call(object, key);
+  function text(value, max) {
+    if (typeof value !== 'string') return '';
+    const cut = value.replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, max);
+    return /[\uD800-\uDBFF]$/.test(cut) ? cut.slice(0, -1) : cut;
+  }
+  const finite = value => typeof value === 'number' && Number.isFinite(value) ? value : null;
+  const tone = value => TONES.has(value) ? value : null;
+  const clamp01 = value => Math.max(0, Math.min(1, value));
+  const format = value => number.format(value);
+  function shown(value) {
+    // A value may arrive as a number (formatted here) or as an already written figure such as „5 h“.
+    const numeric = finite(value);
+    return numeric !== null ? format(numeric) : text(value, 16);
+  }
+  function el(tag, className, content) {
+    const node = document.createElement(tag);
+    if (className) node.className = className;
+    if (content !== undefined && content !== null) node.textContent = content;
+    return node;
+  }
+  function svg(tag, attributes = {}) {
+    const node = document.createElementNS(SVG, tag);
+    for (const key in attributes) node.setAttribute(key, attributes[key]);
+    return node;
+  }
+  function icon(path) {
+    const root = svg('svg', {viewBox: '0 0 24 24', 'aria-hidden': 'true'});
+    root.appendChild(svg('path', {d: path}));
+    return root;
+  }
+
+  /* ---------- Prüfung der Daten ---------- */
+  function rowsOf(value, max = MAX_ROWS) {
+    const rows = [];
+    for (const row of Array.isArray(value) ? value.slice(0, max) : []) {
+      const label = text(row?.label, 40), amount = finite(row?.value);
+      if (!label || amount === null) continue;
+      rows.push({label, value: amount, tone: tone(row.tone), shown: text(row.shown, 14)});
+    }
+    return rows;
+  }
+  function seriesOf(value) {
+    const series = [];
+    for (const entry of Array.isArray(value) ? value.slice(0, 2) : []) {
+      const points = (Array.isArray(entry?.points) ? entry.points : []).map(finite).filter(point => point !== null)
+        .slice(0, MAX_POINTS);
+      if (points.length >= 2) series.push({label: text(entry.label, 28), points});
+    }
+    return series;
+  }
+  function itemsOf(value, max, map) {
+    const items = [];
+    for (const entry of Array.isArray(value) ? value.slice(0, max) : []) {
+      const item = entry && typeof entry === 'object' ? map(entry) : null;
+      if (item) items.push(item);
+    }
+    return items;
+  }
+  function displayOf(value) {
+    if (!value || typeof value !== 'object' || !SLOTS.includes(value.slot) || !KINDS.has(value.kind)) return null;
+    const display = {slot: value.slot, kind: value.kind, title: text(value.title, 48), note: text(value.note, 70),
+      unit: text(value.unit, 10), tone: tone(value.tone), live: value.live !== false};
+    switch (value.kind) {
+      case 'bars': {
+        display.rows = rowsOf(value.rows);
+        const max = finite(value.max);
+        display.max = max !== null && max > 0 ? max : Math.max(0, ...display.rows.map(row => row.value));
+        return display.rows.length ? display : null;
+      }
+      case 'line':
+        display.series = seriesOf(value.series);
+        display.from = text(value.from, 14); display.to = text(value.to, 14);
+        return display.series.length ? display : null;
+      case 'ring': {
+        const amount = finite(value.value), max = finite(value.max);
+        if (amount === null) return null;
+        display.value = amount; display.max = max !== null && max > 0 ? max : 100; display.label = text(value.label, 50);
+        return display;
+      }
+      case 'gauges':
+        display.items = itemsOf(value.items, 3, entry => {
+          const amount = finite(entry.value), label = text(entry.label, 12);
+          const max = finite(entry.max);
+          return amount === null || !label ? null :
+            {label, value: amount, max: max !== null && max > 0 ? max : 100, unit: text(entry.unit, 4), tone: tone(entry.tone)};
+        });
+        return display.items.length ? display : null;
+      case 'stat':
+        display.value = shown(value.value); display.label = text(value.label, 90); display.delta = text(value.delta, 18);
+        display.trend = ['up', 'down', 'flat'].includes(value.trend) ? value.trend : 'up';
+        display.spark = (Array.isArray(value.spark) ? value.spark : []).map(finite).filter(point => point !== null)
+          .slice(0, MAX_POINTS);
+        return display.value ? display : null;
+      case 'compare': {
+        const side = entry => {
+          const label = text(entry?.label, 28), amount = finite(entry?.value);
+          return label && amount !== null ? {label, value: amount, shown: text(entry.shown, 14)} : null;
+        };
+        display.left = side(value.left); display.right = side(value.right);
+        return display.left && display.right ? display : null;
+      }
+      case 'sources':
+        display.items = itemsOf(value.items, 5, entry => {
+          const label = text(entry.label, 90);
+          return label ? {label, sub: text(entry.host, 60), id: text(entry.id, 64)} : null;
+        });
+        return display.items.length ? display : null;
+      case 'steps':
+        display.items = itemsOf(value.items, MAX_ROWS, entry => {
+          const label = text(entry.label, 90);
+          return label ? {label, state: STEP_STATES.has(entry.state) ? entry.state : 'WAITING'} : null;
+        });
+        return display.items.length ? display : null;
+      case 'text':
+        display.lead = text(value.lead, 90);
+        display.lines = (Array.isArray(value.lines) ? value.lines.slice(0, 5) : []).map(line => text(line, 120)).filter(Boolean);
+        return display.lead || display.lines.length ? display : null;
+      case 'table':
+        display.columns = (Array.isArray(value.columns) ? value.columns.slice(0, 4) : []).map(cell => text(cell, 18));
+        display.rows = (Array.isArray(value.rows) ? value.rows.slice(0, 5) : []).filter(Array.isArray)
+          .map(row => row.slice(0, 4).map(cell => finite(cell) !== null ? format(cell) : text(cell, 26)));
+        return display.columns.length >= 2 && display.rows.length ? display : null;
+      case 'timeline':
+        display.items = itemsOf(value.items, 5, entry => {
+          const label = text(entry.label, 80);
+          return label ? {label, when: text(entry.when, 16)} : null;
+        });
+        return display.items.length ? display : null;
+      case 'video':
+        display.headline = text(value.headline, 120); display.channel = text(value.channel, 60);
+        display.duration = text(value.duration, 12);
+        display.state = VIDEO_STATES.has(value.state) ? value.state : 'READY';
+        display.thumb = imageOf(value.thumbDataUri);
+        return display.headline ? display : null;
+      case 'image':
+        display.image = imageOf(value.dataUri);
+        return display.image ? display : null;
+      default:
+        return null;
+    }
+  }
+  function imageOf(value) {
+    return typeof value === 'string' && value.length <= MAX_IMAGE &&
+      /^data:image\/(?:jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(value) ? value : null;
+  }
+  function boardOf(value) {
+    if (!value || typeof value !== 'object') return null;
+    const lines = itemsOf(value.lines, MAX_BOARD, entry => {
+      const line = text(entry.text, 160);
+      return line ? {text: line, state: STEP_STATES.has(entry.state) ? entry.state : 'DONE',
+        kind: LINE_KINDS.has(entry.kind) ? entry.kind : 'point'} : null;
+    });
+    return lines.length ? {title: text(value.title, 80), lines} : null;
+  }
+  /** Android's holo packet. Anything malformed is simply absent; a missing revision means no packet at all. */
+  function holoOf(value) {
+    if (!value || typeof value !== 'object' || !Number.isSafeInteger(value.revision) || value.revision < 0) return null;
+    const displays = new Map();
+    for (const entry of Array.isArray(value.displays) ? value.displays.slice(0, 8) : []) {
+      const display = displayOf(entry);
+      if (display && !displays.has(display.slot)) displays.set(display.slot, display);
+    }
+    return {revision: value.revision, open: value.open === true, mode: value.mode === 'cinema' ? 'cinema' : 'talk',
+      title: text(value.title, 140), focus: SLOTS.includes(value.focus) ? value.focus : null,
+      caption: text(value.caption, 260), displays, board: boardOf(value.board), screen: screenOf(value.screen)};
+  }
+  function screenOf(value) {
+    if (!value || typeof value !== 'object') return null;
+    return {note: text(value.note, 140), state: VIDEO_STATES.has(value.state) ? value.state : 'READY',
+      thumb: imageOf(value.thumbDataUri)};
+  }
+
+  /* ---------- Zeichnen der Display-Inhalte ---------- */
+  function drawBars(display) {
+    const root = el('div', 'holo-bars');
+    for (const row of display.rows) {
+      const line = el('div', 'holo-bar');
+      if (row.tone) line.dataset.tone = row.tone;
+      const value = el('span', 'holo-bar-value', row.shown || format(row.value));
+      if (display.unit && !row.shown) value.appendChild(el('small', '', display.unit));
+      const track = el('span', 'holo-bar-track'), fill = el('i', 'holo-bar-fill');
+      fill.style.setProperty('--v', String(display.max > 0 ? clamp01(row.value / display.max) : 0));
+      track.appendChild(fill);
+      line.append(el('span', 'holo-bar-label', row.label), value, track);
+      root.appendChild(line);
+    }
+    return root;
+  }
+  function pathOf(points, low, high, width, height) {
+    const span = high - low || 1, step = width / (points.length - 1);
+    return points.map((point, index) =>
+      (index ? 'L' : 'M') + (index * step).toFixed(1) + ' ' + (height - (point - low) / span * height).toFixed(1)).join(' ');
+  }
+  function drawLine(display) {
+    const root = el('div', 'holo-line'), plot = el('div', 'holo-line-plot');
+    const all = display.series.flatMap(series => series.points);
+    const low = Math.min(...all), high = Math.max(...all), W = 300, H = 100;
+    const chart = svg('svg', {viewBox: `0 -4 ${W} ${H + 8}`, preserveAspectRatio: 'none', 'aria-hidden': 'true'});
+    const defs = svg('defs'), gradient = svg('linearGradient', {id: 'holo-area', x1: 0, y1: 0, x2: 0, y2: 1});
+    gradient.append(svg('stop', {offset: 0, 'stop-color': '#45f3ff', 'stop-opacity': .34}),
+      svg('stop', {offset: 1, 'stop-color': '#45f3ff', 'stop-opacity': 0}));
+    defs.appendChild(gradient); chart.appendChild(defs);
+    for (const y of [0, H / 2, H]) chart.appendChild(svg('line', {class: 'grid', x1: 0, x2: W, y1: y, y2: y}));
+    display.series.forEach((series, index) => {
+      const path = pathOf(series.points, low, high, W, H);
+      if (!index) chart.appendChild(svg('path', {class: 'area', d: `${path} L${W} ${H} L0 ${H} Z`}));
+      chart.appendChild(svg('path', {class: index ? 'curve second' : 'curve', d: path, pathLength: 1}));
+    });
+    plot.appendChild(chart);
+    const last = display.series[0].points.at(-1);
+    plot.appendChild(el('span', 'holo-line-peak', format(last) + (display.unit ? ' ' + display.unit : '')));
+    root.appendChild(plot);
+    if (display.series.some(series => series.label)) {
+      const legend = el('div', 'holo-legend');
+      for (const series of display.series) legend.appendChild(el('span', '', series.label || 'Reihe'));
+      root.appendChild(legend);
+    } else if (display.from || display.to) {
+      const axis = el('div', 'holo-line-axis');
+      axis.append(el('span', '', display.from), el('span', '', display.to));
+      root.appendChild(axis);
+    }
+    return root;
+  }
+  function ring(value, max, unit, label, color) {
+    const root = el('div', 'holo-ring'), plot = el('div', 'holo-ring-plot');
+    const chart = svg('svg', {viewBox: '0 0 44 44', 'aria-hidden': 'true'});
+    chart.append(svg('circle', {class: 'ticks', cx: 22, cy: 22, r: 20.4, pathLength: 100}),
+      svg('circle', {class: 'track', cx: 22, cy: 22, r: 15.9155, pathLength: 100}));
+    const arc = svg('circle', {class: 'value', cx: 22, cy: 22, r: 15.9155, pathLength: 100});
+    arc.style.setProperty('--v', String(clamp01(value / max)));
+    if (color) arc.style.stroke = `var(--h-${color})`;
+    chart.appendChild(arc); plot.appendChild(chart);
+    const figure = el('span', 'holo-ring-number', format(value));
+    if (unit) figure.appendChild(el('small', '', unit));
+    plot.appendChild(figure); root.appendChild(plot);
+    if (label) root.appendChild(el('span', 'holo-ring-label', label));
+    return root;
+  }
+  function drawStat(display) {
+    const root = el('div', 'holo-stat'), value = el('div', 'holo-stat-value', display.value);
+    if (display.unit) value.appendChild(el('small', '', display.unit));
+    root.appendChild(value);
+    if (display.label) root.appendChild(el('div', 'holo-stat-label', display.label));
+    if (display.delta) {const delta = el('span', 'holo-delta', display.delta); delta.dataset.trend = display.trend; root.appendChild(delta);}
+    if (display.spark.length >= 2) {
+      const chart = svg('svg', {class: 'holo-spark', viewBox: '0 0 300 30', preserveAspectRatio: 'none', 'aria-hidden': 'true'});
+      chart.appendChild(svg('path', {d: pathOf(display.spark, Math.min(...display.spark), Math.max(...display.spark), 300, 30)}));
+      root.appendChild(chart);
+    }
+    return root;
+  }
+  function drawCompare(display) {
+    const root = el('div', 'holo-compare'), row = el('div', 'holo-compare-row');
+    const side = entry => {
+      const node = el('div', 'holo-compare-side'), figure = el('b', '', entry.shown || format(entry.value));
+      node.append(figure, el('span', '', entry.label));
+      return node;
+    };
+    row.append(side(display.left), el('span', 'holo-compare-vs', 'VS'), side(display.right));
+    const split = el('div', 'holo-compare-split');
+    for (const entry of [display.left, display.right]) {
+      const part = el('i'); part.style.setProperty('--share', String(Math.max(.02, Math.abs(entry.value)))); split.appendChild(part);
+    }
+    root.append(row, split);
+    return root;
+  }
+  function drawList(display, marks) {
+    const root = el('ol', 'holo-list');
+    display.items.forEach((item, index) => {
+      const line = el('li');
+      if (item.state) line.dataset.state = item.state;
+      if (item.id) line.dataset.holoSource = item.id;
+      const mark = marks ? (item.state === 'DONE' ? '✓' : item.state === 'ACTIVE' ? '▸' : item.state === 'FAILED' ? '×' : '·')
+        : String(index + 1).padStart(2, '0');
+      line.append(el('span', 'n', mark), el('span', 't', item.label));
+      if (item.sub) line.appendChild(el('span', 's', item.sub));
+      root.appendChild(line);
+    });
+    return root;
+  }
+  function drawText(display) {
+    const root = el('div', 'holo-text');
+    if (display.lead) root.appendChild(el('div', 'lead', display.lead));
+    for (const line of display.lines) root.appendChild(el('div', 'line', line));
+    return root;
+  }
+  function drawTable(display) {
+    const root = el('table', 'holo-table'), head = el('tr');
+    for (const column of display.columns) head.appendChild(el('th', '', column));
+    root.appendChild(head);
+    for (const row of display.rows) {
+      const line = el('tr');
+      for (let index = 0; index < display.columns.length; index++) line.appendChild(el('td', '', row[index] ?? ''));
+      root.appendChild(line);
+    }
+    return root;
+  }
+  function drawTimeline(display) {
+    const root = el('ol', 'holo-timeline');
+    for (const item of display.items) {
+      const line = el('li');
+      if (item.when) line.appendChild(el('b', '', item.when));
+      line.appendChild(el('span', '', item.label));
+      root.appendChild(line);
+    }
+    return root;
+  }
+  function drawVideo(display) {
+    const root = el('div', 'holo-video'), meta = el('div', 'holo-video-meta');
+    root.dataset.state = display.state;
+    if (display.thumb) root.style.backgroundImage = `url("${display.thumb}")`;
+    root.appendChild(el('span', 'holo-video-play'));
+    meta.appendChild(el('b', '', display.headline));
+    const sub = [display.channel, display.duration].filter(Boolean).join(' · ');
+    if (sub) meta.appendChild(el('span', '', sub));
+    root.appendChild(meta);
+    return root;
+  }
+  function drawBody(display) {
+    switch (display.kind) {
+      case 'bars': return drawBars(display);
+      case 'line': return drawLine(display);
+      case 'ring': return ring(display.value, display.max, display.unit, display.label, null);
+      case 'gauges': {
+        const root = el('div', 'holo-gauges');
+        for (const item of display.items) root.appendChild(ring(item.value, item.max, item.unit, item.label, item.tone));
+        return root;
+      }
+      case 'stat': return drawStat(display);
+      case 'compare': return drawCompare(display);
+      case 'sources': return drawList(display, false);
+      case 'steps': return drawList(display, true);
+      case 'text': return drawText(display);
+      case 'table': return drawTable(display);
+      case 'timeline': return drawTimeline(display);
+      case 'video': return drawVideo(display);
+      default: {
+        const image = el('div', 'holo-image'); image.style.backgroundImage = `url("${display.image}")`; return image;
+      }
+    }
+  }
+  function drawIdle() {
+    const root = el('div', 'holo-idle'), mark = svg('svg', {viewBox: '0 0 54 54', 'aria-hidden': 'true'});
+    mark.append(svg('circle', {cx: 27, cy: 27, r: 20}), svg('circle', {cx: 27, cy: 27, r: 11}),
+      svg('path', {d: 'M27 3v10M27 41v10M3 27h10M41 27h10'}));
+    root.append(mark, el('span', '', 'BEREIT'));
+    return root;
+  }
+
+  /* ---------- Aufbau ---------- */
+  let host = null, root = null, stage = null, parts = null, mounted = false;
+  let current = null, ambient = null, override = null, androidOpen = false, zoom = null, liveFocus = undefined, liveCaption = undefined;
+  const signatures = new Map(), boardSignatures = [];
+  let beamFrame = 0, layoutFrame = 0;
+
+  function build() {
+    stage = document.querySelector('.center-stage .presence');
+    if (!stage || root) return !!root;
+    root = el('div'); root.id = 'holo-deck'; root.setAttribute('aria-label', 'Holo-Deck');
+    const back = el('div', 'holo-back');
+    const floor = el('div', 'holo-floor'); floor.appendChild(el('i'));
+    back.append(el('i', 'holo-stars'), el('i', 'holo-horizon'), floor, el('i', 'holo-pillar l'), el('i', 'holo-pillar r'),
+      el('i', 'holo-emitter'));
+    const beams = svg('svg', {class: 'holo-beams', 'aria-hidden': 'true'});
+    const defs = svg('defs'), fill = svg('linearGradient', {id: 'holo-beam-fill', gradientUnits: 'userSpaceOnUse'});
+    fill.append(svg('stop', {offset: 0, 'stop-color': '#45f3ff', 'stop-opacity': .42}),
+      svg('stop', {offset: .5, 'stop-color': '#5aa2ff', 'stop-opacity': .16}),
+      svg('stop', {offset: 1, 'stop-color': '#a678ff', 'stop-opacity': .07}));
+    const stroke = svg('linearGradient', {id: 'holo-beam-stroke', gradientUnits: 'userSpaceOnUse'});
+    stroke.append(svg('stop', {offset: 0, 'stop-color': '#bffcff', 'stop-opacity': .9}),
+      svg('stop', {offset: 1, 'stop-color': '#a678ff', 'stop-opacity': .55}));
+    defs.append(fill, stroke);
+    const beam = svg('g', {class: 'holo-beam'}), cone = svg('polygon', {fill: 'url(#holo-beam-fill)'});
+    const lineA = svg('line', {class: 'holo-beam-edge'}), lineB = svg('line', {class: 'holo-beam-edge'});
+    const lineC = svg('line', {class: 'holo-beam-line'});
+    beam.append(cone, lineA, lineB, lineC); beams.append(defs, beam);
+
+    const hud = el('header', 'holo-hud'), brand = el('span', 'holo-brand');
+    brand.append(el('b', '', 'CONTINUUM'), el('strong', '', 'HOLO-DECK'));
+    const topic = el('span', 'holo-topic'), chip = el('span', 'holo-chip', 'BEREIT'), clock = el('span', 'holo-clock');
+    const exit = el('button', 'holo-icon'); exit.type = 'button'; exit.dataset.holo = 'exit';
+    exit.setAttribute('aria-label', 'Holo-Deck verlassen'); exit.title = 'Holo-Deck verlassen';
+    exit.appendChild(icon('M9 4H4v5M15 4h5v5M4 15v5h5M20 15v5h-5M9 9l-5-5M15 9l5-5M9 15l-5 5M15 15l5 5'));
+    hud.append(brand, topic, clock, chip, exit);
+
+    const slots = new Map();
+    for (const name of SLOTS) {
+      const slot = el('div', 'holo-slot'); slot.dataset.slot = name; slot.dataset.live = 'false';
+      const pane = el('article', 'holo-pane'); pane.setAttribute('role', 'button'); pane.tabIndex = 0;
+      pane.dataset.holo = 'zoom'; pane.dataset.slot = name;
+      const head = el('div', 'holo-head');
+      const title = el('span', 'holo-title', 'Bereit');
+      head.append(el('span', 'holo-tag', name), title, el('i', 'holo-led'));
+      const body = el('div', 'holo-body'), foot = el('div', 'holo-foot'), note = el('span');
+      foot.append(note, el('i'));
+      pane.append(head, body, foot, el('i', 'holo-scan'));
+      slot.appendChild(pane);
+      slots.set(name, {slot, pane, title, body, note});
+    }
+    const screen = el('div', 'holo-screen'), screenBox = el('div'), screenNote = el('span', 'holo-screen-note');
+    screenBox.appendChild(screenNote); screen.appendChild(screenBox);
+
+    const caption = el('div', 'holo-caption'), eq = el('span', 'holo-eq'), captionText = el('div', 'holo-caption-text');
+    for (let index = 0; index < 5; index++) eq.appendChild(el('i'));
+    caption.append(eq, captionText);
+
+    const board = el('section', 'holo-board'); board.dataset.empty = 'true';
+    const boardHead = el('div', 'holo-board-head'), boardTitle = el('span'), boardCount = el('em');
+    boardHead.append(el('b', '', 'TAFEL'), boardTitle, boardCount);
+    const boardLines = el('ol', 'holo-board-lines');
+    board.append(boardHead, boardLines);
+
+    const dock = el('footer', 'holo-dock');
+    const key = (name, label, path) => {
+      const button = el('button', 'holo-key'); button.type = 'button'; button.dataset.holo = name;
+      button.append(icon(path), el('span', '', label));
+      return button;
+    };
+    const keyboard = key('keyboard', 'Tippen', 'M3 6h18v12H3zM7 10h.01M11 10h.01M15 10h.01M7 14h10');
+    const mic = el('button', 'holo-mic'); mic.type = 'button'; mic.dataset.holo = 'mic';
+    mic.setAttribute('aria-label', 'Sprechen'); mic.title = 'Sprechen';
+    mic.appendChild(icon('M12 3a3 3 0 0 0-3 3v6a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3ZM5 11v1a7 7 0 0 0 14 0v-1M12 19v3M8 22h8'));
+    const stop = key('stop', 'Stopp', 'M7 7h10v10H7z'); stop.style.visibility = 'hidden';
+    dock.append(keyboard, mic, stop);
+
+    root.append(back, beams, hud, ...[...slots.values()].map(entry => entry.slot), screen, caption, board, dock);
+    stage.insertBefore(root, stage.firstChild);
+    parts = {slots, topic, chip, clock, caption, captionText, board, boardTitle, boardCount, boardLines, beam, cone, lineA, lineB, lineC,
+      fill, stroke, stop, screen, screenBox, screenNote};
+    tick(); setInterval(tick, 20000);
+
+    // The way in, shown in the normal stage next to the room's headline.
+    const topline = stage.querySelector('.presence-topline');
+    if (topline && !topline.querySelector('.holo-enter')) {
+      const enter = el('button', 'holo-enter'); enter.type = 'button'; enter.dataset.holo = 'enter';
+      enter.append(icon('M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5M9 12h6M12 9v6'), el('span', '', 'HOLO-DECK'));
+      topline.appendChild(enter);
+    }
+    document.addEventListener('click', onClick, true);
+    document.addEventListener('keydown', event => {
+      if ((event.key === 'Enter' || event.key === ' ') && event.target?.dataset?.holo === 'zoom') {
+        event.preventDefault(); toggleZoom(event.target.dataset.slot);
+      } else if (event.key === 'Escape' && isOpen()) {event.preventDefault(); setOpen(false, true);}
+    });
+    if (typeof ResizeObserver === 'function') new ResizeObserver(() => scheduleLayout()).observe(stage);
+    window.addEventListener('resize', scheduleLayout);
+    return true;
+  }
+  function onClick(event) {
+    const target = event.target.closest?.('[data-holo]');
+    if (!target) return;
+    const action = target.dataset.holo;
+    if (action === 'zoom') {
+      const source = event.target.closest('[data-holo-source]');
+      if (source && host?.send) {event.preventDefault(); event.stopImmediatePropagation(); host.send('open-source', source.dataset.holoSource); return;}
+      toggleZoom(target.dataset.slot); return;
+    }
+    event.preventDefault(); event.stopImmediatePropagation();
+    if (action === 'enter') setOpen(true, true);
+    else if (action === 'exit') setOpen(false, true);
+    else if (action === 'mic') host?.send?.('route', 'voice-input');
+    else if (action === 'stop') host?.send?.('route', 'stop');
+    else if (action === 'keyboard') {
+      setOpen(false, true);
+      const field = document.querySelector('#command-input');
+      if (field && document.visibilityState === 'visible') field.focus({preventScroll: false});
+    }
+  }
+  function tick() {
+    // The device's own clock, hours and minutes; redrawn only when the minute changes.
+    const now = new Date(), value = String(now.getHours()).padStart(2, '0') + ':' + String(now.getMinutes()).padStart(2, '0');
+    if (!parts || parts.clock.textContent === value) return;
+    parts.clock.textContent = value;
+    if (isOpen()) renderDisplays();
+  }
+  function toggleZoom(slot) {
+    zoom = zoom === slot ? null : slot;
+    if (zoom) root.dataset.zoom = zoom; else delete root.dataset.zoom;
+    scheduleLayout();
+  }
+  const isOpen = () => document.body.classList.contains('holo-on');
+  function setOpen(open, byOwner) {
+    if (byOwner) {override = open; host?.send?.('route', open ? 'holo-on' : 'holo-off');}
+    if (isOpen() === open) return;
+    document.body.classList.toggle('holo-on', open);
+    root?.setAttribute('aria-hidden', String(!open));
+    if (!open) {zoom = null; if (root) delete root.dataset.zoom; clearCoreSize();}
+    scheduleLayout();
+  }
+
+  /* ---------- Lage von Kopf, Kugel und Lichtstrahl ---------- */
+  function clearCoreSize() {
+    for (const name of ['--holo-orb-w', '--holo-orb-h', '--holo-orb-top', '--holo-av-w', '--holo-av-h', '--holo-av-top'])
+      stage?.style.removeProperty(name);
+  }
+  function scheduleLayout() {
+    if (layoutFrame || !root) return;
+    layoutFrame = requestAnimationFrame(() => {layoutFrame = 0; layout();});
+  }
+  function layout() {
+    if (!isOpen() || !stage) return;
+    const system = stage.querySelector('.presence-system');
+    if (!system) return;
+    const cell = system.getBoundingClientRect();
+    if (cell.width < 40 || cell.height < 40) return;
+    // The head keeps its proportions; the sphere is a little larger and may reach behind the displays.
+    const narrow = window.innerWidth < 700;
+    const avatarHeight = Math.min(cell.height * (narrow ? 1.02 : .7), cell.width * (narrow ? .95 : 1.66));
+    const avatarWidth = avatarHeight * (narrow ? 1.12 : .82);
+    const orbHeight = avatarHeight * 1.08, orbWidth = Math.max(avatarWidth * 1.1, orbHeight * .82);
+    const top = Math.max(0, (cell.height - orbHeight) / (narrow ? 2 : 2.6));
+    const set = (name, value) => stage.style.setProperty(name, Math.round(value) + 'px');
+    set('--holo-orb-w', orbWidth); set('--holo-orb-h', orbHeight); set('--holo-orb-top', top);
+    set('--holo-av-w', avatarWidth); set('--holo-av-h', avatarHeight); set('--holo-av-top', top + (orbHeight - avatarHeight) * .62);
+    placeBeam();
+    reportScreen();
+  }
+  function placeBeam() {
+    const focus = effectiveFocus();
+    const target = focus ? parts.slots.get(focus) : null;
+    const system = stage.querySelector('.presence-system');
+    if (!target || !system || target.slot.dataset.live !== 'true' || (zoom && zoom !== focus)) {
+      parts.beam.dataset.on = 'false'; return;
+    }
+    const base = stage.getBoundingClientRect(), cell = system.getBoundingClientRect(), pane = target.pane.getBoundingClientRect();
+    const orb = (stage.querySelector('.orb-zone') || system).getBoundingClientRect();
+    if (!pane.width || !cell.width || !orb.width) {parts.beam.dataset.on = 'false'; return;}
+    const narrow = window.innerWidth < 700;
+    const centerX = orb.left + orb.width / 2 - base.left, centerY = orb.top + orb.height * .44 - base.top;
+    let ax, ay, bx, by;
+    if (narrow) {            // displays below the head: the beam lands on the top edge
+      ax = pane.left + pane.width * .2 - base.left; bx = pane.right - pane.width * .2 - base.left; ay = by = pane.top - base.top + 3;
+    } else {                 // displays beside the head: the beam lands on the inner edge
+      const left = pane.left + pane.width / 2 < cell.left + cell.width / 2;
+      ax = bx = (left ? pane.right - 3 : pane.left + 3) - base.left;
+      ay = pane.top + pane.height * .14 - base.top; by = pane.bottom - pane.height * .14 - base.top;
+    }
+    // The beam leaves the sphere at its rim, towards the display, so it never crosses the face.
+    const midX = (ax + bx) / 2, midY = (ay + by) / 2, dx = midX - centerX, dy = midY - centerY, length = Math.hypot(dx, dy) || 1;
+    const rim = Math.min(orb.width * .2, length * .5);
+    const originX = centerX + dx / length * rim, originY = centerY + dy / length * rim;
+    const round = value => Math.round(value * 10) / 10;
+    parts.cone.setAttribute('points', `${round(originX)},${round(originY)} ${round(ax)},${round(ay)} ${round(bx)},${round(by)}`);
+    for (const [line, x, y] of [[parts.lineA, ax, ay], [parts.lineB, bx, by], [parts.lineC, midX, midY]]) {
+      line.setAttribute('x1', round(originX)); line.setAttribute('y1', round(originY));
+      line.setAttribute('x2', round(x)); line.setAttribute('y2', round(y));
+    }
+    for (const gradient of [parts.fill, parts.stroke]) {
+      gradient.setAttribute('x1', round(originX)); gradient.setAttribute('y1', round(originY));
+      gradient.setAttribute('x2', round(midX)); gradient.setAttribute('y2', round(midY));
+    }
+    parts.beam.dataset.on = 'true';
+  }
+  let reportedScreen = '';
+  /** Tells Android where the cinema screen is (CSS pixels of this page), so that its player can sit exactly on it. */
+  function reportScreen() {
+    if (!host?.screen) return;
+    const cinema = isOpen() && stage.dataset.holoMode === 'cinema';
+    const box = cinema ? parts.screenBox.getBoundingClientRect() : null;
+    const value = box && box.width > 40 ? [box.left, box.top, box.width, box.height].map(Math.round).join(',') : '';
+    if (value === reportedScreen) return;
+    reportedScreen = value; host.screen(value);
+  }
+
+  /* ---------- Inhalte ---------- */
+  function ambientDisplays() {
+    const state = ambient || {}, displays = new Map();
+    const gauges = [];
+    if (finite(state.cpu) !== null) gauges.push({label: 'CPU', value: Math.round(state.cpu), unit: '%', tone: 'cyan'});
+    if (finite(state.ram) !== null) gauges.push({label: 'RAM', value: Math.round(state.ram), unit: '%', tone: 'violet'});
+    if (finite(state.battery) !== null) gauges.push({label: 'AKKU', value: Math.round(state.battery), unit: '%', tone: 'green'});
+    if (gauges.length) displays.set('D1', {slot: 'D1', kind: 'gauges', title: 'System', note: 'Messwerte dieses Geräts', items: gauges});
+    const rows = (state.core || []).filter(row => Array.isArray(row) && row.length === 2);
+    if (rows.length) displays.set('D2', {slot: 'D2', kind: 'table', title: 'Kern', note: '', tone: 'violet',
+      columns: ['Bereich', 'Zustand'], rows});
+    if (state.steps?.length) displays.set('D3', {slot: 'D3', kind: 'steps', title: 'Auftrag', note: state.orderTitle || '', tone: 'amber',
+      items: state.steps});
+    if (state.sources?.length) displays.set('D4', {slot: 'D4', kind: 'sources', title: 'Quellen', note: 'Antippen öffnet die Quelle',
+      tone: 'blue', items: state.sources});
+    if (!displays.has('D3')) {
+      const now = new Date();
+      displays.set('D3', {slot: 'D3', kind: 'stat', title: 'Heute', tone: 'green',
+        value: String(now.getHours()).padStart(2, '0') + ':' + String(now.getMinutes()).padStart(2, '0'), unit: 'Uhr',
+        label: now.toLocaleDateString('de-AT', {weekday: 'long', day: 'numeric', month: 'long', year: 'numeric'})});
+    }
+    if (!displays.has('D4')) displays.set('D4', {slot: 'D4', kind: 'text', title: 'Sag zum Beispiel', tone: 'violet',
+      lines: ['„Was steht heute an?“', '„Zeig mir das neueste Video von …“', '„Lies mir meine letzten Nachrichten vor.“',
+        '„Erklär mir das mit Zahlen und Bildern.“']});
+    for (const [slot, raw] of displays) {const display = displayOf(raw); if (display) displays.set(slot, display); else displays.delete(slot);}
+    return displays;
+  }
+  function restart(node, flag) {
+    // One entrance per change: alternating the mark restarts the short animation without touching the layout.
+    node.dataset[flag] = node.dataset[flag] === 'a' ? 'b' : 'a';
+  }
+  function renderDisplays() {
+    const given = current?.displays ?? new Map(), fallback = given.size < SLOTS.length ? ambientDisplays() : new Map();
+    for (const name of SLOTS) {
+      const display = given.get(name) ?? fallback.get(name) ?? null, part = parts.slots.get(name);
+      const signature = display ? JSON.stringify(display) : 'idle';
+      if (signatures.get(name) === signature) continue;
+      const wasLive = part.slot.dataset.live === 'true';
+      signatures.set(name, signature);
+      part.body.replaceChildren(display && display.live ? drawBody(display) : drawIdle());
+      part.body.dataset.fill = String(!!display && display.live && ['line', 'video', 'image'].includes(display.kind));
+      part.title.textContent = display?.title || 'Bereit';
+      part.note.textContent = display?.note ||
+        (display?.unit && (display.kind === 'bars' || display.kind === 'line') ? 'Einheit: ' + display.unit : '');
+      if (display?.tone) part.pane.dataset.tone = display.tone; else delete part.pane.dataset.tone;
+      part.pane.setAttribute('aria-label', name + (display?.title ? ' · ' + display.title : ' · bereit'));
+      const live = !!display && display.live;
+      part.slot.dataset.live = String(live);
+      if (live && (!wasLive || given.has(name))) restart(part.slot, 'enter');
+      // Bars and rings grow from zero: the value is applied one frame after the element exists.
+      if (live) for (const node of part.body.querySelectorAll('.holo-bar-fill,.holo-ring .value')) {
+        const value = node.style.getPropertyValue('--v');
+        node.style.setProperty('--v', '0');
+        requestAnimationFrame(() => requestAnimationFrame(() => node.style.setProperty('--v', value)));
+      }
+    }
+  }
+  function renderBoard() {
+    const board = current?.board ?? ambientBoard();
+    parts.board.dataset.empty = String(!board);
+    if (!board) {parts.boardLines.replaceChildren(); boardSignatures.length = 0; return;}
+    parts.boardTitle.textContent = board.title;
+    const done = board.lines.filter(line => line.state === 'DONE').length;
+    parts.boardCount.textContent = done + ' / ' + board.lines.length;
+    parts.boardLines.dataset.columns = board.lines.length > 4 ? '2' : '1';
+    board.lines.forEach((line, index) => {
+      let row = parts.boardLines.children[index];
+      const signature = line.kind + '|' + line.text;
+      if (!row) {
+        row = el('li'); row.append(el('span', 'n'), el('span', 't'));
+        parts.boardLines.appendChild(row);
+      }
+      if (boardSignatures[index] !== signature) {
+        boardSignatures[index] = signature;
+        row.children[1].textContent = line.text; row.dataset.kind = line.kind; restart(row, 'enter');
+      }
+      row.children[0].textContent = line.state === 'DONE' ? '✓' : String(index + 1).padStart(2, '0');
+      if (row.dataset.state !== line.state) row.dataset.state = line.state;
+    });
+    while (parts.boardLines.children.length > board.lines.length) parts.boardLines.lastElementChild.remove();
+    boardSignatures.length = board.lines.length;
+  }
+  function ambientBoard() {
+    const steps = ambient?.steps;
+    if (!steps?.length) return null;
+    return {title: ambient.orderTitle || 'Laufender Auftrag',
+      lines: steps.map(step => ({text: step.label, state: step.state, kind: 'point'}))};
+  }
+  const effectiveFocus = () => liveFocus !== undefined ? liveFocus : current?.focus ?? null;
+  function renderFocus() {
+    const focus = effectiveFocus();
+    if (focus) root.dataset.focus = focus; else delete root.dataset.focus;
+    const caption = liveCaption !== undefined ? liveCaption : current?.caption ?? '';
+    if (parts.captionText.textContent !== caption) parts.captionText.textContent = caption;
+    parts.caption.dataset.empty = String(!caption);
+    placeBeam();
+  }
+  const chips = Object.freeze({speaking: 'SPRICHT', listening: 'HÖRT ZU', working: 'ARBEITET', idle: 'BEREIT'});
+  function renderState() {
+    const scene = own(chips, ambient?.scene) ? ambient.scene : 'idle';
+    root.dataset.state = scene;
+    parts.chip.dataset.tone = scene;
+    const label = text(ambient?.statusLabel, 24) || chips[scene];
+    if (parts.chip.textContent !== label) parts.chip.textContent = label;
+    parts.stop.style.visibility = ambient?.busy === true ? 'visible' : 'hidden';
+    const topic = current?.title || text(ambient?.orderTitle, 140);
+    if (parts.topic.textContent !== topic) parts.topic.textContent = topic;
+  }
+  function renderScreen() {
+    const mode = current?.mode === 'cinema' ? 'cinema' : 'talk';
+    if (stage.dataset.holoMode !== mode) {stage.dataset.holoMode = mode; scheduleLayout();}
+    const screen = current?.screen;
+    parts.screenNote.textContent = screen?.note ?? '';
+    parts.screenBox.style.backgroundImage = screen?.thumb ? `url("${screen.thumb}")` : '';
+    parts.screen.dataset.state = screen?.state ?? 'READY';
+  }
+
+  /* ---------- Neigung des Geräts: leichte räumliche Verschiebung ---------- */
+  let tiltBase = null, tiltAt = 0, tiltShown = [0, 0];
+  function onTilt(event) {
+    if (!isOpen() || !stage || typeof event.beta !== 'number' || typeof event.gamma !== 'number') return;
+    const effects = document.body.dataset.nativeEffects;
+    // Only while the stage's own effects are released; while the device computes the picture stays still.
+    if ((effects !== 'full' && effects !== 'balanced') || document.body.dataset.nativeLightMotion === 'off') {
+      if (tiltShown[0] || tiltShown[1]) {tiltShown = [0, 0]; stage.style.removeProperty('--holo-tilt-x'); stage.style.removeProperty('--holo-tilt-y');}
+      return;
+    }
+    const now = typeof performance === 'object' ? performance.now() : Date.now();
+    if (now - tiltAt < 66) return;
+    tiltAt = now;
+    // The resting pose follows slowly, so that holding the device differently becomes the new centre.
+    if (!tiltBase) tiltBase = [event.gamma, event.beta];
+    tiltBase[0] += (event.gamma - tiltBase[0]) * .02; tiltBase[1] += (event.beta - tiltBase[1]) * .02;
+    const x = Math.max(-1, Math.min(1, (event.gamma - tiltBase[0]) / 14)), y = Math.max(-1, Math.min(1, (event.beta - tiltBase[1]) / 14));
+    if (Math.abs(x - tiltShown[0]) < .03 && Math.abs(y - tiltShown[1]) < .03) return;
+    tiltShown = [x, y];
+    stage.style.setProperty('--holo-tilt-x', x.toFixed(2)); stage.style.setProperty('--holo-tilt-y', y.toFixed(2));
+  }
+  window.addEventListener('deviceorientation', onTilt);
+
+  /* ---------- Schnittstelle für native-bridge.js ---------- */
+  function mount(bridge) {
+    host = bridge || null;
+    mounted = build();
+    return mounted;
+  }
+  /** One snapshot: Android's holo packet (or null) and the stage values the bridge already validated. */
+  function apply(holo, surroundings) {
+    if (!mounted && !build()) return;
+    mounted = true;
+    const next = holoOf(holo);
+    ambient = surroundings && typeof surroundings === 'object' ? surroundings : null;
+    // A new revision replaces what a speech cue set meanwhile; the same revision keeps it.
+    if (next?.revision !== current?.revision) {liveFocus = undefined; liveCaption = undefined;}
+    current = next;
+    const wanted = next?.open === true;
+    if (wanted !== androidOpen) {androidOpen = wanted; override = null;}
+    setOpen(override ?? androidOpen, false);
+    renderScreen(); renderDisplays(); renderBoard(); renderState(); renderFocus();
+    scheduleLayout();
+  }
+  /** A light cue while the answer is spoken: which display is meant right now and the sentence being said. */
+  function live(packet) {
+    if (!mounted || !packet || typeof packet !== 'object' || !current || packet.revision !== current.revision) return;
+    if ('focus' in packet) liveFocus = SLOTS.includes(packet.focus) ? packet.focus : null;
+    if ('caption' in packet) liveCaption = text(packet.caption, 260);
+    renderFocus();
+  }
+  /** The measured mouth opening of the voice (0…1), null when nothing is spoken. */
+  function voice(level) {
+    if (!stage) return;
+    const value = finite(level) === null ? 0 : clamp01(level);
+    stage.style.setProperty('--holo-voice', value.toFixed(2));
+  }
+  function reset() {
+    current = null; liveFocus = undefined; liveCaption = undefined; signatures.clear(); boardSignatures.length = 0;
+    if (parts) {parts.boardLines.replaceChildren(); for (const part of parts.slots.values()) part.body.replaceChildren();}
+  }
+  window.ContinuumHolo = Object.freeze({mount, apply, live, voice, reset, isOpen, holoOf});
+})();
