@@ -32,8 +32,9 @@ internal class MapAnswer(val status: Int, val mime: String, val body: ByteArray)
  * Owner consent: the live map follows the app's own internet switch. OFF – nothing is fetched. ALWAYS_ON – the owner's
  * standing permission to go online, the same that lets [at.heinz.deviceai.lanes.OwnerAreaHost.confirmWeb] pass without a
  * dialog. ASK – the existing dialog grants ONE request ("Gilt nur für diese Anfrage"), which does not fit hundreds of
- * tiles during a drive; until the owner decides how he wants to be asked for a drive, the map stays off and the page
- * says so ([MapAccess.ASK]); [grantForDrive] is the place for that consent.
+ * tiles during a drive: the navigation lane's question for a route to drive therefore names the live map (OpenFreeMap)
+ * as part of that request, and its yes arrives here as [grantForDrive] (display field "mapGrant", AgentActivity's
+ * OwnerAreaAdapter.panel()). Without it the map stays off and the page says so ([MapAccess.ASK]).
  *
  * Bounds: one fixed host, the four routes only, no redirects (the fetcher), at most [perMinute] upstream requests a
  * minute and [parallel] at a time, answers cached by their (versioned) address.

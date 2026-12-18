@@ -277,13 +277,16 @@ try {
 
   // "Wie komme ich nach …?" – the route before the drive (navigation-logik NavPanel.preview: entry phase with the whole
   // route, zoom 11, pitch 0). The map shows all of it; the drive that follows keeps the same map.
+  // In the internet mode "Fragen" the owner's yes to the route also names the live map: the lane then marks preview and
+  // drive with mapGrant (for AgentActivity's map channel). The page takes only the fields it knows – the extra field must
+  // change nothing here, so these fixtures carry it.
   channelMode = 'on';
   for (const [name, viewport] of [['fold-breit', {width: 1112, height: 834}], ['aussen-hoch', {width: 412, height: 915}]]) {
     const preview = {position: first.map.route[0], bearing: 0, accuracyMeters: 8, route: first.map.route,
       alternatives: first.map.alternatives, zoom: 11, pitch: 0, attribution: ROUTE_CREDIT};
     const {context, page, errors, outside} = await open(viewport);
     await page.evaluate(state => window.ContinuumNative.receive(state),
-      snapshot(1, drive({}, {phase: 'eingabe', destination: 'Flughafen Graz', map: preview})));
+      snapshot(1, drive({}, {phase: 'eingabe', destination: 'Flughafen Graz', map: preview, mapGrant: true})));
     const shown = await mapIs(page, 'on');
     await settle(page);
     const room = await page.evaluate(readDrive);
@@ -304,7 +307,7 @@ try {
     await shot(page, 'navigation-vorschau-' + name);
     // "Ja": the drive starts on the same map.
     await page.evaluate(() => {const canvas = document.querySelector('#holo-deck .holo-drive canvas'); if (canvas) canvas.dataset.qaMark = 'same';});
-    await page.evaluate(state => window.ContinuumNative.receive(state), {...snapshot(2, drive(credited(first))), viewRevision: 1});
+    await page.evaluate(state => window.ContinuumNative.receive(state), {...snapshot(2, drive(credited(first), {mapGrant: true})), viewRevision: 1});
     await page.waitForTimeout(1500);
     const driving = await page.evaluate(() => ({mark: document.querySelector('#holo-deck .holo-drive canvas')?.dataset.qaMark ?? null,
       phase: document.querySelector('#holo-deck .holo-drive')?.dataset.phase}));

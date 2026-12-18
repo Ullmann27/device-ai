@@ -2561,8 +2561,9 @@ class AgentActivity : Activity() {
     private val command03HoloSpeech = at.heinz.deviceai.ui.Command03HoloSpeech()
     /**
      * Navigation – Bild: the stage's local map channel for the drive's live map. It fetches only while a navigation
-     * with a map stands and follows the owner's internet switch (OFF nothing, ALWAYS_ON yes, ASK: off until he
-     * decides how a drive is to be asked for); only its one fixed tile host, bounded per minute.
+     * with a map stands and follows the owner's internet switch (OFF nothing, ALWAYS_ON yes, ASK: only for a drive whose
+     * route question also named the live map – the display's "mapGrant", see panel()); only its one fixed tile host,
+     * bounded per minute.
      */
     private val command03MapTiles by lazy {
         at.heinz.deviceai.navigation.bild.MapTileChannel(
@@ -13585,6 +13586,10 @@ class AgentActivity : Activity() {
             // Navigation – Bild: the map channel and the camera follow the standing drive (and end with it).
             val drive = display?.optString("kind") == "navigation"
             command03MapTiles.navigation(drive && display?.optJSONObject("map") != null)
+            // Internet "Fragen": the owner's yes to the route also named the live map of this drive (OpenFreeMap); the lane
+            // marks such a display with mapGrant. navigation(false) – the end of the drive – takes the consent back.
+            if (drive && display?.optJSONObject("map") != null && display?.optBoolean("mapGrant", false) == true)
+                command03MapTiles.grantForDrive()
             command03NavigationCamera = drive && display?.optBoolean("camera", false) == true
             if (command03Holo.panel(display)) { stageRestChanged(); scheduleCommand03HtmlState() }
         }

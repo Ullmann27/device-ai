@@ -98,6 +98,11 @@ internal sealed interface NavWish {
     data object Repeat : NavWish
     /** "Gibt es Staus?", "Verkehrsmeldungen". */
     data object Traffic : NavWish
+    /**
+     * The drive's camera view on the stage instead of the map (only while guiding): on ([on]) – "Kamera an",
+     * "Kamera statt Karte" – or off – "Kamera aus", "Zurück zur Karte".
+     */
+    data class Camera(val on: Boolean) : NavWish
 }
 
 /**
@@ -150,6 +155,28 @@ internal object NavWishes {
         "was\\s+war\\s+die\\s+(?:letzte\\s+)?ansage|nochmal\\s+die\\s+ansage|noch\\s+einmal\\s+die\\s+ansage|" +
         "wie\\s+geht'?s\\s+weiter|wie\\s+geht\\s+es\\s+weiter|wo\\s+muss\\s+ich\\s+(?:als\\s+nächstes\\s+|als\\s+naechstes\\s+)?" +
         "(?:abbiegen|hin|lang|fahren|rausfahren|abfahren)|welche\\s+spur|welche\\s+ausfahrt)$")
+
+    /**
+     * The camera view of a drive, read on the folded sentence ([WorldText.fold]: lower case, umlauts spelt out, every
+     * other character a single space). Whole sentences only: a camera somewhere else ("Zeig mir die Kamera am
+     * Stephansplatz"), the phone's camera app ("Öffne die Kamera"), a photo or a camera at home never match, and a bare
+     * "Kamera" or "Zeig mir die Kamera" is no order to switch.
+     */
+    private const val CAMERA = "kamera(?: ?(?:ansicht|bild|sicht|modus))?"
+    private const val CAMERA_VIEW = "kamera ?(?:ansicht|bild|sicht|modus)"
+    private val cameraOn = Regex("^(?:$CAMERA_VIEW(?: (?:an|ein|einschalten|anschalten|anmachen|aktivieren|zeigen|starten))?|" +
+        "kamera (?:an|ein|einschalten|anschalten|anmachen|aktivieren)|" +
+        "(?:schalte|schalt|mach|mache) (?:die |das |den )?$CAMERA (?:an|ein)|" +
+        "(?:zeig|zeige) (?:mir )?(?:die |das |den )?$CAMERA_VIEW|" +
+        "(?:zeig|zeige) (?:mir )?die (?:strasse|fahrbahn) (?:mit der|durch die|im|in der) $CAMERA|" +
+        "$CAMERA (?:statt|anstatt|anstelle) (?:der )?karte|" +
+        "(?:(?:wechsle|wechsel|schalte|schalt|geh|gehe) )?(?:zur|zum|auf die|auf den|in die|in den) $CAMERA_VIEW)(?: bitte)?$")
+    private val cameraOff = Regex("^(?:$CAMERA (?:aus|ausschalten|abschalten|ausmachen|deaktivieren|beenden|weg)|" +
+        "(?:schalte|schalt|mach|mache) (?:die |das |den )?$CAMERA (?:aus|ab)|" +
+        "karte (?:statt|anstatt|anstelle) (?:der |dem |des )?$CAMERA|" +
+        "(?:(?:wechsle|wechsel|schalte|schalt|geh|gehe) )?(?:zurueck |wieder )?(?:zur|auf die|in die) (?:karte|kartenansicht)|" +
+        "(?:zeig|zeige) (?:mir )?wieder die karte)(?: bitte)?$")
+    private val cameraNegated = Regex("\\b(?:nicht|nie|niemals|kein\\p{L}*)\\b")
 
     private val drive = Regex("(?iu)^(?:navigier(?:e)?(?:\\s+mich)?|bring(?:e)?\\s+mich|fahr(?:e)?\\s+mich|führ(?:e)?\\s+mich|" +
         "fuehr(?:e)?\\s+mich|lots(?:e)?\\s+mich|leite?\\s+mich|navigation|navi|route|zielführung|zielfuehrung|" +
@@ -218,7 +245,7 @@ internal object NavWishes {
 
     /**
      * The navigation wish in [raw], or null when it is not clearly one. [guiding] = a guidance runs; only then are
-     * "Wie lange noch?", route changes, alternatives and "Wiederhole die Ansage" taken.
+     * "Wie lange noch?", route changes, alternatives, "Wiederhole die Ansage" and the camera view taken.
      */
     fun read(raw: String, assistantName: String? = null, guiding: Boolean = false): NavWish? {
         if (raw.length !in 2..MAX_INPUT || raw.any { it.isISOControl() && it != '\n' }) return null
@@ -231,6 +258,7 @@ internal object NavWishes {
         }
         if (traffic.matches(text)) return NavWish.Traffic
         if (guiding) {
+            camera(raw, text)?.let { return it }
             if (remaining.matches(text)) return NavWish.Remaining
             if (alternatives.matches(text)) return NavWish.Alternatives
             if (repeat.matches(text)) return NavWish.Repeat
@@ -303,6 +331,18 @@ internal object NavWishes {
     }
 
     private fun changeOnly(text: String): Boolean = !Regex("(?iu)\\s$PREP\\s").containsMatchIn(text)
+
+    /** The camera view on or off, or null. A question or a negation is never an order to switch. */
+    private fun camera(raw: String, text: String): NavWish.Camera? {
+        if (raw.contains('?')) return null
+        val folded = WorldText.fold(text)
+        if (cameraNegated.containsMatchIn(folded)) return null
+        return when {
+            cameraOn.matches(folded) -> NavWish.Camera(true)
+            cameraOff.matches(folded) -> NavWish.Camera(false)
+            else -> null
+        }
+    }
 
     /**
      * "Wie lange ist es noch bis …" asks for time far more often than for a route. A time word, a clock time or a

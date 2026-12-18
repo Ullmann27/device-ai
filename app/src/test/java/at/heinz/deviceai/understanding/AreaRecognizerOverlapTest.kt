@@ -16,6 +16,7 @@ import at.heinz.deviceai.gmail.OwnerMailCommands
 import at.heinz.deviceai.lanes.OwnerAreaHost
 import at.heinz.deviceai.lanes.OwnerAreaRegistry
 import at.heinz.deviceai.media.hub.MediaWishes
+import at.heinz.deviceai.navigation.NavWishes
 import at.heinz.deviceai.phone.PhoneWishes
 import at.heinz.deviceai.routines.OwnerRoutineCommands
 import at.heinz.deviceai.sending.OwnerSendIntentParser
@@ -71,6 +72,9 @@ class AreaRecognizerOverlapTest {
         OwnerAreaRegistry.lanes(NoAndroidHost()).forEach { lane ->
             add(Recognizer("Spur " + lane.lane.name, areaOf(lane.lane)) { lane.accepts(it) })
         }
+        // A lane of the registry never drives here. During a drive the navigation lane takes more ("Wie lange noch?",
+        // "Kamera an"); its pure recogniser in that state stands for it.
+        add(Recognizer(DRIVING, "navigation") { NavWishes.read(it, null, guiding = true) != null })
     }
 
     private fun areaOf(lane: OwnerIntentLane): String = when (lane) {
@@ -168,7 +172,10 @@ class AreaRecognizerOverlapTest {
     }
 
     @Test fun theQuestionBackOfVerstehenCollidesWithNoArea() {
-        val others = recognizers().filter { it.area != VERSTEHEN }
+        // The drive's own short orders ("Kamera an" – the camera is a part of a phone) are kept from the question back
+        // by the running lane itself: AgentActivity.serveOwnerClarity reads no answer that ownerAreaLanes.winner takes
+        // (OwnerNavigationLaneTest.aRunningDriveKeepsTheCameraOrderFromTheQuestionBack); this check is for the rest.
+        val others = recognizers().filter { it.area != VERSTEHEN && it.name != DRIVING }
         val taken = SENTENCES.map { it.second }.filter { s -> others.any { r -> runCatching { r.takes(s) }.getOrDefault(false) } }
         assertTrue(taken.size >= 20)
         val wideQuestions = SENTENCES.filter { it.first == VERSTEHEN }.mapNotNull { OwnerQuestionClarity.wideQuestion(it.second) }
@@ -231,6 +238,8 @@ class AreaRecognizerOverlapTest {
         const val VERSTEHEN = "verstehen"
         /** Questions no lane should take: they belong to the model. */
         const val MODEL = "modell"
+        /** The navigation lane while a guidance runs (see [recognizers]). */
+        const val DRIVING = "Spur NAVIGATION (Fahrt läuft)"
 
         /** The shared list: (area the sentence is meant for, sentence). Names and places are made up. */
         val SENTENCES: List<Pair<String, String>> = listOf(
@@ -313,6 +322,23 @@ class AreaRecognizerOverlapTest {
             "speicher" to "Wie viel Speicher ist noch frei?",
             "dokumente" to "Lies mir das PDF Testbericht vor",
             "akte" to "Fass die Akte Beispiel zusammen",
+            // The camera view of a drive (navigation, only while a guidance runs) and the other areas' cameras.
+            "navigation" to "Kamera an",
+            "navigation" to "Kamera-Ansicht",
+            "navigation" to "Kameraansicht einschalten",
+            "navigation" to "Zeig die Straße mit der Kamera",
+            "navigation" to "Kamera statt Karte",
+            "navigation" to "Schalte die Kamera ein",
+            "navigation" to "Kamera aus",
+            "navigation" to "Karte statt Kamera",
+            "navigation" to "Zurück zur Karte",
+            "weltblick" to "Zeig mir die Kamera am Stephansplatz",
+            "weltblick" to "Zeig mir eine öffentliche Webcam",
+            "computer" to "Öffne die Kamera",
+            "computer" to "Kamera öffnen",
+            MODEL to "Mach ein Foto",
+            MODEL to "Hat das Auto eine Kamera?",
+            MODEL to "Kamera nicht an",
             VERSTEHEN to "Wie funktioniert ein Auto?",
             VERSTEHEN to "Wie funktioniert KI?",
             VERSTEHEN to "Erklär mir, wie ein Computer funktioniert",

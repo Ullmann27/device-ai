@@ -1,6 +1,7 @@
 package at.heinz.deviceai.navigation
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -136,6 +137,41 @@ class NavWishesTest {
         assertNull(NavWishes.destinationAnswer("Öffne die Einstellungen"))
         assertTrue(NavWishes.cancels("Abbrechen."))
         assertTrue(NavWishes.cancels("Doch nicht"))
+    }
+
+    @Test fun theCameraViewByVoiceOnlyWhileADriveRuns() {
+        val on = listOf("Kamera an", "Kamera-Ansicht", "Kameraansicht einschalten", "Zeig die Straße mit der Kamera",
+            "Zeig die Strasse mit der Kamera", "Kamera statt Karte", "Kamera an, bitte.", "Bitte Kamera an",
+            "Kamera einschalten", "Schalte die Kamera ein", "Mach die Kameraansicht an", "Kamerabild an",
+            "Zeig mir das Kamerabild", "Wechsle zur Kameraansicht", "Kamerabild statt der Karte", "Kameramodus an")
+        val off = listOf("Kamera aus", "Karte statt Kamera", "Zurück zur Karte", "Zurueck zur Karte",
+            "Kamera-Ansicht aus", "Schalte die Kamera aus", "Kameraansicht ausschalten", "Zeig wieder die Karte",
+            "Wieder zur Karte", "Karte statt Kamerabild")
+        for (text in on + off) {
+            // Without a running guidance the sentence is not navigation's and keeps its route.
+            assertNull(text, read(text))
+            assertNotNull(text, read(text, guiding = true))
+        }
+        for (text in on) assertEquals(text, NavWish.Camera(on = true), read(text, guiding = true))
+        for (text in off) assertEquals(text, NavWish.Camera(on = false), read(text, guiding = true))
+    }
+
+    @Test fun cameraSentencesOfOtherAreasStayThereEvenDuringADrive() {
+        for (text in listOf(
+            // Welt-Blick: a public camera somewhere
+            "Zeig mir die Kamera am Stephansplatz", "Zeig mir die Webcam am Hauptplatz", "Zeig mir eine öffentliche Webcam",
+            "Öffentliche Webcam", "Zeig mir die Kamera", "Kamera",
+            // the phone's camera app and photos
+            "Öffne die Kamera", "Kamera öffnen", "Starte die Kamera", "Mach ein Foto", "Mach ein Bild mit der Kamera",
+            // a camera at home
+            "Mach die Kamera in der Küche an", "Kamera im Wohnzimmer an", "Schalte die Kamera an der Haustür ein",
+            // questions and negations
+            "Hat das Auto eine Kamera?", "Ist die Kamera an?", "Kamera an?", "Wie funktioniert eine Kamera?",
+            "Kamera nicht an", "Keine Kamera", "Schalte die Kamera nicht ein", "Mach die Kamera nicht aus",
+            // the map elsewhere
+            "Karte", "Zeig mir Graz auf der Karte", "Zurück zur Startseite")) {
+            assertNull(text, read(text, guiding = true))
+        }
     }
 
     @Test fun kindsCheckTheMapTags() {
