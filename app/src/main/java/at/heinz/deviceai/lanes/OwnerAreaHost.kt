@@ -44,6 +44,13 @@ internal interface OwnerAreaHost {
     /** A later report of the lane (shown and spoken), e.g. when a background read is done. */
     fun say(text: String)
 
+    /**
+     * A [reply] whose text carries display directives of the holo deck, each on a line of its own ([[D1 zahl | …]],
+     * [[TAFEL | …]], see ui/Command03HoloScript): they become the deck's displays as the voice reaches the text after
+     * them; the rest is shown and spoken like [reply]. The default (test hosts) only takes the directives out.
+     */
+    fun replyWithDisplays(request: String, text: String) = reply(request, at.heinz.deviceai.ui.Command03HoloScript.parse(text).text)
+
     /** One line of the work log ("TELEFON · Wählfeld geöffnet"). */
     fun activity(line: String)
 

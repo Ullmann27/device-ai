@@ -16,6 +16,14 @@
          app holds a Wi-Fi multicast lock; the home lane holds it only for the few seconds of one SSDP search. A normal
          install-time permission, no runtime dialog (see NormalInstallManifestTest). -->
     <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
+    <!-- Auto („Lies die Fehler vom Auto aus“): a serial Bluetooth connection to an OBD plug the owner has already
+         paired. BLUETOOTH_CONNECT (Android 12+) is asked at runtime the first time he asks for the car; BLUETOOTH
+         covers Android 11 and older. No scan, no location, no pairing, Bluetooth is never switched on, and the plug
+         is only read (see car/AndroidObdTransport and NormalInstallManifestTest). Devices without Bluetooth can still
+         install the app. -->
+    <uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" />
+    <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
+    <uses-feature android:name="android.hardware.bluetooth" android:required="false" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />

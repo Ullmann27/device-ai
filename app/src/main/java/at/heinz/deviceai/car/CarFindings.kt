@@ -173,32 +173,51 @@ object CarStageReport {
     private val HEADLINE = listOf(LivePid.COOLANT_TEMPERATURE, LivePid.ENGINE_SPEED, LivePid.VEHICLE_SPEED, LivePid.MODULE_VOLTAGE,
         LivePid.FUEL_LEVEL, LivePid.ENGINE_LOAD, LivePid.INTAKE_AIR_TEMPERATURE, LivePid.RAIL_PRESSURE)
 
+    /**
+     * The display directives of one finding, each a whole line ending in a line break, or "" when it has no data.
+     * [overflow]: the sentence that counts what did not fit on the board, or null.
+     */
+    data class Displays(val lamp: String, val faults: String, val live: String, val adapter: String, val board: String,
+                        val overflow: String?) {
+        /** All of them in the order of [render]. */
+        val all: String get() = lamp + faults + live + adapter + board + (overflow?.let { it + "\n" } ?: "")
+    }
+
     /** [showFullVin]: only when the owner asked for the whole number; otherwise it is shown shortened. */
     fun render(findings: CarFindings, showFullVin: Boolean = false): String {
+        val out = StringBuilder()
+        if (findings.origin == CarOrigin.CONSTRUCTED_EXAMPLE) out.append(EXAMPLE_SENTENCE).append('\n')
+        out.append(summary(findings)).append('\n')
+        out.append(displays(findings, showFullVin).all)
+        return out.toString().trimEnd()
+    }
+
+    /**
+     * The displays of [render] one by one, for a caller that words its own sentences and puts each display in front
+     * of the sentence it belongs to (the car lane): the stage shows a display when the voice reaches the text after it.
+     */
+    fun displays(findings: CarFindings, showFullVin: Boolean = false): Displays {
         val example = findings.origin == CarOrigin.CONSTRUCTED_EXAMPLE
         fun title(text: String) = (if (example) EXAMPLE_TITLE else "") + text
-        val out = StringBuilder()
-        if (example) out.append(EXAMPLE_SENTENCE).append('\n')
-        out.append(summary(findings)).append('\n')
 
-        val lamp = when (findings.lampOn) { true -> "AN"; false -> "AUS"; null -> "unbekannt" }
+        val lampValue = when (findings.lampOn) { true -> "AN"; false -> "AUS"; null -> "unbekannt" }
         val counted = findings.monitors.values.sumOf { it.codeCount }
         val lampNote = if (findings.lampOn == null) "Kein Steuergerät hat seinen Status gemeldet"
             else "$counted Fehlercode(s) laut Steuergerät seit dem letzten Löschen"
-        out.append(directive("D1 zahl", title("Motorkontrollleuchte"), lamp, lampNote))
+        val lamp = directive("D1 zahl", title("Motorkontrollleuchte"), lampValue, lampNote)
 
-        out.append(directive("D2 liste", title("Fehlercodes"), fit(faultLines(findings), LIST_LINES, LINE).joinToString("; "), null))
+        val faults = directive("D2 liste", title("Fehlercodes"), fit(faultLines(findings), LIST_LINES, LINE).joinToString("; "), null)
 
         val sorted = findings.readings.sortedBy { reading -> HEADLINE.indexOf(reading.pid).let { if (it < 0) HEADLINE.size + reading.pid.ordinal else it } }
         // One line per value: when several control units report the same value, the first one is shown.
         val readings = sorted.distinctBy { it.pid }
         val shown = readings.take(TABLE_ROWS)
-        if (shown.isNotEmpty()) {
+        val live = if (shown.isEmpty()) "" else {
             val rows = listOf("Wert, Messung") + shown.map { cell(it.pid.label) + ", " + cell(it.text) }
-            out.append(directive("D3 tabelle", title("Livewerte"), rows.joinToString("; "), null))
+            directive("D3 tabelle", title("Livewerte"), rows.joinToString("; "), null)
         }
 
-        out.append(directive("D4 liste", title("Stecker"), fit(adapterLines(findings.profile), LIST_LINES, LINE).joinToString("; "), null))
+        val adapter = directive("D4 liste", title("Stecker"), fit(adapterLines(findings.profile), LIST_LINES, LINE).joinToString("; "), null)
 
         val board = ArrayList<String>()
         board += "#" + (if (example) EXAMPLE_HEAD else "Vom Fahrzeug gelesen, nichts geschrieben")
@@ -217,10 +236,10 @@ object CarStageReport {
         if (findings.namedOnly.isNotEmpty()) board += "Vom Auto gemeldet, Auswertung fehlt (Formel nicht belegt): " + findings.namedOnly.joinToString(", ")
         if (findings.notes.isNotEmpty()) board += "${findings.notes.size} Hinweis(e) zur Auslesung, erster: " + findings.notes.first()
         val lines = fit(board, BOARD_LINES, BOARD_LINE)
-        out.append(directive("TAFEL", title("Befund Fahrzeugdaten"), lines.joinToString("; "), null))
+        val tafel = directive("TAFEL", title("Befund Fahrzeugdaten"), lines.joinToString("; "), null)
         // Nothing is left out silently: what did not fit on the board is counted in a sentence of its own.
-        if (lines.size < board.size) out.append("Auf die Tafel passten ${board.size - lines.size} Zeile(n) des Befunds nicht.\n")
-        return out.toString().trimEnd()
+        val overflow = if (lines.size < board.size) "Auf die Tafel passten ${board.size - lines.size} Zeile(n) des Befunds nicht." else null
+        return Displays(lamp, faults, live, adapter, tafel, overflow)
     }
 
     private fun summary(findings: CarFindings): String {

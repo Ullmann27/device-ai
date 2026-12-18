@@ -13325,6 +13325,16 @@ class AgentActivity : Activity() {
         override fun say(text: String) =
             addAssistantMessage(text.take(8_000), preserveLocalContext = true, keepCockpit = stay())
 
+        // The same holo path as a model answer: displays staged, bound to the voice, revealed when nothing speaks.
+        override fun replyWithDisplays(request: String, text: String) {
+            val script = at.heinz.deviceai.ui.Command03HoloScript.parse(text.take(8_000), command03Holo.standingIds(this@AgentActivity.sessionId))
+            if (script.cues.isEmpty()) { reply(request, script.text); return }
+            presentHoloAnswer(request, script.text, script.cues)
+            reply(request, script.text)
+            settleHoloAnswer()
+            scheduleCommand03HtmlState()
+        }
+
         override fun activity(line: String) = addToolActivity(line)
         override fun idle(): Boolean = !busy && !botLookupPending && pendingResearchChatApproval == null &&
             !ownerMission.active && computerController?.active != true && foregroundLearningActive && !isFinishing && !isDestroyed
