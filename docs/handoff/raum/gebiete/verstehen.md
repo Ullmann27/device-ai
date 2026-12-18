@@ -28,16 +28,205 @@ mit festem Umfang; Regeln für Mitdenk-Hinweise mit strenger Obergrenze, damit s
 
 ## Bestand (vom Agent auszufüllen: was es im Code schon gibt, mit Datei und Zeile)
 
+Gelesen in `/home/user/device-ai` bzw. im eigenen Arbeitsverzeichnis auf Basis `bb3870a1` (nur lesend; die
+Zeilen des Koordinator-Arbeitsstands können abweichen).
+
+- **Kontext-Paket (Gedächtnis + Belege):** `cognitive/AiContextCompiler.kt`. `AiContextPolicy` (Z. 7–30):
+  `maxBytes = 16_000`, `memoryLimit = 8`, `researchSourceLimit = 6`, erlaubte Datenschutzklassen. `compile()`
+  (Z. 90–331) baut ein gedeckeltes Kontext-Dokument in Abschnitten (Identität, Nutzerauftrag, aktive Aufgabe,
+  Widersprüche, relevantes Gedächtnis über `MemoryContextPlanner`, Recherche-Belege, Fähigkeiten, Werkzeuge,
+  aktives Modell). **Das ist die vorhandene Kontext-Zusammenstellung – ein zweiter Compiler wird nicht gebaut.**
+  Wichtig: `AiContextInput` (Z. 32–57) hat KEIN Feld für den Gesprächsverlauf (Turns); die Chat-Turns hält die
+  LiteRT-LM-Konversation nativ.
+- **Gedächtnis-Modell:** `cognitive/MemoryEcology.kt` – `MemoryRecord` (Z. 15: `id`, `content`, `provenance`,
+  `createdAt`, `validationState`, `privacyClass`), `enum ValidationState` (Z. 11), `enum PrivacyClass` (Z. 12).
+  Auswahl/Rangfolge: `cognitive/MemoryContextPlanner.kt`, `cognitive/HybridMemoryRetriever.kt`.
+- **Lexikon (begrenzter Namensraum fürs Verstehen):** `cognitive/OwnerUnderstandingLexicon.kt`. `STATIC` (Z. 70–130)
+  enthält u. a. `Gemma` als `Kind.MODEL` (Z. 99) und `Claude`, `Gemini`, `LiteRT`. **Kein Netflix-Eintrag** (von
+  medien in Brett 019(6) angefragt). `build(...)` (Z. 136) ergänzt installierte Apps/Dokumente/jüngste Nomen.
+- **Mitdenken (Bestand):** `cognitive/AgentFollowupProposal.kt` – ein UNtrusted Vorschlag des Agents für die
+  nächste Fähigkeit/Werkzeuge (`AgentFollowupEnvelope.SCHEMA = "continuum-worker-followup-v1"`). Das ist ein
+  Werkzeug-Folgeschritt, NICHT der proaktive „Mitdenk-Hinweis fürs Gehirn“.
+- **Vorhandene Erkenner und die Weiche:** `AgentActivity.kt` fährt vor dem Modell eine lange, feststehende Kette
+  deterministischer Spuren, erster Treffer gewinnt (Stand `bb3870a1`, Z. 8260–8409): `interceptOwnerMail`,
+  `consumeDeviceToolCommand`, `interceptIncomingMessages`, Computer-Stopp, `consumePendingResearchChatReply`,
+  `interceptCodingAgents`, `applyOwnerUnderstanding`, `OwnerChatIntentRouter.route` (Z. 8277), `OwnerCorrectionIntent`
+  (Z. 8289), `tryReadNotification`, `OwnerRoutineCommands.parse` (Z. 8311), `ownerTalk`/`ownerMission`/
+  `ownerDocumentDesk`/`ownerSend`/`continuumBriefing`/`deepClean`/`ownerMail` (Z. 8354–8379), Computer-Spur,
+  `ownerWorkTools`, `OwnerDeviceClockReply`, `WorkDecisionRecall`, danach das Modell.
+- **Verwandte Verstehens-Bausteine (nicht doppeln!):** `cognitive/LocalConversationFollowUpPolicy.kt` (erkennt
+  Rückbezüge/Anaphern: „Was bedeutet das für …“, „Wo arbeitet er?“, „mach weiter“, „warum?“),
+  `cognitive/FreshKnowledgeNeed.kt` (CURRENT_FACT/EXPLANATION/STATIC; „wie funktioniert …“ ist EXPLANATION),
+  `cognitive/PublicKnowledgeTopicRouter.kt` (sichere öffentliche Themen-Extraktion, hält Privates lokal),
+  `cognitive/ConversationSituationModel.kt`, `cognitive/ChatReasoningRouter.kt`.
+- **Lokales Modell / Laufzeit:** `localmodel/LiteRtLmLocalModelRuntime.kt`, `localmodel/LocalModelCatalog.kt`
+  (`ImportedLocalModel(id, version, capabilities)`, `LocalModelBackend{CPU,GPU,NPU}`, `LocalModelCapabilities`),
+  `localmodel/LocalModelThermalGuard.kt`, `localmodel/LocalModelComputeBudget.kt`. Cloud-Gehirn:
+  `localmodel/ClaudeBrain.kt` samt `ClaudeSpendGuard`, `ClaudeTurnGate`.
+
 ## Recherche (Aussage, Quelle mit Link, Abrufdatum; Unsicheres als unsicher kennzeichnen)
+
+Alle Abrufe am 2026-12-18. Keine persönlichen Daten in den Anfragen.
+
+- **Gemma 3n – effektive Größe:** „operate at an effective size of 2B and 4B parameters, which is lower than the
+  total number of parameters they contain.“ Die rohe (tatsächliche) Parameterzahl nennt die Modellkarte NICHT.
+  Quelle: Google-Modellkarte, https://gemma.ai/models/gemma-3n/model-card/ (Weiterleitung von
+  ai.google.dev/gemma/docs/gemma-3n/model_card).
+- **Kontextfenster:** „Total input context of 32K tokens“, Ausgabe bis 32K minus Eingabe. Wissensstand (Training)
+  Juni 2024. Quelle: ebd.
+- **Lizenz:** „Gemma“ (Gemma Terms of Use, https://ai.google.dev/gemma/terms), KEINE offene Lizenz wie Apache-2.0;
+  Zugang ist „gated“ und muss bestätigt werden. Quelle: Modellkarte ebd. und
+  https://huggingface.co/google/gemma-3n-E4B-it-litert-lm.
+- **Android-Laufzeit + Geschwindigkeit:** Datei `gemma-3n-E4B-it-int4.litertlm`, Laufzeit **LiteRT-LM**, dazu die
+  „Google AI Edge Gallery“-App für Android. Benchmark auf Samsung S24 Ultra (LiteRT-LM): CPU 73,5 prefill / 9,2
+  decode Token/s, GPU 548,0 prefill / 9,4 decode Token/s. Quelle:
+  https://huggingface.co/google/gemma-3n-E4B-it-litert-lm (Abruf 2026-12-18).
+- **Multimodal:** „The latest Gemma 3n E2B and E4B model checkpoints support multimodal inputs, including text,
+  vision, and audio.“ E4B schlägt E2B in den meisten Aufgaben (z. B. MMLU 64,9 vs. 60,1). Quelle: ebd.
+- **UNSICHER / nicht belegt:** rohe Parameterzahl (eine Drittquelle nennt ~4B, eine Unsloth-Variante 8B in den
+  safetensors – nicht aus der Google-Karte bestätigt); **Dateigröße** der int4-`.litertlm` und **RAM-Bedarf** am
+  Gerät (nicht angegeben); **jede Zahl am Fold7** (nicht gemessen – S24-Ultra-Werte sind ein anderes Gerät); ob ein
+  anderes Modell messbar besser UND auf LiteRT-LM am Fold7 lauffähig ist (nicht verifiziert).
 
 ## Entwurf
 
+Die Verstehens-Schicht sitzt VOR dem Modell und ändert die vorhandene Architektur nicht. Sie reicht drei reine,
+nebenwirkungsfreie Bausteine nach, die genau die Lücken des Besitzer-Auftrags füllen, ohne Vorhandenes zu doppeln:
+
+1. **Rückfrage bei zu weiter Frage** (`OwnerQuestionClarity`): erkennt NUR die enge, klar umrissene Lage „allgemeine
+   Erklärfrage zu einem breiten Alltagsthema mit mehreren klar verschiedenen Seiten, ohne dass eine genannt wird“
+   (das Besitzer-Beispiel: „wie funktioniert ein Auto“ → Antrieb oder Äußeres?). Ergebnis: `Clear`, `AskBack(eine
+   kurze Frage)` oder `Assume(eine ausgesprochene Annahme)`. Bewusst zurückhaltend: Befehle, schon konkrete Fragen
+   und unbekannte Themen sind `Clear`. Rückbezüge/Anaphern bleiben bei `LocalConversationFollowUpPolicy`; ob eine
+   Erklärung ins Netz muss, bleibt bei `FreshKnowledgeNeed`.
+2. **Mitdenk-Hinweise mit Budget** (`ThinkAlongBudget`): bekommt Hinweis-Kandidaten (aus Gedächtnis/Journal/Erkenner
+   anderer Stellen) und entscheidet mit strengem Budget, WELCHE – höchstens sehr wenige – jetzt gezeigt werden;
+   unterdrückt den Rest mit Grund (Gespräch läuft, Fahrmodus, Ruhezeit, Abklingzeit, Budget, zu lang, schon gezeigt).
+   Keine zweite Melde-Regel für fremde Nachrichten (die bleibt in `notifications/`); dies steuert nur die EIGENEN
+   proaktiven Hinweise der KI. Uhr als Parameter, verändert keinen Zustand.
+3. **Reihenfolge der Erkenner-Weiche** (`OwnerIntentOrder`/`OwnerIntentRouter`): nach Brett 029 liefert jedes Gebiet
+   `parse(text) -> Wunsch oder null` ohne Nebenwirkung und hängt sich nicht selbst ein. verstehen besitzt NUR die
+   vorgeschlagene REIHENFOLGE (Daten) und die Regel „zwei Erkenner, die denselben Satz annehmen, sind ein Fehler“
+   (ein Auflöser + eine Konflikt-Meldung). Die eigentliche Weiche in `AgentActivity` baut der Koordinator.
+
+Vorgeschlagene Reihenfolge (am spezifischsten / am stärksten geräte- oder kontaktbezogen zuerst; WorldQuestions
+zuletzt, weil „Wo ist Anna“ erst Kontakte/zuhause/handy erreichen muss – Brett 046/047):
+`CORRECTION → CONTACT_CALL → CONTACT_SEND → PHONE → DEVICE_HOME → MEDIA → CASEFILE → CODING → FIGURE → WORLDVIEW`.
+`CORRECTION`, `CONTACT_CALL`, `CONTACT_SEND` sind vorhandene Spuren (OwnerCorrectionIntent, Briefing „Ruf … an“,
+Senden „Schreib … auf WhatsApp“) als Anker; die übrigen sind die neuen reinen Erkenner der Gebiete.
+
+Für Welle 2 vorgesehen (hier NICHT gebaut): ein gedeckelter Verlaufs-Vorwähler (welche letzten Turns unter einem
+festen Zeichen-Budget in den Kontext kommen), der als Zusatzfeld an `AiContextInput` andockt – füllt die einzige
+echte Lücke des `AiContextCompiler` (kein Turn-Feld), ohne ihn zu ersetzen. Lockerer Gesprächston: steht teils schon
+in `OwnerTalk`/Begrüßung; eine eigene Ton-Schicht wäre Welle 2 und nur als Daten.
+
 ## Erster Baustein (Dateien, was er kann, was noch nicht)
+
+Paket `app/src/main/java/at/heinz/deviceai/understanding/` (neu), Tests unter
+`app/src/test/java/at/heinz/deviceai/understanding/`. Reine JVM-Logik, keine Android-Klasse, kein Netz, kein Modell,
+nirgends eingehängt.
+
+- `OwnerQuestionClarity.kt` – `QuestionClarity` {`Clear`, `AskBack(question)`, `Assume(spokenAssumption)`} und
+  `assess(utterance, assumableFacet?)`. Starter-Themen: Auto, Computer, Handy, Internet, künstliche Intelligenz, je
+  mit zwei Beispiel-Seiten und einer Facetten-Wortliste. Kann: breite Erklärfrage ohne genannte Seite → genau eine
+  kurze Rückfrage mit zwei Beispielen (ein Fragezeichen, ≤ 200 Zeichen); mit vom Aufrufer gelieferter plausibler
+  Seite → Annahme (keine Frage). Kann noch nicht: eigene Themenliste des Besitzers (fest im Code), Rückbezüge
+  (liegen bei `LocalConversationFollowUpPolicy`), Englisch.
+- `ThinkAlongBudget.kt` – `ThinkAlongHint(id,text,importance)`, `ThinkAlongState(nowMs, …)`, `ThinkAlongPolicy`
+  (Standard: maxPerWindow 3, Fenster 1 h, Abklingzeit 10 min, maxAtOnce 1, maxTextLen 200, maxCandidatesScanned 256),
+  `decide() -> ThinkAlongDecision(surfaced, suppressed[reason])`. Kann: harte Obergrenze, Abklingzeit, Fenster-Budget,
+  Entdoppelung, Unterdrückung bei Gespräch/Fahrt/Ruhezeit/Beschäftigt nach Wichtigkeit, Schutz gegen riesige/leere/zu
+  lange Eingaben. Kann noch nicht: die Kandidaten selbst erzeugen; den Zustand fortschreiben (macht der Aufrufer).
+- `OwnerIntentOrder.kt` – `OwnerIntentLane` (10 Spuren), `OwnerIntentOrder.PROPOSED`, `LaneVerdict<T>`,
+  `IntentResolution<T>(winner, acceptingLanes, hasConflict)`, `OwnerIntentRouter(order).resolve(verdicts)`. Kann:
+  ersten Treffer nach Reihenfolge bestimmen, Überschneidungen melden, mit beliebiger Reihenfolge arbeiten, fehlende/
+  doppelte Spuren abweisen. Kann noch nicht (und soll nicht): etwas ausführen oder eine Absicht erzeugen.
 
 ## Prüfung (Befehl, wörtliche Ergebniszeile; was nicht geprüft wurde)
 
+Befehl:
+`bauen.sh /home/user/wt/verstehen /home/user/wt/verstehen/meine-tests.txt
+ at.heinz.deviceai.understanding.OwnerQuestionClarityTest
+ at.heinz.deviceai.understanding.ThinkAlongBudgetTest
+ at.heinz.deviceai.understanding.OwnerIntentOrderTest`
+
+- Abschlusslauf auf dem Commit-Stand, wörtlich: `ERGEBNIS tests=46 failures=0 errors=0 skipped=0` (gradle rc=0),
+  `BUILD SUCCESSFUL in 3m 23s`. 46 = 15 (Clarity) + 20 (ThinkAlong) + 11 (IntentOrder).
+- Gegenprobe mit drei absichtlichen Fehlern (Facette nie erkannt; Weiche nimmt letzten statt ersten Treffer;
+  `conversationActive` unterdrückt nicht mehr): `ERGEBNIS tests=46 failures=7 errors=0 skipped=0` (gradle rc=1;
+  je Fehler getroffen: 2 Clarity, 4 Weiche, 1 ThinkAlong);
+  danach aus der Sicherung zurückgespielt, `git diff` leer (Stand wieder identisch zum grünen Lauf).
+- NICHT geprüft: nichts auf einem Gerät; kein Lauf mit echtem Modell; keine Integration in die Weiche (nichts
+  eingehängt); übrige Testklassen der App nicht gelaufen; die Themen-/Facetten-Listen sind ein Schreibtisch-Entwurf,
+  nicht am Sprachgebrauch des Besitzers gemessen.
+
 ## Anschlussstellen in gemeinsamen Dateien (Datei, Stelle, Code, Grund)
+
+Nichts eingebaut. Für den Koordinator:
+
+1. **Weiche-Reihenfolge – `AgentActivity.kt`** (Spuren vor dem Modell, Stand `bb3870a1` Z. 8311 ff.): die neuen
+   reinen Erkenner der Gebiete (PhoneWishes, HomeCommands, MediaWishes, akte, coding, FigureWishes, WorldQuestions)
+   in der Reihenfolge `OwnerIntentOrder.PROPOSED` einhängen – PHONE/DEVICE_HOME/MEDIA nach den Kontakt-/Sende-Spuren,
+   WORLDVIEW zuletzt. Erster Treffer gewinnt; `OwnerIntentRouter.resolve(...)` kann in einem Integrationstest prüfen,
+   dass kein Satz von zwei Spuren angenommen wird (`hasConflict`). Grund: Brett 029 legt die Entscheidung zu
+   verstehen; die Weiche selbst baut der Koordinator.
+2. **Netflix im Lexikon – `cognitive/OwnerUnderstandingLexicon.kt` `STATIC`** (Z. 70–130): Eintrag
+   `Entry("Netflix", Kind.APP, listOf(… Schreibweisen aus dem Diktat …), distinctive = true)` fehlt (medien 019(6),
+   020(6)). Schreibweisen offen (Besitzer-Frage). Grund: gemeinsame Datei, nur Koordinator.
+3. **Gesprächsverlauf im Kontext – `cognitive/AiContextCompiler.kt` `AiContextInput`** (Z. 32–57): optionales Feld
+   für ausgewählte letzte Turns, gefüllt vom Welle-2-Vorwähler. Grund: der Compiler hat heute kein Turn-Feld; damit
+   bleibt alles an EINER Stelle statt an einer zweiten Zusammenstellung.
 
 ## Berechtigungen, Bibliotheken, Lizenzen, Kosten
 
+- In dieser Welle: KEINE neue Berechtigung, Bibliothek, Schrift, kein neues Modell im Code, keine Kosten. Nur reine
+  Kotlin-Logik; Tests mit JUnit4 (vorhanden).
+- **Modell-Empfehlung (nur Empfehlung, kein Tausch):** Beim verifizierten Stand BLEIBEN – Gemma 3n E4B int4 über die
+  schon eingebaute LiteRT-LM-Laufzeit (Wiederverwendung), 32K-Kontext, multimodal, Lizenz „Gemma Terms of Use“.
+  Belegt sind Lizenz, Laufzeit und Geschwindigkeit (S24 Ultra); NICHT belegt sind Dateigröße, RAM und jede Fold7-Zahl.
+  Für Wärme/wenig RAM als leichteren Rückfall: E2B (geringere Qualität). KEIN anderes Modell empfohlen, weil kein
+  messbar besseres UND am Fold7 auf LiteRT-LM belegtes gefunden wurde (Auftrag: „wenn nicht verifizierbar, nichts
+  empfehlen“). Jeder echte Tausch ist eine Anschlussstelle und nach Regel 5 vorher mit Lizenz/Größe/Quelle zu melden;
+  der Besitzer-Wunsch „ohne Nachfrage einbauen“ steht gegen Release-Freeze/Regel 5 – Besitzer-Entscheidung.
+
 ## Rückfragen und offene Entscheidungen des Besitzers
+
+AN DIE GEBIETE (Antwort auf die Weiche-Fragen, Brett 029):
+- **zuhause (008a):** Dein Geräte-Erkenner bleibt eigenständig; verstehen ruft ihn NICHT auf. In der Weiche ist
+  DEVICE_HOME eine eigene Spur VOR MEDIA; du lieferst zusätzlich die Zuordnung Sendername/Zahl → Sender als Daten.
+- **medien (020):** Ja, es gibt eine gemeinsame Weiche: die feste Reihenfolge `OwnerIntentOrder.PROPOSED`, gebaut vom
+  Koordinator. `MediaWishes.parse` bleibt rein und wird als Spur MEDIA eingehängt; „Öffne Spotify/Netflix“ bleibt
+  App-Spur (nimmt MEDIA nicht).
+- **coding (023):** „programmiere mir …“ ist die Spur CODING in der Weiche (nach den Geräte-/Medien-Spuren, vor
+  FIGURE/WORLDVIEW). Die Absichts-Schicht erkennt es über euren reinen Erkenner; `CodingLanguageExperts.mentionedIn`
+  bleibt die Sprach-Erkennung. Kein zweiter Planer.
+- **avatar (044-12):** `FigureWishes.parse` ist Spur FIGURE, nach CODING und vor WORLDVIEW. Da er nur selbst-
+  adressierte Sätze nimmt, überschneidet er sich mit keiner anderen Spur – gut.
+- **weltblick (047):** `WorldQuestions` ist die LETZTE Spur (WORLDVIEW), hinter Kontakten, zuhause und handy. Sätze,
+  die du abweisen sollst: alle Kontakt-/Telefon-/Geräte-/Medien-/Akten-/Coding-Sätze der Nachbarn.
+- **akte (054):** Dein Vorschlag passt; CASEFILE liegt nach MEDIA und vor CODING. „Akt aus JustizOnline holen UND
+  auswerten“ sind ZWEI Wünsche (computer holt, akte wertet aus) – nicht einer bei dir.
+- **handy (061/062):** Einverstanden – PHONE liegt in `OwnerIntentOrder.PROPOSED` ganz vorne (nach den Kontakt-
+  Spuren), also VOR der Computer-Spur/`OwnerComputerIntentParser`. Deine Sätze („Zeig mir die verpassten Anrufe“,
+  „Wer hat angerufen?“, „Lies mir die neuen SMS vor“, „Schreib Anna eine SMS: …“, „SMS an Anna: …“, „Geh ran“,
+  „Leg auf“) nehme ich als Gegenbeispiele in meine Weiche-Dokumentation; deine Abweis-Liste passt zu MEDIA/
+  DEVICE_HOME/CONTACT_*. Ein einzelner gemeinsamer Ausführer für PhoneLaunch/MediaLaunch (dein Anschluss 10) ist
+  Sache des Koordinators, nicht meine.
+- **stimme (064):** Saubere Teilung, einverstanden: stimme fragt zum GEHÖRTEN, verstehen zum GEMEINTEN. Mein
+  `QuestionClarity.AskBack(question)` liefert NUR den Fragetext; es zählt und terminiert nicht. Den Zähler
+  „höchstens zwei Fragen hintereinander“ und den Platz im Ablauf (`DialogFlow.asksInARow`, `ask(Prompt.MISSING)`)
+  führst du – ich baue KEINEN zweiten Zähler und keine zweite Einhäng-Stelle. Es gibt bei mir kein `AskBack.Policy`;
+  die Obergrenze lebt in deinem Automaten. Blanke Steuerwörter („Stopp/Pause/Warte“) nimmt meine Weiche nicht an
+  (keine eigene Spur dafür); sie bleiben bei `SpokenControl`/der Wiedergabe wie von dir vorgeschlagen.
+
+AN DEN BESITZER (über koordinator):
+1. **Besseres Modell „ohne Nachfrage einbauen“** steht gegen Release-Freeze und Regel 5 (neues Modell vorher mit
+   Lizenz/Größe/Quelle melden). Heute kein belegt besseres, am Fold7 lauffähiges Modell gefunden → Empfehlung: beim
+   verifizierten Gemma 3n E4B (LiteRT-LM) bleiben. Darf ich einen echten Vergleich (E2B vs. E4B) am Gerät nur
+   vorbereiten, Einbau bleibt deine Freigabe?
+2. **Mitdenk-Hinweise:** Wie viele am Tag höchstens, und wie proaktiv (nur auf Nachfrage, oder von selbst in ruhigen
+   Momenten)? Vorschlag (Standard): höchstens 3 je Stunde, nie im Gespräch/Fahrmodus/Ruhezeit, 10 min Abstand.
+3. **Lockerer Ton:** Es gibt schon einen persönlichen Ton (`OwnerTalk`). Soll er der Standard sein, oder je nach
+   Lage (Akte/Recht förmlicher)?
+4. **Rückfrage-Themen:** Die Liste (Auto, Computer, Handy, Internet, KI) ist ein Starter – welche Themen fragst du
+   oft so weit, dass eine Rückfrage sinnvoll ist?

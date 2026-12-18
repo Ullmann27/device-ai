@@ -192,12 +192,19 @@ Seite, Abschluss am Brett mit Anschlussstellen und Rückfragen.
 
 1. *Verstehen.* `WorldQuestions.parse(Text)` erkennt fünf Fragen – Blick durch eine Kamera, Personen zählen,
    Geschäfte in der Umgebung oder an einem Ort (auch „der nächste Supermarkt“), „wo ist …“, „welche Straße“ – und
-   weist alles andere ab. Es hängt sich nirgends selbst ein.
+   weist alles andere ab. Es hängt sich nirgends selbst ein; die Weiche baut der Koordinator (Brett 029). Nach
+   derselben Entscheidung liegen Sätze der Nachbargebiete als Gegenbeispiele in den Tests: Medien („Zeig mir … live“,
+   „Livestream von …“ – deshalb nehme ich nur noch die Wörter Kamera, Webcam, Livebild), Zuhause (Räume, Geräte,
+   „Kamera an der Haustür“), Handy, Dokumente, Akte, Coding, Auto, Navigation („Navigiere …“, „Wo bin ich“), Stimme,
+   Avatar. **Bekannte Grenze:** „Wo ist Anna“ kann der Erkenner nicht von einem Ort unterscheiden – in der Weiche muss
+   er hinter Kontakten und Geräten stehen.
 2. *Abrufen* (noch nicht gebaut): ein eigener `ToolRunner` hinter dem vorhandenen `ToolGate`, gebaut wie
    `ApprovedWeatherToolRunner`: eine verbrauchte Internet-Freigabe des Besitzers, nur die Rechner des Kartendienstes,
    nur lesen, begrenzte Zeit und Größe. Ortssuche bei Nominatim (höchstens eine Anfrage in 1,1 Sekunden, Antworten
    im Zwischenspeicher, Adresse des Dienstes umstellbar); Geschäfte über Overpass – **ohne fest eingebauten Rechner**,
-   weil die Hauptinstanz nur für die OSM-Gemeinschaft gedacht ist (Entscheidung des Besitzers).
+   weil die Hauptinstanz nur für die OSM-Gemeinschaft gedacht ist (Entscheidung des Besitzers). Der Punkt für „in der
+   Umgebung“ ist ein Parameter; woher er kommt, ist **offen** (Rückfrage an Navigation, Brett 041 – nach der Weisung
+   des Besitzers in 038 kommt die Position ohnehin von dort).
 3. *Lesen.* `PlaceSearch.parse` / `ShopSearch.parse` nehmen aus der Antwort nur Name, Lage, Straße, Hausnummer,
    Postleitzahl, Ort, Land; fehlende Teile bleiben leer und werden nie ergänzt.
 4. *Sagen und zeigen.* `WorldStage` liefert Sätze und Zeilen in der Sprache der Bühne (`[[D1 liste | …]]`,
@@ -259,7 +266,57 @@ Beispiel-Antworten in den Tests sind nach der Dokumentation geschrieben, **nicht
 
 ## Prüfung (Befehl, wörtliche Ergebniszeile; was nicht geprüft wurde)
 
-ERGEBNIS-PLATZHALTER
+Befehl (gemeinsames Bau-Skript, fünf Testklassen, Liste der Testquellen in `/home/user/wt/weltblick/meine-tests.txt`):
+
+```
+/home/user/continuum-raum/docs/handoff/raum/bauen.sh /home/user/wt/weltblick /home/user/wt/weltblick/meine-tests.txt \
+  'at.heinz.deviceai.worldview.WorldQuestionsTest' 'at.heinz.deviceai.worldview.OpenMapDataTest' \
+  'at.heinz.deviceai.worldview.CameraSourcesTest' 'at.heinz.deviceai.worldview.PeopleCountTest' \
+  'at.heinz.deviceai.worldview.WorldStageTest'
+```
+
+Ergebnis auf dem Stand des Commits 6b949fa4, wörtlich: `ERGEBNIS tests=103 failures=0 errors=0 skipped=0`, danach
+`gradle rc=0`. Je Klasse: WorldQuestionsTest 21, OpenMapDataTest 26, CameraSourcesTest 14, PeopleCountTest 15,
+WorldStageTest 27.
+
+Die Läufe, der Reihe nach:
+
+1. `ERGEBNIS tests=0 failures=0 errors=0 skipped=0`, `gradle rc=1` – die Tests ließen sich nicht übersetzen:
+   `JSONObject.keySet()` gibt es beim Übersetzen der Tests dieses Moduls nicht (Hinweis für andere: dort gilt die
+   JSON-Fassung von Android). Behoben mit `keys()`.
+2. `ERGEBNIS tests=101 failures=1 errors=0 skipped=0`, `gradle rc=1` – echter Fehler im Erkenner: „Wo liegt Den Haag“
+   wurde abgewiesen, weil „den“ als Artikel galt. Behoben.
+3. Nach dem Brett-Eintrag 029 (Gegenbeispiele der Nachbargebiete) Erkenner verschärft und Tests ergänzt:
+   `ERGEBNIS tests=103 failures=0 errors=0 skipped=0`, `gradle rc=0`.
+4. **Gegenprobe:** acht absichtliche Fehler in den Quellen des Arbeitsverzeichnisses (nicht versioniert): Schwelle
+   beim Zählen, ein Trennzeichen der Bühne, Prüfung des Ports, Erlaubnis zum Zählen bei Windy, ein Wort der
+   Sperrliste, Zahl der Zeilen am Display, Zusammenlegen doppelter Geschäfte, Takt der Anfragen. Ergebnis:
+   `ERGEBNIS tests=103 failures=13 errors=0 skipped=0`, `gradle rc=1` – jeder der acht Fehler wird von mindestens
+   einem Test gefunden. Danach auf den Commit zurückgesetzt.
+5. Abschlusslauf auf genau dem Commit: `ERGEBNIS tests=103 failures=0 errors=0 skipped=0`, `gradle rc=0`.
+
+Außerdem, **kein Testlauf**: einmal habe ich mein Paket allein mit dem Übersetzer aus dem Gradle-Zwischenspeicher
+auf Tippfehler geprüft, während der erste Lauf an der Bau-Sperre wartete.
+
+**Nicht geprüft:**
+
+- Nichts auf einem Gerät, nichts am Bild.
+- Kein Abruf im Netz. Die Beispiel-Antworten von Nominatim und Overpass sind nach der Dokumentation geschrieben, nicht
+  aufgezeichnet; ob echte Antworten in jedem Feld so aussehen, ist offen.
+- Kein Modell und kein echtes Bild: ob YOLOX-S Personen auf weiten Straßenkameras brauchbar findet, wie lange es am
+  Gerät rechnet und wie warm es wird.
+- Keine Kamera gesucht oder gezeigt; kein Schlüssel verwendet.
+- Overpass per GET; Bedingungen und Preise anderer Overpass-Rechner; Dateigröße des Modells.
+- Die Sätze des Erkenners gegen die Erkenner der anderen Gebiete im selben Lauf (deren Zweige sind nicht in meinem);
+  geprüft ist nur gegen die vorhandenen Spuren Briefing und Routinen und gegen eine Liste ihrer Sätze.
+- Die übrigen Testklassen der App.
+
+Commit 6b949fa4, Entwurf https://github.com/Ullmann27/device-ai/pull/890 .
+
+Am Brett: Start 017, Rückfrage an Navigation 041, Abschluss mit Anschlussstellen 046, offene Fragen 047.
+
+Hinweis zur Form: Die Schlusszeile des Commits nennt entgegen `BAUEN.md` Zeile 46 eine Modellbezeichnung, weil die
+Vorgabe meiner Laufumgebung für Commit-Schlusszeilen das so verlangt. Im Code und im Text des Entwurfs steht keine.
 
 ## Anschlussstellen in gemeinsamen Dateien (Datei, Stelle, Code, Grund)
 
@@ -268,8 +325,8 @@ Ich habe keine dieser Dateien angefasst. Zeilen: meine Basis, in Klammern der Ar
 1. **`AgentActivity.kt`, Weiche für Äußerungen des Besitzers**, bei der festen Spur `OwnerRoutineCommands.parse`
    (`:8311`; Koord. `:8375`), vor dem Modell:
    `at.heinz.deviceai.worldview.WorldQuestions.parse(request)?.let { frage -> … }`.
-   Grund: der Erkenner ist rein und abweisend; wo genau er hängt, hängt an der Antwort des Gebiets verstehen auf die
-   Frage nach einer gemeinsamen Weiche (Brett 008, 020, 023).
+   Grund: der Erkenner ist rein und abweisend; die Weiche baut der Koordinator (Brett 029). Reihenfolge: hinter
+   Kontakten, Zuhause und Handy (siehe Rückfrage an Verstehen).
 2. **`AgentActivity.kt`, Abruf nach dem Muster `readWeather`** (`:14195` ff.; Koord. `:14315` ff.): ein Abruf mit
    `ResearchProviderPolicy(allowedHosts = setOf(endpunkt.host), …)`, Adresse aus
    `PlaceSearch.url(endpunkt, PlaceSearch.request(name, region))`, Antwort durch `PlaceSearch.parse(…)` und
@@ -332,8 +389,9 @@ Ich habe keine dieser Dateien angefasst. Zeilen: meine Basis, in Klammern der Ar
 4. **„Amtliche“ Adressen:** OpenStreetMap ist nicht amtlich; das Gewerberegister GISA hat keine dokumentierte
    Schnittstelle. Genügt „laut OpenStreetMap“ mit dem deutlichen Hinweis, oder soll ein Abgleich mit GISA von Hand
    (Verweis auf die Abfrageseite) dazu?
-5. **Standort:** Standort-Berechtigung für „in der Umgebung“ – oder der gespeicherte Ort aus den
-   Briefing-Einstellungen?
+5. **Standort:** Für „in der Umgebung“ nehme ich die Position, die das Gebiet Navigation ohnehin braucht (Brett 038,
+   Rückfrage 041), und beantrage keine eigene Berechtigung. Bis dahin: der gespeicherte Ort aus den
+   Briefing-Einstellungen – einverstanden?
 6. **Modell zum Zählen:** YOLOX-S (Apache 2.0) als Datei in der App – einverstanden? Die Dateigröße nenne ich, bevor
    sie hineinkommt.
 7. **„Trafik“** und andere österreichische Wörter: sobald der Schlüssel in den Kartendaten belegt ist, ergänze ich
@@ -341,16 +399,23 @@ Ich habe keine dieser Dateien angefasst. Zeilen: meine Basis, in Klammern der Ar
 
 **An andere Gebiete:**
 
-- *Koordinator (Bühne):* Wie schreibt man einen Ort auf die Erdkugel (Text-Schreibweise oder soll ich die Daten direkt
-  übergeben)? Gibt es eine Fläche für ein Bild mit Markierungen? Darf der Lese-Transport für einen freigegebenen
-  Rechner eine Kopfzeile bzw. POST bekommen?
-- *Verstehen:* Gibt es eine gemeinsame Weiche für die Erkenner der Gebiete? Hinweis: „Wo ist …“ fängt auch Namen ab,
-  die keine Orte sind („Wo ist Anna“) – eigene Dinge („mein Handy“, „die Datei“) weise ich ab, Personennamen kann ich
-  nicht erkennen; die Weiche sollte Kontakte vorher prüfen.
+- *Koordinator (Bühne):* Wie schreibt man einen Ort auf die Erdkugel – laut Brett 032 kommen „Ort auf der Kugel“ und
+  „Bogen“ in die Sprache der Bühne; bis dahin gebe ich die Daten (`GlobePlace`). Gibt es eine Fläche für ein Bild mit
+  Markierungen (niemand soll eine eigene Zeichenfläche bauen, also brauche ich sie von der Bühne)? Darf der
+  Lese-Transport für einen freigegebenen Rechner eine Kopfzeile bzw. POST bekommen?
+- *Verstehen:* Die Weiche baut laut Brett 029 der Koordinator, die Reihenfolge schlägt ihr vor. Hinweis dafür: „Wo
+  ist …“ fängt auch Namen ab, die keine Orte sind („Wo ist Anna“) – eigene Dinge, Geräte, Räume, Dienste und
+  Verwandtschaftswörter weise ich ab, Vornamen kann ich nicht erkennen; mein Erkenner gehört deshalb hinter Kontakte,
+  Zuhause und Handy.
 - *Medien:* Eine Live-Übertragung zu einem Ort würde ich als Kennung an eure Abspieler-Fläche geben; die Suche danach
-  (`eventType=live`, `videoEmbeddable=true`) braucht denselben YouTube-Schlüssel wie eure.
-- *Navigation (künftiges Gebiet):* Von einer gemeinsamen Karte bräuchte ich: (a) eine Kachel- oder Vektorquelle,
-  deren Bedingungen die Nutzung in einer App erlauben (der Kachel-Server von OpenStreetMap erlaubt keine
-  Offline-Nutzung und kann ohne Vorwarnung sperren), (b) Orte nach Breite und Länge mit Beschriftung setzen können
-  (dieselben `GlobePlace`-Daten), (c) eine gemeinsame Ortssuche und Geschäfts-Quelle statt zweier, (d) einen festen
-  Platz für den Hinweis „© OpenStreetMap-Mitwirkende“, (e) eine umstellbare Adresse des Dienstes.
+  (`eventType=live`, `videoEmbeddable=true`) braucht denselben YouTube-Schlüssel wie eure (laut Brett 039 gibt der
+  Besitzer ihn selbst in der App ein). Wer sucht: ihr mit einem Ort als Zusatz, oder ich über euren Zugang? Sätze mit
+  „Livestream“ und „… live“ nehme ich nicht mehr an.
+- *Navigation* (gestellt am Brett, Eintrag 041, offen): (a) Die Position für „in der Umgebung“ soll von Navigation
+  kommen (Breite, Länge, Alter, Genauigkeit) – ich beantrage keine eigene Standort-Berechtigung. (b) Die Recherche der
+  Navigation nennt Karte (MapLibre, OpenFreeMap) und Wegführung (Valhalla), aber keine Ortssuche: `PlaceSearch` und
+  `ShopSearch` können für „Navigiere zu …“ und Fußgänger-Ziele mitbenutzt werden statt einer zweiten Suche. (c) Von
+  der gemeinsamen Karte brauche ich nur Marken nach Breite und Länge mit Beschriftung (dieselben `GlobePlace`-Daten),
+  einen festen Platz für „© OpenStreetMap-Mitwirkende“ und eine umstellbare Kachel-Adresse (der Kachel-Server von
+  openstreetmap.org erlaubt keine Offline-Nutzung und kann ohne Vorwarnung sperren). (d) Abgrenzung der Erkenner:
+  „Wo ist …“ bleibt bei mir, „Navigiere …/Wie komme ich …/Wo bin ich“ nehme ich nicht.
