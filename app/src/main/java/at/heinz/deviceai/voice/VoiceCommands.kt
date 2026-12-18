@@ -27,6 +27,12 @@ object VoiceCommands {
     private val space = Regex("\\s+")
     private val courtesy = Regex("^(?:bitte |jetzt |und |okay |ok )+|(?: bitte| jetzt| mal)+$")
 
+    /**
+     * The normalised phrases of [Command.RESUME]. The spoken dialogue (voice/dialog/SpokenControl) recognises
+     * „weiter“ with exactly these words, so both paths can never disagree about what „weiter“ is.
+     */
+    val resumePhrases: Set<String> = phrases.filterValues { it == Command.RESUME }.keys
+
     fun parse(text: String, assistantName: String? = null): Command? {
         if (text.length > 80) return null
         var normalized = text.lowercase(Locale.GERMAN).replace(punctuation, " ").replace(space, " ").trim()

@@ -9,9 +9,9 @@ import java.util.EnumSet
  *
  * Pure state machine without Android dependencies and without a clock of its own: every event carries the
  * caller's time, [tick] is called when time has passed ([nextDeadlineMs] says when at the latest), and the caller
- * keeps the hardware in step with [microphone]. It is NOT wired into the app. The existing half-duplex mode
- * ([at.heinz.deviceai.cognitive.ContinuousConversationMode]) stays as it is; this is the course the continuous
- * dialogue is to follow once an audio front end can deliver its events (speech start and end, partial text).
+ * keeps the hardware in step with [microphone]. In the app it runs inside the existing half-duplex mode
+ * ([at.heinz.deviceai.cognitive.ContinuousConversationMode], unchanged) through [DialogConductor], which feeds it the
+ * rounds of the on-device recogniser; the owner can switch back to the classic course in the conversation settings.
  *
  * What the front end must deliver: [speechStarted] and [speechEnded] for the OWNER's voice (the own voice removed
  * or at least not reported), [heard] for recognised text. Nothing here trusts the order of these events.
@@ -113,8 +113,11 @@ class DialogFlow(
         RECOGNISER_FAILED(Today.PAUSED_UNTIL_TAP, Handling.NEEDS_OWNER),
     }
 
-    /** Why a turn was handed to work. */
-    enum class Handover { SENTENCE_FINISHED, SILENCE, TURN_LIMIT, OWNER_CONFIRMED, UNANSWERED_CHECK }
+    /**
+     * Why a turn was handed to work. [CONTROL_WORD]: "weiter" with nothing else said; the normal path carries it out
+     * (it resumes the interrupted reply there), so it goes at once, without the thinking pause and without a question.
+     */
+    enum class Handover { SENTENCE_FINISHED, SILENCE, TURN_LIMIT, OWNER_CONFIRMED, UNANSWERED_CHECK, CONTROL_WORD }
 
     /** What the assistant says inside the owner's turn. [NOTICE] is a statement, the others are questions. */
     enum class Prompt { REPEAT, CHECK_FINISHED, MISSING, CONFIRM_HEARD, NOTICE }
@@ -149,6 +152,12 @@ class DialogFlow(
         data object OfferResume : Action
         /** The wake word or the bare name was heard: a short sign that the assistant listens. */
         data object Acknowledge : Action
+        /**
+         * "Lauter"/"Leiser": change the assistant's speech volume one step. Outside a turn a [Say] of
+         * [Prompt.NOTICE] follows, one short sentence in the new volume (the caller words it); inside a turn the
+         * owner's words stay and nothing is said.
+         */
+        data class ChangeVolume(val louder: Boolean) : Action
     }
 
     var phase: Phase = Phase.OFF
@@ -241,6 +250,15 @@ class DialogFlow(
     }
 
     /**
+     * While the microphone waits out the short gap after the own voice ([DialogTiming.RESUME_GAP_MS]): the moment
+     * it opens; null otherwise. [nextDeadlineMs] does not report it, because nothing changes state then; a caller
+     * that starts its recogniser only when [microphone] says OPEN looks again at this moment.
+     */
+    fun opensAtMs(nowMs: Long): Long? =
+        if (blockers.isEmpty() && phase == Phase.LISTENING && nowMs < listenFromMs && listenFromMs < listenUntilMs)
+            listenFromMs else null
+
+    /**
      * Start or wake the dialogue. [byOwner] true: a tap (also "speak now" over a reply and "go on" after a
      * suspension). False: the stored "always listen" setting when the app opens; it only starts from [Phase.OFF]
      * and never over a pending suspension.
@@ -295,6 +313,22 @@ class DialogFlow(
             } else emptyList()
             else -> emptyList()
         }
+    }
+
+    /**
+     * A detector of its own (the app's level monitor over the own voice) already confirmed that the owner speaks
+     * over the assistant: the same as sustained speech reported by [speechStarted] and [tick], without waiting
+     * again. Over a reply that later brings no words, [Action.OfferResume] follows as usual. Only where the monitor
+     * may run at all ([Microphone.MONITOR]); work is cancelled only with [Features.speechCancelsWork].
+     */
+    fun bargeIn(nowMs: Long): List<Action> {
+        if (blockers.isNotEmpty() || !monitoring(nowMs)) return emptyList()
+        val overAssistant = phase == Phase.SPEAKING || phase == Phase.PROMPTING
+        if (!overAssistant && !(phase == Phase.WORKING && features.speechCancelsWork)) return emptyList()
+        val actions = confirmBargeIn(nowMs)
+        ownerSpeaking = true
+        phase = Phase.HEARING
+        return actions
     }
 
     /** The audio front end hears the owner begin to speak. */
@@ -640,8 +674,14 @@ class DialogFlow(
                 settleAfterPiece(nowMs)
                 return emptyList()
             }
+            SpokenControl.Control.LOUDER -> return changeVolume(nowMs, louder = true)
+            SpokenControl.Control.QUIETER -> return changeVolume(nowMs, louder = false)
             null -> Unit
         }
+        // "Weiter" on its own goes at once (the normal path resumes the interrupted reply); inside a turn it is one
+        // of the owner's words.
+        if (held.isEmpty() && SpokenControl.resumes(piece, names))
+            return handOver(nowMs, piece, Handover.CONTROL_WORD, confirmed = false)
         // The bare name is an address, not a request: show attention and keep listening.
         if (SpokenControl.addressed(piece, names)?.rest?.isEmpty() == true) {
             answerOpen = mayAnswer
@@ -662,6 +702,23 @@ class DialogFlow(
         if (fitted.length < piece.length || held.length >= DialogTiming.MAX_TURN_CHARACTERS)
             return handOver(nowMs, held.toString(), Handover.TURN_LIMIT, confirmed = false)
         return emptyList()
+    }
+
+    /**
+     * "Lauter"/"Leiser" in the owner's turn. Held words stay and their thinking pause goes on (a spoken confirmation
+     * would cut into the turn); with nothing held the open question is dropped like after any other control word,
+     * the window starts anew (the owner spoke) and one short sentence in the changed volume follows.
+     */
+    private fun changeVolume(nowMs: Long, louder: Boolean): List<Action> {
+        val change = Action.ChangeVolume(louder)
+        if (held.isNotEmpty()) {
+            settleAfterPiece(nowMs)
+            return listOf(change)
+        }
+        dropQuestion()
+        lastWorkText = null
+        toListening(nowMs, gapMs = 0L, short = shortWindow)
+        return listOf(change) + say(Prompt.NOTICE, nowMs, returnTo = Phase.LISTENING)
     }
 
     /** A finished piece arrived: unless the owner is audibly still speaking, the thinking pause runs. */
@@ -824,6 +881,8 @@ class DialogFlow(
             SpokenControl.Control.REST -> interrupt(Reason.OWNER_PAUSE_WORD, nowMs)
             // "Moment" said into the room does not throw work away.
             SpokenControl.Control.WAIT -> emptyList()
+            SpokenControl.Control.LOUDER -> listOf(Action.ChangeVolume(louder = true))
+            SpokenControl.Control.QUIETER -> listOf(Action.ChangeVolume(louder = false))
         }
         return when (control) {
             SpokenControl.Control.HALT, SpokenControl.Control.WAIT -> {
@@ -842,6 +901,9 @@ class DialogFlow(
             }
             SpokenControl.Control.END -> interrupt(Reason.OWNER_END_WORD, nowMs)
             SpokenControl.Control.REST -> interrupt(Reason.OWNER_PAUSE_WORD, nowMs)
+            // Over the own voice: the volume changes while it speaks on.
+            SpokenControl.Control.LOUDER -> listOf(Action.ChangeVolume(louder = true))
+            SpokenControl.Control.QUIETER -> listOf(Action.ChangeVolume(louder = false))
         }
     }
 
