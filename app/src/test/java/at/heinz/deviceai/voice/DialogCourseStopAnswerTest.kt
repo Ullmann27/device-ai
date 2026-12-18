@@ -58,9 +58,13 @@ class DialogCourseStopAnswerTest {
         assertTrue(rearm.contains("!foregroundLearningActive"))
         assertTrue(rearm.contains("continuousConversation.listeningTurn(sessionId) == null"))
         assertTrue(rearm.contains("mainHandler.postDelayed(conversationListen, CONVERSATION_RETRY_DELAY_MS)"))
-        // The side jobs are asked exactly as by the classic stop word.
+        // The side jobs are asked exactly as by the classic stop word: a mission first, then a desk job, then an area job
+        // on the device (case file); a coding preparation ends as there. The expression is taken from the classic branch.
         val stop = section(activity, "private fun stopDialogSideJobs(spoken: String)", "private fun bindDialogSideAnswer(")
-        assertTrue(stop.contains("if (!ownerMission.intercept(spoken.trim())) ownerDocumentDesk.stop(spoken.trim())"))
+        val classic = section(activity, "ContinuousConversationMode.Decision.STOP -> {", "ContinuousConversationMode.Decision.PAUSE")
+        val sideJobs = "if (!ownerMission.intercept(spoken.trim()) && !ownerDocumentDesk.stop(spoken.trim())) stopOwnerAreaDeviceJob()"
+        assertTrue(classic, classic.contains(sideJobs) && classic.contains("codingAgents.stopPreparing()"))
+        assertTrue(stop, stop.contains(sideJobs) && stop.contains("codingAgents.stopPreparing()"))
         // The end word ends the conversation: its side-job answer is spoken to the end without any binding.
         val end = section(activity, "override fun endConversation(spoken: String)", "override fun restConversation(")
         assertTrue(end.contains("stopDialogSideJobs(spoken)"))
