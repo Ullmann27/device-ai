@@ -18,7 +18,7 @@
   const BIG = 'GROSS', BOARD = 'TAFEL', SCENE = 'SZENE', ACT = 'AKT';
   const MAX_QUEUE = 32, MAX_ACTS = 16;
   const KINDS = new Set(['bars', 'line', 'ring', 'gauges', 'stat', 'compare', 'sources', 'steps', 'text', 'table',
-    'timeline', 'video', 'image']);
+    'timeline', 'video', 'image', 'computer']);
   const TONES = new Set(['cyan', 'violet', 'amber', 'green', 'red', 'blue']);
   const STEP_STATES = new Set(['DONE', 'ACTIVE', 'WAITING', 'FAILED']);
   const LINE_KINDS = new Set(['point', 'head', 'formula']);
@@ -165,6 +165,20 @@
       case 'image':
         display.image = imageOf(value.dataUri);
         return display.image ? display : null;
+      case 'computer': {
+        // The desktop agent as a window on the stage: a framed screen, its state, and the spot it is about to touch.
+        const sc = value.screen && typeof value.screen === 'object' ? value.screen : {};
+        display.app = text(sc.app, 40) || display.title || 'Computer';
+        display.status = ['LIVE', 'PAUSIERT', 'FREIGABE', 'HALT'].includes(sc.status) ? sc.status : 'LIVE';
+        display.thumb = imageOf(sc.thumbDataUri);
+        display.halt = sc.halt === true;
+        const m = value.marker && typeof value.marker === 'object' ? value.marker : null;
+        const mx = m ? finite(m.x) : null, my = m ? finite(m.y) : null;
+        display.marker = mx !== null && my !== null ? {
+          x: Math.min(1, Math.max(0, mx)), y: Math.min(1, Math.max(0, my)),
+          label: text(m.label, 60), mode: m.mode === 'machen' ? 'machen' : 'zeigen'} : null;
+        return display;
+      }
       default:
         return null;
     }
@@ -382,8 +396,59 @@
     root.appendChild(meta);
     return root;
   }
+  function drawComputer(display) {
+    const root = el('div', 'holo-computer');
+    root.style.cssText = 'position:relative;display:flex;flex-direction:column;width:100%;height:100%;border-radius:10px;overflow:hidden;' +
+      'background:linear-gradient(180deg,rgba(10,22,34,0.92),rgba(6,14,22,0.96));border:1px solid rgba(120,200,230,0.28);' +
+      'box-shadow:0 0 18px rgba(80,170,210,0.18),inset 0 0 0 1px rgba(160,220,240,0.06);';
+    const bar = el('div');
+    bar.style.cssText = 'display:flex;align-items:center;gap:8px;padding:7px 10px;background:rgba(16,30,44,0.9);' +
+      'border-bottom:1px solid rgba(120,200,230,0.18);font-size:11px;color:#a6dae8;';
+    const dots = el('span'); dots.style.cssText = 'display:inline-flex;gap:4px;';
+    for (const c of ['#ff5f57', '#febc2e', '#28c840']) {
+      const d = el('span'); d.style.cssText = `width:8px;height:8px;border-radius:50%;background:${c};opacity:0.85;`; dots.appendChild(d);
+    }
+    bar.appendChild(dots);
+    const name = el('b', '', display.app || 'Computer'); name.style.cssText = 'font-weight:600;letter-spacing:.3px;'; bar.appendChild(name);
+    const col = {LIVE: '#28c840', PAUSIERT: '#febc2e', FREIGABE: '#36a9ff', HALT: '#ff5f57'}[display.status] || '#28c840';
+    const stat = el('span', '', display.status);
+    stat.style.cssText = `margin-left:auto;display:inline-flex;align-items:center;gap:5px;color:${col};font-size:10px;letter-spacing:.6px;`;
+    const sdot = el('span'); sdot.style.cssText = `width:7px;height:7px;border-radius:50%;background:${col};box-shadow:0 0 6px ${col};`;
+    stat.prepend(sdot); bar.appendChild(stat); root.appendChild(bar);
+    const screen = el('div');
+    screen.style.cssText = 'position:relative;flex:1 1 auto;min-height:0;' + (display.thumb
+      ? `background:#05101a center/cover no-repeat url("${display.thumb}");`
+      : 'background:repeating-linear-gradient(0deg,rgba(90,160,200,0.06) 0 1px,transparent 1px 26px),' +
+        'repeating-linear-gradient(90deg,rgba(90,160,200,0.06) 0 1px,transparent 1px 26px),#071320;');
+    if (display.marker) {
+      const mcol = display.marker.mode === 'machen' ? '#febc2e' : '#5fd0ff';
+      const wrap = el('div');
+      wrap.style.cssText = `position:absolute;left:${(display.marker.x * 100).toFixed(2)}%;top:${(display.marker.y * 100).toFixed(2)}%;transform:translate(-50%,-50%);`;
+      const ring = el('div');
+      ring.style.cssText = `width:34px;height:34px;border-radius:50%;border:2px solid ${mcol};box-shadow:0 0 12px ${mcol},inset 0 0 8px ${mcol};`;
+      const core = el('div');
+      core.style.cssText = `position:absolute;left:50%;top:50%;width:7px;height:7px;border-radius:50%;background:${mcol};transform:translate(-50%,-50%);box-shadow:0 0 8px ${mcol};`;
+      wrap.append(ring, core);
+      if (display.marker.label) {
+        const tag = el('div', '', display.marker.label);
+        tag.style.cssText = `position:absolute;left:24px;top:-6px;white-space:nowrap;font-size:10px;color:#eaf6fb;background:rgba(10,24,36,0.92);border:1px solid ${mcol};border-radius:5px;padding:2px 6px;`;
+        const kind = el('span', '', display.marker.mode === 'machen' ? ' · macht' : ' · zeigt'); kind.style.cssText = `color:${mcol};`;
+        tag.appendChild(kind); wrap.appendChild(tag);
+      }
+      screen.appendChild(wrap);
+    }
+    root.appendChild(screen);
+    if (display.halt) {
+      const halt = el('div', '', '\u25A0 HALT');
+      halt.style.cssText = 'position:absolute;right:8px;bottom:8px;font-size:10px;color:#ff8a84;background:rgba(40,8,8,0.85);' +
+        'border:1px solid rgba(255,95,87,0.6);border-radius:5px;padding:3px 7px;letter-spacing:.5px;';
+      root.appendChild(halt);
+    }
+    return root;
+  }
   function drawBody(display) {
     switch (display.kind) {
+      case 'computer': return drawComputer(display);
       case 'bars': return drawBars(display);
       case 'line': return drawLine(display);
       case 'ring': return ring(display.value, display.max, display.unit, display.label, null);
@@ -790,7 +855,7 @@
     if (!big) {parts.bigBody.replaceChildren(); return;}
     parts.bigTag.textContent = 'GROSSBILD';
     parts.bigBody.replaceChildren(drawBody(big));
-    parts.bigBody.dataset.fill = String(['line', 'video', 'image'].includes(big.kind));
+    parts.bigBody.dataset.fill = String(['line', 'video', 'image', 'computer'].includes(big.kind));
     parts.bigTitle.textContent = big.title || 'Großbild';
     parts.bigNote.textContent = big.note || (big.unit && (big.kind === 'bars' || big.kind === 'line') ? 'Einheit: ' + big.unit : '');
     if (big.tone) parts.big.dataset.tone = big.tone; else delete parts.big.dataset.tone;
