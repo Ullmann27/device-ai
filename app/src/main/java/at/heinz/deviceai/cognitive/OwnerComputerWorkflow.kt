@@ -172,6 +172,11 @@ internal class OwnerComputerWorkflow(
         val stepId = "computer-${++step}"
         val request = NodeActionRequest(taskId, stepId, packageName, observationEpoch,
             source.stamp.revision, kind, selector, text)
+        focus(source, stepId, when (kind) {
+            NodeActionKind.SET_TEXT -> CockpitWorkEvent.Action.SET_TEXT
+            NodeActionKind.SCROLL_FORWARD, NodeActionKind.SCROLL_BACKWARD -> CockpitWorkEvent.Action.SCROLL
+            NodeActionKind.CLICK, NodeActionKind.SEND -> CockpitWorkEvent.Action.CLICK
+        }, selector::matches)
         val result = checkNotNull(port).perform(request, actionEvents)
         if (!result.confirmed) throw WorkflowPaused("Die letzte Eingabe wurde nicht bestätigt. Bitte prüfe die App; ich wiederhole sie nicht.")
         val next = checked(checkNotNull(port).observe())
@@ -190,6 +195,7 @@ internal class OwnerComputerWorkflow(
         val expectation = ClickRequest(packageName, observationEpoch, source.stamp.revision, label,
             expectedLabel, expectedEditable, expectedHeading, expectedSearchField, expectedComposeField)
         var dispatched = false
+        focus(source, stepId, CockpitWorkEvent.Action.CLICK) { it.label == label }
         val after = checkNotNull(port).click(source, label, expectedLabel, expectedEditable,
             expectedHeading, expectedSearchField, expectedComposeField) { target, sequence ->
             if (!dispatched) {
@@ -208,6 +214,18 @@ internal class OwnerComputerWorkflow(
         events.emit(CockpitWorkEvent.Stage.VERIFIED, stepId, CockpitWorkEvent.Action.CLICK,
             observationRevision = after.stamp.revision, frameSequence = after.stamp.frameSequence)
         return after
+    }
+
+    /**
+     * The spot of the next input, before it is dispatched: the centre of the one visible node the step addresses in
+     * the observation it is authorized on. Presentation only (gaze, the stage's computer window); nothing is emitted
+     * when the node is not unique or has no measured bounds, and dispatch still decides on its own fresh check.
+     */
+    private fun focus(source: NodeActionFrame, stepId: String, action: CockpitWorkEvent.Action,
+                      addresses: (ActionNode) -> Boolean) {
+        val bounds = source.nodes.filter { it.visible && addresses(it) }.singleOrNull()?.bounds ?: return
+        events.emit(CockpitWorkEvent.Stage.FOCUS, stepId, action,
+            CockpitWorkEvent.Target(bounds.centerX, bounds.centerY), source.stamp.revision, source.stamp.frameSequence)
     }
 
     private fun openDownloads(frame: NodeActionFrame): Result {
