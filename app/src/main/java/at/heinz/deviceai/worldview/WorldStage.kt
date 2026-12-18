@@ -1,5 +1,7 @@
 package at.heinz.deviceai.worldview
 
+import org.json.JSONArray
+import org.json.JSONObject
 import kotlin.math.roundToInt
 
 /**
@@ -20,7 +22,9 @@ internal object WorldStage {
     private const val LIST_ENTRIES = 5
     private const val BOARD_LINES = 8
     const val MAX_GLOBE_PLACES = 8
-    private const val SOURCE_NOTE = "Daten ${WorldText.OSM_CREDIT}"
+    private const val SOURCE_NOTE = "Daten ${WorldText.OSM_CREDIT}, ODbL"
+    /** The key of the globe's record in the stage snapshot (holo-deck.js draws it). */
+    const val GLOBE_KEY = "worldPins"
 
     /** A place for the stage's globe: what to write beside it and where it lies (four decimals). */
     data class GlobePlace(val label: String, val latitude: Double, val longitude: Double)
@@ -36,6 +40,21 @@ internal object WorldStage {
         val seen = HashSet<String>()
         return places.asSequence().take(200).mapNotNull { globePlace(it.name, it.point) }
             .filter { seen.add("${it.latitude},${it.longitude}") }.take(MAX_GLOBE_PLACES).toList()
+    }
+
+    /**
+     * The record for the stage's globe ([GLOBE_KEY]): `{"kind":"worldPins","session":…,"title":…,"credit":…,
+     * "pins":[{"label":…,"lat":…,"lon":…}]}`. The first pin is the one the globe turns to. [session]: the conversation
+     * it belongs to – the page shows it only there. Null when no place can be drawn.
+     */
+    fun globeRecord(session: String, title: String, places: List<WorldPlace>): JSONObject? {
+        val pins = globePlaces(places)
+        if (pins.isEmpty() || session.isBlank()) return null
+        val list = JSONArray()
+        pins.forEach { list.put(JSONObject().put("label", it.label).put("lat", it.latitude).put("lon", it.longitude)) }
+        return JSONObject().put("kind", GLOBE_KEY).put("session", session.take(120))
+            .put("title", WorldText.stage(title, TITLE).ifEmpty { pins.first().label })
+            .put("credit", WorldText.OSM_CREDIT_LICENCE).put("pins", list)
     }
 
     private fun directive(slot: String, title: String, entries: List<String>): String {
@@ -98,17 +117,22 @@ internal object WorldStage {
             camera.source.provider.credit))
     }
 
-    private fun quoted(text: String): String = "„" + WorldText.plain(text, 60) + "“"
+    private fun quoted(text: String): String = "„" + WorldText.say(text, 60) + "“"
 
-    /** "in Günzburg, Deutschland" / "in Deutschland" / "bei 48,4250° N, 10,3000° O". */
+    /**
+     * "in Günzburg, Deutschland" / "in Deutschland" / "bei 48,4250° N, 10,3000° O". A part that is the place itself
+     * is left out: Paris lies "in Frankreich", not "in Paris, Frankreich", and Peru lies at its point, not "in Peru".
+     */
     private fun whereabouts(place: WorldPlace): String {
-        val parts = listOfNotNull(place.address.city, place.address.country).map { WorldText.plain(it, 60) }.filter { it.isNotEmpty() }
+        val own = WorldText.fold(place.name)
+        val parts = listOfNotNull(place.address.city, place.address.country).map { WorldText.say(it, 60) }
+            .filter { it.isNotEmpty() && WorldText.fold(it) != own }.distinct()
         return if (parts.isEmpty()) "bei " + place.point.label() else "in " + parts.joinToString(", ")
     }
 
     private fun streetSentence(name: String, address: PostalAddress): String = when {
-        address.complete -> "Die Adresse laut OpenStreetMap: " + WorldText.plain(address.line, 160) + "."
-        address.street != null -> "Laut OpenStreetMap: " + WorldText.plain(address.line, 160) + "; eine Hausnummer ist dort nicht eingetragen."
+        address.complete -> "Die Adresse laut OpenStreetMap: " + WorldText.say(address.line, 160) + "."
+        address.street != null -> "Laut OpenStreetMap: " + WorldText.say(address.line, 160) + "; eine Hausnummer ist dort nicht eingetragen."
         else -> "Eine Straße ist für $name in OpenStreetMap nicht eingetragen."
     }
 
@@ -116,20 +140,21 @@ internal object WorldStage {
      * The answer to "wo ist …". [matches]: what [PlaceSearch.matching] left. Nothing found is said as such; several
      * finds are all named, never silently reduced to the first.
      */
-    fun placeSpoken(question: WorldQuestion.WhereIs, matches: List<WorldPlace>): String {
+    fun placeSpoken(question: WorldQuestion.WhereIs, found: List<WorldPlace>): String {
+        val matches = PlaceSearch.distinct(found)
         if (matches.isEmpty()) {
-            val region = WorldText.field(question.region, 60)?.let { " in $it" }.orEmpty()
+            val region = WorldText.say(question.region, 60).takeIf { it.isNotEmpty() }?.let { " in $it" }.orEmpty()
             return "${quoted(question.name)}$region finde ich in den offenen Kartendaten nicht."
         }
         val first = matches.first()
-        val name = WorldText.plain(first.name, 80)
+        val name = WorldText.say(first.name, 80)
         val head = "$name liegt ${whereabouts(first)}."
         val street = if (question.wantsStreet || first.address.street != null) " " + streetSentence(name, first.address) else ""
         val further = matches.size - 1
         val others = matches.drop(1).take(3)
         val more = if (others.isEmpty()) "" else " Es gibt noch " + (if (further == 1) "einen weiteren Treffer" else "$further weitere Treffer") +
             (if (further > others.size) ", darunter: " else ": ") +
-            others.joinToString("; ") { WorldText.plain(it.name, 60) + " " + whereabouts(it) } + "."
+            others.joinToString("; ") { WorldText.say(it.name, 60) + " " + whereabouts(it) } + "."
         return head + street + more + " Quelle: OpenStreetMap."
     }
 
@@ -137,18 +162,26 @@ internal object WorldStage {
     fun shopsSpoken(result: NearbyShops, radiusMetres: Int, category: ShopCategory? = null, nearestOnly: Boolean = false): String {
         val radius = radiusText(radiusMetres)
         val kind = category?.label
+        // A query the server did not finish says nothing about what is there – "nothing found" would be invented.
+        if (result.incomplete && result.shops.isEmpty()) return "Der Kartendienst hat die Suche im Umkreis von $radius " +
+            "nicht fertig beantwortet. Ob es dort " + (if (kind == null) "Geschäfte" else "einen Eintrag für $kind") +
+            " gibt, weiß ich deshalb nicht; versuch es bitte gleich noch einmal."
         if (result.shops.isEmpty()) return "Im Umkreis von $radius finde ich in den offenen Kartendaten " +
             (if (kind == null) "kein Geschäft mit Namen." else "keinen Eintrag für $kind.")
         val note = " Die Angaben stammen aus OpenStreetMap, nicht aus einem amtlichen Register."
+        val unfinished = if (result.incomplete) " Der Kartendienst hat die Suche nicht fertig beantwortet; es kann mehr geben." else ""
         if (nearestOnly) {
             val shop = result.shops.first()
-            val name = WorldText.plain(shop.name, 80)
+            val name = WorldText.say(shop.name, 80)
             val away = WorldText.distance(shop.distanceMetres)?.let { ", etwa $it entfernt" }.orEmpty()
-            return "Am nächsten ist $name$away. " + streetSentence(name, shop.address) + note
+            // The server cut its answer by id: the nearest of what was read need not be the nearest there is.
+            val lead = if (result.cutByServer || result.incomplete) "Unter den Einträgen, die ich lesen konnte, ist $name am nächsten$away; " +
+                "es kann noch nähere geben. " else "Am nächsten ist $name$away. "
+            return lead + streetSentence(name, shop.address) + note
         }
         val named = result.shops.take(4).joinToString(", ") { shop ->
-            val detail = listOfNotNull(shop.address.streetLine?.let { WorldText.plain(it, 80) }, WorldText.distance(shop.distanceMetres)).joinToString(", ")
-            WorldText.plain(shop.name, 60) + if (detail.isEmpty()) "" else " ($detail)"
+            val detail = listOfNotNull(shop.address.streetLine?.let { WorldText.say(it, 80) }, WorldText.distance(shop.distanceMetres)).joinToString(", ")
+            WorldText.say(shop.name, 60) + if (detail.isEmpty()) "" else " ($detail)"
         }
         val count = result.shops.size
         val what = when {
@@ -156,25 +189,43 @@ internal object WorldStage {
             count == 1 -> "einen Eintrag für $kind"
             else -> "$count Einträge für $kind"
         }
-        val lead = "Im Umkreis von $radius finde ich $what" + (if (count > 4) ". Die nächsten sind: " else ": ") + named + "."
-        val more = if (result.truncated) " Es gibt dort noch mehr; ich habe nur die nächsten genommen." else ""
-        return lead + more + note
+        val more = when {
+            result.cutByServer -> " Es gibt dort noch mehr, als der Kartendienst auf einmal liefert; ob die genannten die nächsten sind, ist deshalb nicht sicher."
+            result.truncated -> " Es gibt dort noch mehr; ich habe nur die nächsten genommen."
+            else -> ""
+        }
+        val lead = "Im Umkreis von $radius finde ich $what" +
+            (if (count > 4) (if (result.cutByServer) ". Darunter: " else ". Die nächsten sind: ") else ": ") + named + "."
+        return lead + more + unfinished + note
     }
 
     /** The answer to "welche Straße" for one shop that was named before. */
     fun streetSpoken(shop: NearbyShop): String {
-        val name = WorldText.plain(shop.name, 80)
+        val name = WorldText.say(shop.name, 80)
         return when {
-            shop.address.street != null -> "$name: " + WorldText.plain(shop.address.line, 160) +
+            shop.address.street != null -> "$name: " + WorldText.say(shop.address.line, 160) +
                 (if (shop.address.complete) "" else " – eine Hausnummer ist nicht eingetragen") + ". So steht es in OpenStreetMap."
             else -> "Für $name ist in OpenStreetMap keine Straße eingetragen." +
                 WorldText.distance(shop.distanceMetres)?.let { " Es liegt etwa $it entfernt." }.orEmpty()
         }
     }
 
+    /**
+     * The place a search around a named place starts from, when the map knows several of that name: "Es gibt 3 Orte
+     * mit diesem Namen; ich nehme Neustadt in Österreich." Empty for one place.
+     */
+    fun placeChosen(place: WorldPlace, count: Int): String =
+        if (count <= 1) "" else "Es gibt $count Orte mit diesem Namen; ich nehme ${WorldText.say(place.name, 80)} ${whereabouts(place)}. "
+
+    /** The answer to "welche Straße" for a place that was found before ("wo ist …"). */
+    fun placeStreetSpoken(place: WorldPlace): String {
+        val name = WorldText.say(place.name, 80)
+        return streetSentence(name, place.address) + (if (place.address.street == null) " $name liegt ${whereabouts(place)}." else "")
+    }
+
     /** The answer to "wie schaut es derzeit in … aus". [cameras]: what [CameraSources.rank] left. */
     fun cameraSpoken(place: String, cameras: List<RankedCamera>): String {
-        val asked = WorldText.plain(place, 60)
+        val asked = WorldText.say(place, 60)
         val camera = cameras.firstOrNull()
             ?: return "Für $asked finde ich keine öffentliche Kamera, die ich zeigen darf."
         val title = quoted(camera.source.title)

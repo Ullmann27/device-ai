@@ -24,6 +24,14 @@ internal class MapEndpoint private constructor(val url: String, val host: String
     companion object {
         /** The public Nominatim server of the OpenStreetMap Foundation (usage policy: at most one request per second). */
         const val PUBLIC_NOMINATIM = "https://nominatim.openstreetmap.org/search"
+        /**
+         * The Overpass server of Private.coffee, an Austrian non-profit (overpass.private.coffee, read 18.12.2026):
+         * "Enjoy free and unlimited access to all features without any rate limits", "Prefer POST requests over GET
+         * requests where possible", "GET parameters are not logged". Listed on wiki.openstreetmap.org/wiki/Overpass_API
+         * with "Feel free to use our service in any project". The main instance overpass-api.de "is for use by the OSM
+         * community only" and is therefore not used. Only a starting value: the owner can switch it.
+         */
+        const val PRIVATE_COFFEE_OVERPASS = "https://overpass.private.coffee/api/interpreter"
         private val HOST = Regex("""[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+""")
         private val PATH = Regex("""(?:/[A-Za-z0-9._~-]+)*/?""")
 
@@ -102,6 +110,7 @@ internal object PlaceSearch {
      */
     fun parse(json: String): List<WorldPlace> {
         if (json.length > MAX_BODY) throw OpenMapFormatException("Antwort der Ortssuche zu groß")
+        if (!WorldText.nestingWithin(json, WorldText.MAX_JSON_DEPTH)) throw OpenMapFormatException("Antwort der Ortssuche zu tief verschachtelt")
         val rows = try { JSONArray(json) } catch (error: JSONException) {
             throw OpenMapFormatException("Antwort der Ortssuche nicht lesbar")
         }
@@ -153,10 +162,30 @@ internal object PlaceSearch {
         "kirche", "schloss", "burg", "freizeitpark", "stadt", "firma", "geschaeft")
     private val notNameCharacters = Regex("""[^\p{L}\p{N}-]+""")
 
-    /** Folded words of a name; a hyphenated compound stays one word. */
+    /**
+     * Folded words of a name; a hyphenated compound stays one word. "Sankt" and "St." are the same word, so
+     * "Sankt Pölten" finds the map's "St. Pölten" and the other way round.
+     */
     private fun words(text: String): List<String> = text.lowercase(Locale.GERMAN).replace("ä", "ae").replace("ö", "oe")
         .replace("ü", "ue").replace("ß", "ss").replace("é", "e").replace("è", "e").replace(notNameCharacters, " ")
         .split(' ').map { it.trim('-') }.filter { it.isNotEmpty() }
+        .map { word -> word.split('-').joinToString("-") { if (it == "sankt") "st" else it } }
+
+    /** Two finds this close to each other with the same name are one place (a town and its boundary, mapped twice). */
+    const val SAME_PLACE_METRES = 30_000.0
+
+    /**
+     * [matches] without repetitions, in their order: a find with the same name as an earlier one and within
+     * [SAME_PLACE_METRES] of it is the same place (Nominatim answers "Paris" with the city and its boundary).
+     */
+    fun distinct(matches: List<WorldPlace>): List<WorldPlace> {
+        val kept = ArrayList<WorldPlace>()
+        for (place in matches) {
+            val name = words(place.name)
+            if (kept.none { words(it.name) == name && it.point.distanceTo(place.point) <= SAME_PLACE_METRES }) kept.add(place)
+        }
+        return kept
+    }
 
     private fun text(row: JSONObject, key: String): String? =
         if (!row.has(key) || row.isNull(key)) null else row.opt(key)?.takeIf { it is String || it is Number }?.toString()
@@ -179,8 +208,21 @@ internal data class NearbyShop(
     val osmId: Long
 )
 
-/** [shops] nearest first. [truncated]: the service delivered as many elements as were asked for – there may be more. */
-internal data class NearbyShops(val shops: List<NearbyShop>, val truncated: Boolean, val remark: String?)
+/**
+ * [shops] nearest first. [truncated]: the service delivered as many elements as were asked for – there may be more,
+ * and Overpass cuts such an answer by the order of its ids, not by distance, so the nearest may be missing.
+ * [remark]: the server's own note; Overpass reports a query that ran out of time or memory there ("runtime error:
+ * Query timed out …") with an answer that is otherwise well-formed.
+ */
+internal data class NearbyShops(val shops: List<NearbyShop>, val truncated: Boolean, val remark: String?,
+                                 /** The server cut its answer (by id, not by distance): the nearest may be missing. */
+                                 val cutByServer: Boolean = truncated) {
+    /** The server says it did not finish the query: what is missing is unknown, "nothing found" must not be said. */
+    val incomplete: Boolean get() = remark?.let { note ->
+        val lower = note.lowercase(Locale.ROOT)
+        "error" in lower || "timed out" in lower || "timeout" in lower || "out of memory" in lower
+    } == true
+}
 
 /**
  * Shops around a point with the Overpass API: building the query and reading the answer. Nothing is fetched here.
@@ -218,6 +260,36 @@ internal object ShopSearch {
     /** The same request as a GET address (`…/interpreter?data=…`), for a transport that can only read. */
     fun getUrl(endpoint: MapEndpoint, query: String): String = endpoint.url + "?" + formBody(query)
 
+    /** The radii a search for "the nearest …" widens to when nothing is found nearer. */
+    val WIDER = listOf(DEFAULT_RADIUS, 2_000, MAX_RADIUS)
+    /** At most this many queries for one question. */
+    const val MAX_QUERIES = 3
+
+    /**
+     * The radius of the next query for one question, or null when [result] (read with the last of [tried]) is the
+     * answer. "The nearest …": nothing found widens the circle ([WIDER]); an answer the server cut
+     * ([NearbyShops.cutByServer]) narrows it to a third, because the cut goes by id and the nearest may be missing.
+     * A list of shops around is never repeated. An answer the server did not finish ([NearbyShops.incomplete]) ends
+     * the search. The caller answers with the last result that holds a shop (see [best]).
+     */
+    fun nextRadius(tried: List<Int>, result: NearbyShops, nearestOnly: Boolean): Int? {
+        val last = tried.lastOrNull() ?: return null
+        if (!nearestOnly || tried.size >= MAX_QUERIES || result.incomplete) return null
+        val narrowed = tried.size > 1 && tried[tried.size - 2] > last
+        if (result.cutByServer) return if (last > MIN_RADIUS) maxOf(MIN_RADIUS, last / 3) else null
+        // After narrowing, a smaller circle without a cut is the answer – widening again would only repeat a cut.
+        if (result.shops.isEmpty() && !narrowed) return WIDER.firstOrNull { it > last }
+        return null
+    }
+
+    /**
+     * The answer of one question from its queries ([radius] to result, in the order they were sent): the last one that
+     * holds a shop, else the last one. A narrower circle that came back empty does not hide the wider, cut answer –
+     * that one is then said with its reservation.
+     */
+    fun best(results: List<Pair<Int, NearbyShops>>): Pair<Int, NearbyShops>? =
+        results.lastOrNull { it.second.shops.isNotEmpty() } ?: results.lastOrNull()
+
     fun cacheKey(center: GeoPoint, radiusMetres: Int, category: ShopCategory?): String =
         center.latitudeText() + "," + center.longitudeText() + "|" + radiusMetres.coerceIn(MIN_RADIUS, MAX_RADIUS) + "|" +
             (category?.name ?: "*")
@@ -229,6 +301,7 @@ internal object ShopSearch {
      */
     fun parse(json: String, center: GeoPoint): NearbyShops {
         if (json.length > MAX_BODY) throw OpenMapFormatException("Antwort der Umgebungssuche zu groß")
+        if (!WorldText.nestingWithin(json, WorldText.MAX_JSON_DEPTH)) throw OpenMapFormatException("Antwort der Umgebungssuche zu tief verschachtelt")
         val root = try { JSONObject(json) } catch (error: JSONException) {
             throw OpenMapFormatException("Antwort der Umgebungssuche nicht lesbar")
         }
@@ -268,8 +341,9 @@ internal object ShopSearch {
                 distinct[twin] = shop.copy(distanceMetres = minOf(shop.distanceMetres, distinct[twin].distanceMetres))
         }
         val remark = WorldText.field(root.optString("remark"), 160)
-        return NearbyShops(distinct.take(MAX_SHOPS), truncated = elements.length() >= SERVER_LIMIT || distinct.size > MAX_SHOPS,
-            remark = remark)
+        val cut = elements.length() >= SERVER_LIMIT
+        return NearbyShops(distinct.take(MAX_SHOPS), truncated = cut || distinct.size > MAX_SHOPS, remark = remark,
+            cutByServer = cut)
     }
 
     private val ELEMENT_TYPES = setOf("node", "way", "relation")

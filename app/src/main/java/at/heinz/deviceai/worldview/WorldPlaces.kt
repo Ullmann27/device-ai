@@ -27,6 +27,15 @@ internal data class GeoPoint(val latitude: Double, val longitude: Double) {
         return 2 * EARTH_RADIUS_METRES * asin(min(1.0, sqrt(a)))
     }
 
+    /**
+     * The point rounded to three decimals (about 110 m north–south, less east–west): what of the owner's own position
+     * leaves the device for a search around him. At most [COARSE_ERROR_METRES] away from the true point.
+     */
+    fun coarse(): GeoPoint {
+        fun round(value: Double) = Math.round(value * 1_000) / 1_000.0
+        return GeoPoint(round(latitude).coerceIn(-90.0, 90.0), round(longitude).coerceIn(-180.0, 180.0))
+    }
+
     /** "48.2082" – four decimals (about 11 m), with a decimal point, as the map services expect it. */
     fun latitudeText(): String = String.format(Locale.ROOT, "%.4f", latitude)
     fun longitudeText(): String = String.format(Locale.ROOT, "%.4f", longitude)
@@ -40,6 +49,8 @@ internal data class GeoPoint(val latitude: Double, val longitude: Double) {
 
     companion object {
         const val EARTH_RADIUS_METRES = 6_371_008.8
+        /** Half a thousandth of a degree in both directions, at most: about 79 m on the equator. */
+        const val COARSE_ERROR_METRES = 80.0
         private val DECIMAL = Regex("""-?\d{1,3}(?:\.\d{1,15})?""")
 
         fun valid(latitude: Double, longitude: Double): Boolean =
@@ -103,31 +114,87 @@ internal data class WorldPlace(
 internal object WorldText {
     /** The credit OpenStreetMap asks for, in German. */
     const val OSM_CREDIT = "© OpenStreetMap-Mitwirkende"
+    /** The credit with the licence ("Make clear that the data is available under the Open Database License"). */
+    const val OSM_CREDIT_LICENCE = "$OSM_CREDIT, Lizenz ODbL"
     const val OSM_LICENCE_URL = "https://www.openstreetmap.org/copyright"
+    /** Deepest nesting of a service's JSON answer that is read at all (Nominatim and Overpass need three). */
+    const val MAX_JSON_DEPTH = 24
 
     /** The separators of the stage's directives; text that goes into a directive must not carry them. */
     private const val STAGE_SEPARATORS = "|;[]"
+    /** What a spoken or shown sentence never takes over from a service: brackets of directives and of markup. */
+    private const val SPOKEN_REFUSED = "[]{}<>|"
     private val SPACES = Regex("""\s+""")
 
-    private fun invisible(char: Char): Boolean {
-        val type = Character.getType(char)
-        return char.isISOControl() || type == Character.FORMAT.toInt() || type == Character.LINE_SEPARATOR.toInt() ||
-            type == Character.PARAGRAPH_SEPARATOR.toInt() || type == Character.PRIVATE_USE.toInt() ||
-            type == Character.UNASSIGNED.toInt()
+    /**
+     * A code point that shows nothing or means something to the text system: controls, format characters (also the
+     * bidi overrides, zero-width characters and the tag characters above U+FFFF), line and paragraph separators,
+     * private use, unassigned code points and a lone half of a surrogate pair.
+     */
+    private fun invisible(codePoint: Int): Boolean {
+        val type = Character.getType(codePoint)
+        return Character.isISOControl(codePoint) || type == Character.FORMAT.toInt() ||
+            type == Character.LINE_SEPARATOR.toInt() || type == Character.PARAGRAPH_SEPARATOR.toInt() ||
+            type == Character.PRIVATE_USE.toInt() || type == Character.UNASSIGNED.toInt() ||
+            type == Character.SURROGATE.toInt()
     }
 
     /**
-     * Plain text: no control or format characters (also no bidi overrides and zero-width characters), white space
-     * collapsed, at most [max] characters and never half of a surrogate pair. Blank input gives an empty string.
+     * Plain text: no control or format characters (also no bidi overrides, zero-width or tag characters and no lone
+     * surrogate), white space collapsed, at most [max] characters and never half of a surrogate pair. Blank input
+     * gives an empty string.
      */
     fun plain(raw: String?, max: Int): String {
         if (raw == null || max <= 0) return ""
         // Look at no more than a bounded head of an oversized input.
         val head = if (raw.length > max * 8 + 64) raw.substring(0, max * 8 + 64) else raw
         val cleaned = buildString(head.length) {
-            for (char in head) append(if (invisible(char) || char.isWhitespace()) ' ' else char)
+            var index = 0
+            while (index < head.length) {
+                val codePoint = head.codePointAt(index)
+                index += Character.charCount(codePoint)
+                if (invisible(codePoint) || Character.isWhitespace(codePoint) || Character.isSpaceChar(codePoint)) append(' ')
+                else appendCodePoint(codePoint)
+            }
         }.replace(SPACES, " ").trim()
         return cut(cleaned, max)
+    }
+
+    /**
+     * [plain] for a sentence that is shown and spoken: additionally none of `[ ] { } < > |`, so a name from a service
+     * can never become a directive of the stage or markup (a shop called „[[D1 liste | …]]“ is said as text).
+     */
+    fun say(raw: String?, max: Int): String {
+        if (raw == null || max <= 0) return ""
+        val head = if (raw.length > max * 8 + 64) raw.substring(0, max * 8 + 64) else raw
+        return plain(head.map { if (it in SPOKEN_REFUSED) ' ' else it }.joinToString(""), max)
+    }
+
+    /**
+     * true when the JSON text [json] nests its arrays and objects no deeper than [maxDepth]. Android's JSON reader
+     * descends recursively and runs out of stack on a body of a few thousand opening brackets; such a body is refused
+     * before it is parsed. Brackets inside strings do not count.
+     */
+    fun nestingWithin(json: String, maxDepth: Int): Boolean {
+        var depth = 0
+        var inString = false
+        var escaped = false
+        for (char in json) {
+            if (inString) {
+                when {
+                    escaped -> escaped = false
+                    char == '\\' -> escaped = true
+                    char == '"' -> inString = false
+                }
+                continue
+            }
+            when (char) {
+                '"' -> inString = true
+                '[', '{' -> if (++depth > maxDepth) return false
+                ']', '}' -> depth--
+            }
+        }
+        return true
     }
 
     /** [plain] and additionally none of the stage's separators – for one entry of a `[[… liste | … | a; b]]` directive. */

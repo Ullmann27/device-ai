@@ -105,6 +105,12 @@ internal enum class CameraShow {
     LINK
 }
 
+/**
+ * A search the owner runs himself in the provider's own app, while no key of his own lets Continuum search the
+ * provider: the app shows only what its publishers released there, and the owner chooses what he watches.
+ */
+internal data class CameraAppSearch(val provider: CameraProvider, val words: String)
+
 /** A camera that passed [CameraSources.refusal], with the way it may be shown and its distance from the asked place. */
 internal data class RankedCamera(val source: CameraSource, val show: CameraShow, val distanceMetres: Double?, val ageMillis: Long?)
 
@@ -172,6 +178,17 @@ internal object CameraSources {
     fun countRefusal(source: CameraSource, providers: List<CameraProvider> = CameraProviders.all): String? =
         refusal(source, providers) ?: if (source.provider.analysisAllowed) null
         else "Die Bedingungen von ${source.provider.label} erlauben es nicht, das Bild auszuwerten oder zu übermalen."
+
+    /**
+     * The search in YouTube's own app for public live webcams at [place] ("Peru live webcam"); null when nothing of
+     * the place is left to search for. Shown there only in YouTube's own player – nothing is taken from it, nothing is
+     * drawn over it ([CameraProviders.YOUTUBE_LIVE]). Only the place's name leaves the device.
+     */
+    fun appSearch(place: String): CameraAppSearch? {
+        val name = WorldText.say(place, 60)
+        if (name.count { it.isLetterOrDigit() } < 2) return null
+        return CameraAppSearch(CameraProviders.YOUTUBE_LIVE, "$name live webcam")
+    }
 
     /** How [source] may be shown at [nowMillis]. Call only for a source without [refusal]. */
     fun show(source: CameraSource, nowMillis: Long): CameraShow = when {

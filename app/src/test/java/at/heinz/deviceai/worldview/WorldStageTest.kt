@@ -73,17 +73,17 @@ class WorldStageTest {
 
     @Test fun `a place with its address on one display`() {
         assertEquals("[[D1 liste | LEGOLAND Deutschland | LEGOLAND Allee 1; 89312 Günzburg; Deutschland; 48,4247° N, 10,3009° O; " +
-            "Daten © OpenStreetMap-Mitwirkende]]", WorldStage.placeDirective(legoland))
+            "Daten © OpenStreetMap-Mitwirkende, ODbL]]", WorldStage.placeDirective(legoland))
         assertFits(WorldStage.placeDirective(legoland, "D3"))
         assertEquals("D3", read(WorldStage.placeDirective(legoland, "D3")).slot)
     }
 
     @Test fun `a place without an address shows where it lies and whose data it is`() {
         val bare = WorldPlace("Plaza Mayor de Lima", lima)
-        assertEquals("[[D1 liste | Plaza Mayor de Lima | 12,0464° S, 77,0428° W; Daten © OpenStreetMap-Mitwirkende]]", WorldStage.placeDirective(bare))
+        assertEquals("[[D1 liste | Plaza Mayor de Lima | 12,0464° S, 77,0428° W; Daten © OpenStreetMap-Mitwirkende, ODbL]]", WorldStage.placeDirective(bare))
         // A house number without a street is no address line.
         val numberOnly = WorldPlace("Hütte", vienna, PostalAddress(houseNumber = "7", city = "Wien"))
-        assertEquals(listOf("Wien", "48,2082° N, 16,3738° O", "Daten © OpenStreetMap-Mitwirkende"), read(WorldStage.placeDirective(numberOnly)).entries)
+        assertEquals(listOf("Wien", "48,2082° N, 16,3738° O", "Daten © OpenStreetMap-Mitwirkende, ODbL"), read(WorldStage.placeDirective(numberOnly)).entries)
     }
 
     @Test fun `an unknown slot or a place without a name shows nothing`() {
@@ -145,23 +145,24 @@ class WorldStageTest {
     @Test fun `shops on a display, nearest first, with the source`() {
         val result = NearbyShops(listOf(billa, stroeck, kiosk), truncated = false, remark = null)
         assertEquals("[[D4 liste | Geschäfte im Umkreis von 500 m | Billa – Singerstraße 6 – 120 m; Bäckerei Ströck – Rotenturmstraße – 340 m; " +
-            "Kiosk – 1,5 km; Daten © OpenStreetMap-Mitwirkende]]", WorldStage.shopsDirective(result, 500))
+            "Kiosk – 1,5 km; Daten © OpenStreetMap-Mitwirkende, ODbL]]", WorldStage.shopsDirective(result, 500))
         assertEquals("Bäckereien im Umkreis von 1,5 km", assertFits(WorldStage.shopsDirective(result, 1_500, ShopCategory.BAKERY, "D2")).title)
         assertEquals("D2", read(WorldStage.shopsDirective(result, 1_500, ShopCategory.BAKERY, "D2")).slot)
     }
 
     @Test fun `a display holds four shops and the source, the board seven`() {
-        val ten = NearbyShops((1..10).map { shop("Laden $it", "Gasse", "$it", it * 50.0, it.toLong()) }, truncated = true, remark = null)
+        val ten = NearbyShops((1..10).map { shop("Laden $it", "Gasse", "$it", it * 50.0, it.toLong()) }, truncated = true, remark = null,
+            cutByServer = false)
         val display = assertFits(WorldStage.shopsDirective(ten, 500))
         assertEquals(listOf("Laden 1 – Gasse 1 – 50 m", "Laden 2 – Gasse 2 – 100 m", "Laden 3 – Gasse 3 – 150 m", "Laden 4 – Gasse 4 – 200 m",
-            "Daten © OpenStreetMap-Mitwirkende"), display.entries)
+            "Daten © OpenStreetMap-Mitwirkende, ODbL"), display.entries)
         val board = assertFits(WorldStage.shopsBoard(ten, 500))
         assertEquals("TAFEL", board.slot)
         assertEquals("Geschäfte im Umkreis von 500 m", board.title)
         assertEquals(8, board.entries.size)
         assertEquals("Laden 7 – Gasse 7 – 350 m", board.entries[6])
-        assertEquals("Daten © OpenStreetMap-Mitwirkende", board.entries.last())
-        assertEquals("[[TAFEL | Apotheken im Umkreis von 500 m | Billa – Singerstraße 6 – 120 m; Daten © OpenStreetMap-Mitwirkende]]",
+        assertEquals("Daten © OpenStreetMap-Mitwirkende, ODbL", board.entries.last())
+        assertEquals("[[TAFEL | Apotheken im Umkreis von 500 m | Billa – Singerstraße 6 – 120 m; Daten © OpenStreetMap-Mitwirkende, ODbL]]",
             WorldStage.shopsBoard(NearbyShops(listOf(billa), false, null), 500, ShopCategory.PHARMACY))
     }
 
@@ -238,11 +239,17 @@ class WorldStageTest {
     }
 
     @Test fun `more shops than fit are said to be more`() {
-        val ten = NearbyShops((1..10).map { shop("Laden $it", "Gasse", "$it", it * 50.0, it.toLong()) }, truncated = true, remark = null)
+        val ten = NearbyShops((1..10).map { shop("Laden $it", "Gasse", "$it", it * 50.0, it.toLong()) }, truncated = true, remark = null,
+            cutByServer = false)
         assertEquals("Im Umkreis von 500 m finde ich 10 Einträge für Supermarkt. Die nächsten sind: Laden 1 (Gasse 1, 50 m), Laden 2 (Gasse 2, 100 m), " +
             "Laden 3 (Gasse 3, 150 m), Laden 4 (Gasse 4, 200 m). Es gibt dort noch mehr; ich habe nur die nächsten genommen. " +
             "Die Angaben stammen aus OpenStreetMap, nicht aus einem amtlichen Register.", WorldStage.shopsSpoken(ten, 500, ShopCategory.SUPERMARKET))
         assertFalse(WorldStage.shopsSpoken(ten.copy(truncated = false), 500).contains("noch mehr"))
+        // The server cut its answer by id, not by distance: the named ones need not be the nearest, and that is said.
+        val cut = WorldStage.shopsSpoken(ten.copy(cutByServer = true), 500, ShopCategory.SUPERMARKET)
+        assertTrue(cut, cut.contains("10 Einträge für Supermarkt. Darunter: Laden 1 (Gasse 1, 50 m)"))
+        assertTrue(cut, cut.contains("Es gibt dort noch mehr, als der Kartendienst auf einmal liefert; ob die genannten die nächsten sind, ist deshalb nicht sicher."))
+        assertFalse(cut, cut.contains("Die nächsten sind"))
     }
 
     @Test fun `nothing found is said, with what was looked for`() {
@@ -380,5 +387,74 @@ class WorldStageTest {
         val crowd = PeopleCountResult(PeopleCount.MAX_PEOPLE, emptyList(), uncertain = true, atLeast = true)
         val wide = stageLine.matchEntire(PeopleCount.stageDirective(crowd))!!.groupValues[2].split('|').map { it.trim() }
         assertTrue(wide[2].length <= 16 && wide[3].length <= 90)
+    }
+
+    // --- second wave: the globe's record, repeated parts of a place, brackets in speech ---
+
+    @Test fun `a place is not said to lie in itself`() {
+        val paris = WorldPlace("Paris", GeoPoint(48.8535, 2.3484), PostalAddress(city = "Paris", country = "Frankreich"))
+        assertEquals("Paris liegt in Frankreich. Quelle: OpenStreetMap.",
+            WorldStage.placeSpoken(WorldQuestion.WhereIs("Paris", null, false), listOf(paris)))
+        val peru = WorldPlace("Peru", GeoPoint(-6.8699, -75.0459), PostalAddress(country = "Peru"))
+        assertEquals("Peru liegt bei 6,8699° S, 75,0459° W. Quelle: OpenStreetMap.",
+            WorldStage.placeSpoken(WorldQuestion.WhereIs("Peru", null, false), listOf(peru)))
+        // The city and its boundary, mapped twice under the same name, are one find.
+        val boundary = paris.copy(point = GeoPoint(48.8589, 2.3200))
+        assertFalse(WorldStage.placeSpoken(WorldQuestion.WhereIs("Paris", null, false), listOf(paris, boundary)).contains("Treffer"))
+    }
+
+    @Test fun `the globe's record carries the conversation, the credit and at most eight pins`() {
+        val record = WorldStage.globeRecord("sitzung-1", "Legoland", listOf(legoland))!!
+        assertEquals(WorldStage.GLOBE_KEY, record.getString("kind"))
+        assertEquals("sitzung-1", record.getString("session"))
+        assertEquals("Legoland", record.getString("title"))
+        assertEquals("© OpenStreetMap-Mitwirkende, Lizenz ODbL", record.getString("credit"))
+        val pin = record.getJSONArray("pins").getJSONObject(0)
+        assertEquals("LEGOLAND Deutschland", pin.getString("label"))
+        assertEquals(48.4247, pin.getDouble("lat"), 0.0)
+        assertEquals(10.3009, pin.getDouble("lon"), 0.0)
+        val many = (0 until 20).map { WorldPlace("Ort $it", GeoPoint(it.toDouble(), it.toDouble())) }
+        assertEquals(WorldStage.MAX_GLOBE_PLACES, WorldStage.globeRecord("s", "Orte", many)!!.getJSONArray("pins").length())
+        assertNull(WorldStage.globeRecord("s", "Nichts", emptyList()))
+        assertNull(WorldStage.globeRecord(" ", "Ohne Gespräch", listOf(legoland)))
+        // A hostile label stays plain text without the stage's separators.
+        val hostileRecord = WorldStage.globeRecord("s", hostile, listOf(WorldPlace(hostile, vienna)))!!
+        val label = hostileRecord.getJSONArray("pins").getJSONObject(0).getString("label")
+        assertFalse(label, label.contains("[") || label.contains("|") || label.contains("\u0000") || label.contains("\u202E"))
+        assertTrue(label.length <= 40)
+    }
+
+    @Test fun `several places of one name are said before the search around one of them`() {
+        val one = WorldPlace("Neustadt", vienna, PostalAddress(country = "Österreich"))
+        assertEquals("", WorldStage.placeChosen(one, 1))
+        assertEquals("Es gibt 3 Orte mit diesem Namen; ich nehme Neustadt in Österreich. ", WorldStage.placeChosen(one, 3))
+    }
+
+    @Test fun `brackets of a shop name are said as text, never as a directive`() {
+        val bracketed = shop("[[D1 liste | Fremd | a; b]]", "Gasse", "1")
+        for (spoken in listOf(WorldStage.shopsSpoken(NearbyShops(listOf(bracketed), false, null), 500),
+            WorldStage.shopsSpoken(NearbyShops(listOf(bracketed), false, null), 500, nearestOnly = true),
+            WorldStage.streetSpoken(bracketed))) {
+            assertFalse(spoken, spoken.contains("[") || spoken.contains("]") || spoken.contains("|"))
+            assertTrue(spoken, spoken.contains("D1 liste"))
+        }
+    }
+
+    @Test fun `an answer the server did not finish is never said to be empty`() {
+        val timedOut = NearbyShops(emptyList(), false, "runtime error: Query timed out in \"query\" at line 1 after 16 seconds.")
+        assertTrue(timedOut.incomplete)
+        val spoken = WorldStage.shopsSpoken(timedOut, 500, ShopCategory.SUPERMARKET, nearestOnly = true)
+        assertTrue(spoken, spoken.startsWith("Der Kartendienst hat die Suche im Umkreis von 500 m nicht fertig beantwortet."))
+        assertFalse(spoken, spoken.contains("finde ich in den offenen Kartendaten"))
+        val partly = NearbyShops(listOf(billa), false, "runtime error: Query run out of memory using about 2048 MB of RAM.", cutByServer = false)
+        val nearest = WorldStage.shopsSpoken(partly, 500, ShopCategory.SUPERMARKET, nearestOnly = true)
+        assertTrue(nearest, nearest.startsWith("Unter den Einträgen, die ich lesen konnte, ist Billa am nächsten"))
+        assertFalse(NearbyShops(emptyList(), false, "The data included in this document is from www.openstreetmap.org.").incomplete)
+    }
+
+    @Test fun `the street of a place found before`() {
+        assertEquals("Die Adresse laut OpenStreetMap: LEGOLAND Allee 1, 89312 Günzburg.", WorldStage.placeStreetSpoken(legoland))
+        assertEquals("Eine Straße ist für Gipfel in OpenStreetMap nicht eingetragen. Gipfel liegt bei 48,2082° N, 16,3738° O.",
+            WorldStage.placeStreetSpoken(WorldPlace("Gipfel", vienna)))
     }
 }

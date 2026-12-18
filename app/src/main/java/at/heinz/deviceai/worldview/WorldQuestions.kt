@@ -186,7 +186,10 @@ internal object WorldQuestions {
         "ein", "eine", "einem", "einen", "einer", "kein", "keine", "welche", "welcher", "welches", "wer", "was", "wie",
         "wo", "warum", "es", "er", "sie", "ich", "du", "wir", "man", "hier", "dort", "da", "heute", "morgen", "gestern",
         "nächste", "nächster", "nächstes", "nächsten", "naechste", "naechster", "naechstes", "naechsten", "allgemein", "sonst",
-        "der", "die", "das", "dem", "den", "des")
+        "der", "die", "das", "dem", "den", "des",
+        // A preposition goes on with the sentence ("wo steht das im Gesetz"); no place this area looks up starts with one.
+        "im", "in", "am", "an", "auf", "bei", "beim", "vom", "von", "zum", "zur", "zu", "über", "ueber", "unter", "für", "fuer",
+        "mit", "nach", "aus", "vor", "hinter", "neben", "zwischen", "durch", "gegen", "ohne", "um", "so", "noch", "denn", "dann")
 
     /** Words that make a sentence one about the phone, its files or the conversation – never a place. */
     private val foreign = setOf("datei", "dateien", "dokument", "dokumente", "pdf", "ordner", "foto", "fotos", "bild", "bilder",
@@ -216,7 +219,36 @@ internal object WorldQuestions {
         "auto", "wagen", "fahrzeug", "motor", "tank", "batterie", "akku", "reifen", "stau", "unfall", "baustelle", "blitzer",
         "abfahrt", "ausfahrt", "ziel", "route",
         // The avatar and the news.
-        "avatar", "kopf", "figur", "politik", "wirtschaft", "börse", "boerse", "sport", "liga")
+        "avatar", "kopf", "figur", "politik", "wirtschaft", "börse", "boerse", "sport", "liga",
+        // Matters of a case, a law or a question – "wo liegt der Vorteil", "wie sieht es im Verfahren aus".
+        "verfahren", "prozess", "klage", "urteil", "beschluss", "antrag", "bescheid", "frist", "gesetz", "gesetzbuch",
+        "paragraph", "paragraf", "abschnitt", "kapitel", "absatz", "satz", "wort", "beweis", "quelle", "sache",
+        "angelegenheit", "thema", "inhalt", "ergebnis", "stand", "status", "fortschritt", "plan", "aufgabe", "auftrag",
+        "vorteil", "nachteil", "hilfe", "sinn", "grund", "ursache", "lösung", "loesung", "antwort", "frage", "information",
+        "info", "schwerpunkt", "knackpunkt", "witz", "spaß", "spass", "schuld", "risiko", "chance", "zusammenhang",
+        "widerspruch", "regel", "vorschrift", "ruhe", "zeit", "begraben", "rest", "schlüsselwort",
+        // The phone's camera and its modes (the phone area): "öffne die Kamera im Porträtmodus".
+        "kamera", "selfie", "zoom", "blitz", "hochformat", "querformat", "weitwinkel", "porträt", "portraet", "portrait")
+
+    /** Endings that make a word one of the home, the phone or the files ("Vorzimmer", "Nachtmodus", "Textdatei"). */
+    private val foreignEndings = listOf("zimmer", "modus", "datei", "dateien", "ordner", "einstellung", "einstellungen")
+
+    /**
+     * A word of [foreign], also in a plural or dative form ("Terminen", "Akten", "Fotos") or with one of the
+     * [foreignEndings]. Only for these words – a place such as "Baden" is never cut back to a word of [bareRefused].
+     */
+    private fun isForeign(word: String): Boolean = word in foreign ||
+        listOf("en", "n", "s", "e", "es").any { ending -> word.length > ending.length + 2 && word.endsWith(ending) &&
+            word.dropLast(ending.length) in foreign } ||
+        foreignEndings.any { word.endsWith(it) }
+
+    /**
+     * Small words that join the parts of real names: "Bosnien und Herzegowina", "Rothenburg ob der Tauber". Inside a
+     * name they stand between capitalised words; anywhere else they join clauses and the sentence is no question here.
+     */
+    private val joiners = setOf("und", "ob")
+    /** Words that are names of their own when written with a capital: the river Oder, Weil am Rhein, Los Angeles. */
+    private val capitalNames = setOf("oder", "weil", "los")
 
     /**
      * Words that are no place when they stand alone ("wie sieht es im Garten aus", "wo ist der Hof") but are part of
@@ -244,10 +276,29 @@ internal object WorldQuestions {
             words = words.drop(1)
         }
         val keepsArticle = words.joinToString(" ") in articleNames
-        if (words.isEmpty() || (!keepsArticle && words.first() in leadStops) || words.any { it in foreign }) return null
+        if (words.isEmpty() || (!keepsArticle && words.first() in leadStops)) return null
+        val written = value.split(' ').filter { it.isNotEmpty() }
+        if (written.size != words.size) return null
+        for ((index, word) in words.withIndex()) {
+            if (joinsName(index, word, written)) continue
+            if (isForeign(word)) return null
+        }
         if (!bareAllowed && words.size == 1 && words.first() in bareRefused) return null
         if (value.count { it.isLetter() } < 2) return null
         return value
+    }
+
+    /**
+     * [word] (folded, at [index] of [written]) is part of a real name although it would end the question: a joiner
+     * between two capitalised words, or a capitalised word that is a name of its own. Typed in lower case it is not –
+     * the sentence then fails closed.
+     */
+    private fun joinsName(index: Int, word: String, written: List<String>): Boolean {
+        val capital = { text: String -> text.firstOrNull()?.isUpperCase() == true }
+        if (word in capitalNames && capital(written[index])) return true
+        if (word !in joiners || index == 0 || index == written.lastIndex || !capital(written[0])) return false
+        val next = written.drop(index + 1).firstOrNull { it.lowercase(Locale.GERMAN) !in articles }
+        return next != null && capital(next)
     }
 
     private val sentenceBreak = Regex("""[?!]|\p{L}{4,}\.\s""")
@@ -287,6 +338,36 @@ internal object WorldQuestions {
         streetOf.firstNotNullOfOrNull { it.matchEntire(text) }?.let { match -> return located(match, wantsStreet = true) }
         whereIs.firstNotNullOfOrNull { it.matchEntire(text) }?.let { match -> return located(match, wantsStreet = false) }
         return null
+    }
+
+    /** Group 1: the place after a preposition. "In Linz", "Such in Graz", "Dann am Stephansplatz", "In der Nähe von Wels". */
+    private val placeReplyAt = rx("(?:(?:dann|also|ok|okay|na\\s+dann)\\s+)?(?:(?:such|suche|schau|schaue)\\s+(?:bitte\\s+|mal\\s+)*)?" +
+        "(?:in\\s+der\\s+(?:nähe|naehe)\\s+(?:von|vom)|rund\\s+um|an\\s+der|auf\\s+der|in|im|am|bei|beim|um|nahe)\\s+$NAME")
+    /** Group 1: the bare place. "Linz", "St. Pölten", "Frankfurt am Main". */
+    private val placeReplyBare = rx("(?:(?:dann|also|ok|okay|na\\s+dann)\\s+)?$NAME")
+    /** Orders and greetings an answer may start with; such an answer is a new turn, not a place. */
+    private val orderWords = setOf("ruf", "rufe", "schreib", "schreibe", "spiel", "spiele", "zeig", "zeige", "öffne", "oeffne",
+        "mach", "mache", "schalt", "schalte", "navigiere", "fahr", "fahre", "lies", "sag", "sage", "erzähl", "erzaehl",
+        "erstelle", "schick", "schicke", "sende", "stopp", "stop", "hör", "hoer", "halt", "warte", "nimm", "gib", "bring",
+        "merk", "merke", "lösch", "loesch", "speichere", "starte", "beende", "programmiere", "erkläre", "erklaere",
+        "übersetze", "uebersetze", "fass", "wähl", "waehl", "sprich", "dreh", "stell", "setze", "leg", "lade", "zähl",
+        "zähle", "zaehle", "markiere", "finde", "hilf", "nenn", "nenne", "danke", "hallo", "hi", "servus", "guten", "vergiss",
+        "lass", "abbrechen", "egal", "nein", "ja", "doch")
+
+    /**
+     * The place in the owner's answer to "wo soll ich suchen?" – the same strict reading as in a question, so an
+     * answer that is a new order or a question ("Wie spät ist es", "Ruf Anna an") is none and keeps its own route.
+     * Without a preposition the answer is at most four words, begins and ends with a capital and is no order.
+     */
+    fun placeAnswer(utterance: String): String? {
+        val text = plain(utterance) ?: return null
+        if (text.split(' ').size > 8) return null
+        placeReplyAt.matchEntire(text)?.let { return named(it.groupValues[1]) }
+        val bare = placeReplyBare.matchEntire(text)?.groupValues?.get(1) ?: return null
+        val written = bare.split(' ').filter { it.isNotEmpty() }
+        if (written.size > 4 || written.any { it.lowercase(Locale.GERMAN) in orderWords }) return null
+        if (written.first().firstOrNull()?.isUpperCase() != true || written.last().firstOrNull()?.isUpperCase() != true) return null
+        return named(bare)
     }
 
     private fun located(match: MatchResult, wantsStreet: Boolean): WorldQuestion? {
