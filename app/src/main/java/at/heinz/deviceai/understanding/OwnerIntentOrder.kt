@@ -25,6 +25,8 @@ enum class OwnerIntentLane {
     CAR,
     MEDIA,
     NAVIGATION,
+    /** Area waechter: Austrian legal deadlines and the owner's own plans (duewatch/OwnerDueLane). */
+    DUE_WATCH,
     CASEFILE,
     DOCUMENT,
     CODING,
@@ -64,6 +66,8 @@ object OwnerIntentOrder {
         OwnerIntentLane.CAR,
         OwnerIntentLane.MEDIA,
         OwnerIntentLane.NAVIGATION,
+        // After the navigation, before the case file: its sentences are narrow, and a deadline in a case-file sentence is urgent.
+        OwnerIntentLane.DUE_WATCH,
         OwnerIntentLane.CASEFILE,
         OwnerIntentLane.DOCUMENT,
         OwnerIntentLane.CODING,

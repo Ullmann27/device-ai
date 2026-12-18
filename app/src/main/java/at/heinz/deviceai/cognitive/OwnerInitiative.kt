@@ -52,7 +52,9 @@ enum class OwnerSuggestionKind(val minimum: OwnerInitiativeLevel, val slot: Owne
     /** A deadline in a mail → a calendar entry. No provider in the app yet. */
     CALENDAR_ENTRY(OwnerInitiativeLevel.ACTIVE, OwnerSuggestionSlot.CONTEXT),
     /** An address in a message → the maps app. No provider in the app yet. */
-    OPEN_MAPS(OwnerInitiativeLevel.ACTIVE, OwnerSuggestionSlot.CONTEXT)
+    OPEN_MAPS(OwnerInitiativeLevel.ACTIVE, OwnerSuggestionSlot.CONTEXT),
+    /** Eine Frist oder ein Vorhaben aus der eigenen Liste des Besitzers, fällig in 0–3 Tagen, je Eintrag und Tag einmal. */
+    DUE_SOON(OwnerInitiativeLevel.ACTIVE, OwnerSuggestionSlot.CONTEXT)
 }
 
 /**

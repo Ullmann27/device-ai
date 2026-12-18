@@ -18,6 +18,8 @@ import java.util.Locale
  * them): a deadline in a mail → a calendar entry ([OwnerSuggestionKind.CALENDAR_ENTRY]; no lane reads mail bodies for
  * dates and no lane writes the calendar), an address in a message → the maps app ([OwnerSuggestionKind.OPEN_MAPS];
  * the incoming-message inbox keeps no address recognition and there is no approved maps hand-over).
+ *
+ * Fristen und Vorhaben der eigenen Liste liefert duewatch/DueBriefing (DUE_SOON).
  */
 internal object OwnerContextSuggestions {
     /** How far ahead an appointment is mentioned. */

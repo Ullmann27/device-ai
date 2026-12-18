@@ -38,7 +38,9 @@ internal data class ContinuumBriefingParts(
     val savedUnsent: List<String>,
     val checks: List<ContinuumSystemCheck.Check>,
     /** The news overview follows as its own turn of the news lane. */
-    val newsFollows: Boolean
+    val newsFollows: Boolean,
+    /** Deadlines and plans of the owner's own list (area waechter); null = none or not wired. */
+    val due: ContinuumDueSummary? = null
 )
 
 /** Wording and cards of the daily briefing. Pure: the same parts always give the same text. */
@@ -97,6 +99,7 @@ internal object ContinuumBriefingText {
         add((parts.ownerName?.trim()?.takeIf { it.isNotEmpty() }?.let { "$it, heute" } ?: "Heute") + " ist " +
             ContinuumAgenda.spokenDate(parts.today) + ".")
         add(calendarSentence(parts))
+        parts.due?.sentence?.let(::add)
         weatherSentence(parts)?.let(::add)
         add(openSentence(parts))
         parts.checks.filter { it.state == ContinuumSystemCheck.State.FAIL }.take(2).takeIf { it.isNotEmpty() }?.let { failing ->
@@ -113,7 +116,7 @@ internal object ContinuumBriefingText {
                 if (messages.isEmpty()) listOf("keine") else capped(messages.map { it.sender + (it.app?.let { app -> " · $app" } ?: "") }),
                 if (messages.isEmpty()) ContinuumBriefingBoard.State.INFO else ContinuumBriefingBoard.State.ATTENTION))
         }
-        val tasks = parts.openWork.map { it.take(90) } + parts.savedUnsent.map { "gespeichert, nicht verschickt: $it" }
+        val tasks = parts.due?.lines.orEmpty() + parts.openWork.map { it.take(90) } + parts.savedUnsent.map { "gespeichert, nicht verschickt: $it" }
         add(ContinuumBriefingBoard.Card("tasks", ContinuumBriefingBoard.Kind.TASKS, "Offene Arbeit",
             if (tasks.isEmpty()) listOf("nichts offen") else capped(tasks),
             if (tasks.isEmpty()) ContinuumBriefingBoard.State.INFO else ContinuumBriefingBoard.State.ATTENTION))
@@ -614,7 +617,8 @@ internal class ContinuumBriefingDirector(
             events?.let { ContinuumAgenda.day(it, date, zone(), now()) },
             events?.let { ContinuumAgenda.day(it, date.plusDays(1), zone(), now()) },
             weather, host.openWork(), host.openMessages().open(), unsent,
-            ContinuumSystemCheck.run(host.systemFacts()), newsFollows)
+            ContinuumSystemCheck.run(host.systemFacts()), newsFollows,
+            due = runCatching { host.due(date) }.getOrNull())
         val cards = ContinuumBriefingText.cards(parts)
         ContinuumBriefingBoard.publish(cards)
         val offers = if (newsFollows) emptyList() else host.allowOffers(nextSteps(parts))
