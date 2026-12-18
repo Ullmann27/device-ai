@@ -20452,6 +20452,9 @@ class AgentActivity : Activity() {
      */
     private fun stopDialogSideJobs(spoken: String) {
         if (!ownerMission.intercept(spoken.trim()) && !ownerDocumentDesk.stop(spoken.trim())) stopOwnerAreaDeviceJob()
+        // An order of the coding workshop still being prepared (GitHub reads, plan on the device) ends too, as after
+        // the classic stop word; a run at Anthropic never.
+        codingAgents.stopPreparing()
     }
 
     /**

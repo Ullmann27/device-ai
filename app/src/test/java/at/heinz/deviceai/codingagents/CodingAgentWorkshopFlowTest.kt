@@ -136,6 +136,16 @@ class CodingAgentWorkshopFlowTest {
         assertTrue(stop, stop.contains("codingAgents.stopPreparing()"))
     }
 
+    @Test fun theStopWordOfTheDialogueCourseEndsAPreparationToo() {
+        // With the dialogue course (on by default) the stop word ends the side jobs through stopDialogSideJobs, both
+        // while the dialogue listens on (haltJobs) and when it ends (endConversation); a preparation ends there too.
+        val main = listOf(java.io.File("src/main/java/at/heinz/deviceai"), java.io.File("app/src/main/java/at/heinz/deviceai"))
+            .first { it.isDirectory }
+        val activity = main.resolve("AgentActivity.kt").readText()
+        val sideJobs = activity.substringAfter("private fun stopDialogSideJobs(spoken: String) {").substringBefore("\n    }")
+        assertTrue(sideJobs, sideJobs.contains("codingAgents.stopPreparing()"))
+    }
+
     @Test fun theTimeLimitAsksWithoutAPlanAndALateEndChangesNothing() {
         val rig = rig()
         var late: Pair<CodingAgentPlanJob, (CodingAgentPlanEnd) -> Unit>? = null
