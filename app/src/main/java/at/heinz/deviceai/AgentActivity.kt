@@ -642,7 +642,9 @@ class AgentActivity : Activity() {
             refreshDashboard()
             refreshSendButtonPresentation()
             botRosterDialog?.refreshRuntimeStatus()
-            mainHandler.postDelayed(this, 5_000L)
+            // Heat/W4: a resting stage needs no five-second readouts; waking it re-arms this at once.
+            mainHandler.postDelayed(this,
+                if (stageRest.level == at.heinz.deviceai.heat.StageRestPolicy.Level.AWAKE) 5_000L else 30_000L)
         }
     }
 
