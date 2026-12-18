@@ -15812,10 +15812,11 @@ class AgentActivity : Activity() {
                 // Think-along (understanding/ThinkAlongTurn.kt): at most one open point of the work journal rides along
                 // as optional context – on the owner's plain text turn only, first model call, owner level „Aktiv“,
                 // within ThinkAlongBudget, through OwnerInitiative (the greeting's resume offer and his no count), and
-                // never when the cloud may not see local memory. It never replaces anything: no room, no hint.
+                // never with the cloud brain – not even when the owner shares local memory with it: that path is
+                // untested and the area promises it off. It never replaces anything: no room, no hint.
                 val thinkAlongHint = if (thinkAlongMoment != null && textOnlyTurn && observations.isEmpty() &&
                     reflection == null && submittedToolObservationCount == 0 &&
-                    claudeBrain?.mayUseLocalOnlyMemory != false && sessionId == localSessionId &&
+                    claudeBrain?.claudeSelected != true && sessionId == localSessionId &&
                     !documentIoExecutor.isShutdown &&
                     thinkAlong.mayConsider(thinkAlongMoment, System.currentTimeMillis())) {
                     runCatching {
