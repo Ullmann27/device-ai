@@ -1168,6 +1168,7 @@ class AgentActivity : Activity() {
         pendingComputerLaunch = null
         computerController?.close()
         computerController = null
+        computerDesk.close()
         pendingDocumentFailure = null
         botTeam?.close()
         ownerRecoveryReview?.close()
@@ -2343,8 +2344,17 @@ class AgentActivity : Activity() {
             work = { action -> backlogExecutor.execute(action) },
             ui = { action -> mainHandler.post(action) },
             encode = at.heinz.deviceai.ui.Command03FrameEncoder::encode,
-            emit = { packet -> command03MainStage?.presentComputer(packet) },
+            emit = { packet -> command03MainStage?.presentComputer(packet); computerDesk.packet(packet) },
             invalidateView = { command03MainStage?.invalidateComputerPresentation() })
+    }
+    /** The stage's computer window (holo kind "computer"): app, state, preview and next spot of the running task. */
+    private val computerDesk by lazy {
+        at.heinz.deviceai.computer.desk.DeskStageFeed(mainHandler, { action -> backlogExecutor.execute(action) },
+            publish = { display: org.json.JSONObject? ->
+                val changed = if (display != null) command03Holo.panel(display)
+                    else command03Holo.clearPanel(at.heinz.deviceai.computer.desk.DeskPanel.KIND)
+                if (changed) scheduleCommand03HtmlState()
+            })
     }
     private val command03ComputerTick = object : Runnable {
         override fun run() {
@@ -8092,6 +8102,8 @@ class AgentActivity : Activity() {
                         else pendingComputerLaunch = pending
                         return
                     }
+                    // Released, but no app was opened for it: the stage's computer window does not keep waiting.
+                    if (computerIntent != null) computerDesk.clear()
                     when {
                         // A step of a sequence never becomes a model turn or a new question: it opened the app or it did not.
                         forMission -> {
@@ -8181,9 +8193,11 @@ class AgentActivity : Activity() {
         }
         avatarAwaitingApproval = true
         refreshHologramState()
+        computerDesk.approval(candidate.label)
         val finish: (Boolean) -> Unit = {
             avatarAwaitingApproval = false
             refreshHologramState()
+            if (it) computerDesk.released() else computerDesk.clear()
             decision(it)
         }
         AlertDialog.Builder(this).setTitle("Computer-Auftrag freigeben")
@@ -8208,9 +8222,10 @@ class AgentActivity : Activity() {
             visible = ::computerSessionVisible,
             playClick = { playUiFeedback(at.heinz.deviceai.ui.ContinuumUiFeedback.Cue.BUTTON) },
             stopClick = { uiFeedback?.stop() },
-            setPanels = { panel -> homeView?.let { home ->
-                home.state = home.state.copy(computer = panel)
-            } },
+            setPanels = { panel ->
+                computerDesk.work(panel)
+                homeView?.let { home -> home.state = home.state.copy(computer = panel) }
+            },
             projectGaze = { homeView?.computerWorkGaze(it) }).also { computerController = it }
         controller.begin(pending.packageName, pending.intent, pending.approvedAt) { result, epoch, speakNow ->
             deliverComputerReply(pending, result, epoch, speakNow)
@@ -8220,6 +8235,7 @@ class AgentActivity : Activity() {
     private fun deliverComputerReply(pending: PendingComputerLaunch,
                                       result: at.heinz.deviceai.cognitive.OwnerComputerWorkflow.Result,
                                       observationEpoch: Long?, speakNow: Boolean) {
+        computerDesk.replied()
         if (isFinishing || isDestroyed || pending.session != sessionId ||
             selectedBot != null) return
         if (observationEpoch == null && (result.status ==
@@ -8479,8 +8495,8 @@ class AgentActivity : Activity() {
         if (interceptOwnerMail()) return
         if (consumeDeviceToolCommand()) return
         if (interceptIncomingMessages()) return
-        if (computerController?.active == true && input.text.toString().trim().lowercase() in
-            setOf("stopp", "stop", "computer stoppen", "live-bild stoppen")) {
+        if (computerController?.active == true && input.text.toString().trim().lowercase().trimEnd('!', '.', ' ') in
+            setOf("stopp", "stop", "halt", "computer stoppen", "live-bild stoppen")) {
             val stopRequest = input.text.toString().trim()
             input.text.clear()
             cancelLocalRequest()
@@ -17348,6 +17364,8 @@ class AgentActivity : Activity() {
         dialogueReuse.invalidate(at.heinz.deviceai.localmodel.LocalDialogueReuseController.Reason.STOPPED)
         cancelSpeechInputScope(preserveContinuousMode)
         if (announceDraftStop) botRosterDialog?.discardTeamDraft()
+        // The stage's computer window says HALT at once, before capture and input end, and then leaves by itself.
+        if (computerController?.active == true || pendingComputerLaunch != null || computerDesk.active) computerDesk.halt()
         pendingComputerLaunch = null
         computerController?.stop()
         appNameClarification.clear()
@@ -19019,6 +19037,7 @@ class AgentActivity : Activity() {
         // A finished computer task can retain a review feed after its worker is gone. Close its
         // existing capture/grant owner before showing another conversation's presentation.
         computerController?.stop()
+        computerDesk.clear()
         workWindowHost.close(immediate = true)
         airbusCockpitOrchestrator?.clearConversationPresentation()
         cockpitDialog.clear()

@@ -172,6 +172,9 @@
         display.status = ['LIVE', 'PAUSIERT', 'FREIGABE', 'HALT'].includes(sc.status) ? sc.status : 'LIVE';
         display.thumb = imageOf(sc.thumbDataUri);
         display.halt = sc.halt === true;
+        // Width to height of the picture; with it the window keeps the picture's proportions and the marker its spot.
+        const aspect = finite(sc.aspect);
+        display.aspect = aspect !== null && aspect >= .2 && aspect <= 5 ? aspect : null;
         const m = value.marker && typeof value.marker === 'object' ? value.marker : null;
         const mx = m ? finite(m.x) : null, my = m ? finite(m.y) : null;
         display.marker = mx !== null && my !== null ? {
@@ -761,42 +764,68 @@
       const d = el('span'); d.style.cssText = `width:8px;height:8px;border-radius:50%;background:${c};opacity:0.85;`; dots.appendChild(d);
     }
     bar.appendChild(dots);
-    const name = el('b', '', display.app || 'Computer'); name.style.cssText = 'font-weight:600;letter-spacing:.3px;'; bar.appendChild(name);
+    const name = el('b', 'holo-computer-app'); name.style.cssText = 'font-weight:600;letter-spacing:.3px;'; bar.appendChild(name);
+    const stat = el('span', 'holo-computer-state');
+    stat.style.cssText = 'margin-left:auto;display:inline-flex;align-items:center;gap:5px;font-size:10px;letter-spacing:.6px;';
+    const sdot = el('span'); sdot.style.cssText = 'width:7px;height:7px;border-radius:50%;';
+    stat.append(sdot, el('span')); bar.appendChild(stat); root.appendChild(bar);
+    // The screen keeps the picture's proportions; the device picture itself (native-bridge.js) lies in the frame.
+    const screen = el('div', 'holo-computer-screen');
+    screen.style.cssText = 'position:relative;flex:1 1 auto;min-height:0;display:flex;align-items:center;justify-content:center;container-type:size;';
+    const frame = el('div', 'holo-computer-frame'); frame.style.cssText = 'position:relative;flex:none;';
+    const live = el('div', 'holo-computer-live'); live.style.cssText = 'position:absolute;inset:0;overflow:hidden;';
+    frame.appendChild(live); screen.appendChild(frame); root.appendChild(screen);
+    updateComputer(root, display);
+    return root;
+  }
+  const pictures = new WeakMap();
+  /** Changes a shown computer window in place: no new entrance, and a device picture lying in it stays where it is. */
+  function updateComputer(root, display) {
+    const name = root.querySelector('.holo-computer-app'), stat = root.querySelector('.holo-computer-state');
+    const screen = root.querySelector('.holo-computer-screen'), frame = root.querySelector('.holo-computer-frame');
+    name.textContent = display.app || 'Computer';
     const col = {LIVE: '#28c840', PAUSIERT: '#febc2e', FREIGABE: '#36a9ff', HALT: '#ff5f57'}[display.status] || '#28c840';
-    const stat = el('span', '', display.status);
-    stat.style.cssText = `margin-left:auto;display:inline-flex;align-items:center;gap:5px;color:${col};font-size:10px;letter-spacing:.6px;`;
-    const sdot = el('span'); sdot.style.cssText = `width:7px;height:7px;border-radius:50%;background:${col};box-shadow:0 0 6px ${col};`;
-    stat.prepend(sdot); bar.appendChild(stat); root.appendChild(bar);
-    const screen = el('div');
-    screen.style.cssText = 'position:relative;flex:1 1 auto;min-height:0;' + (display.thumb
-      ? `background:#05101a center/cover no-repeat url("${display.thumb}");`
-      : 'background:repeating-linear-gradient(0deg,rgba(90,160,200,0.06) 0 1px,transparent 1px 26px),' +
-        'repeating-linear-gradient(90deg,rgba(90,160,200,0.06) 0 1px,transparent 1px 26px),#071320;');
-    if (display.marker) {
+    stat.style.color = col; stat.lastChild.textContent = display.status;
+    stat.firstChild.style.background = col; stat.firstChild.style.boxShadow = `0 0 6px ${col}`;
+    const fit = display.thumb && display.aspect ? display.aspect : null;
+    screen.style.background = display.thumb ? '#05101a' :
+      'repeating-linear-gradient(0deg,rgba(90,160,200,0.06) 0 1px,transparent 1px 26px),' +
+      'repeating-linear-gradient(90deg,rgba(90,160,200,0.06) 0 1px,transparent 1px 26px),#071320';
+    frame.style.width = fit ? `min(100cqw,calc(100cqh * ${fit}))` : '100%';
+    frame.style.height = fit ? `min(100cqh,calc(100cqw / ${fit}))` : '100%';
+    const picture = display.thumb ? `url("${display.thumb}") center/${fit ? '100% 100%' : 'cover'} no-repeat` : 'none';
+    if (pictures.get(frame) !== picture) {pictures.set(frame, picture); frame.style.background = picture;}
+    let wrap = frame.querySelector('.holo-computer-marker');
+    if (!display.marker) wrap?.remove();
+    else {
       const mcol = display.marker.mode === 'machen' ? '#febc2e' : '#5fd0ff';
-      const wrap = el('div');
-      wrap.style.cssText = `position:absolute;left:${(display.marker.x * 100).toFixed(2)}%;top:${(display.marker.y * 100).toFixed(2)}%;transform:translate(-50%,-50%);`;
-      const ring = el('div');
-      ring.style.cssText = `width:34px;height:34px;border-radius:50%;border:2px solid ${mcol};box-shadow:0 0 12px ${mcol},inset 0 0 8px ${mcol};`;
-      const core = el('div');
-      core.style.cssText = `position:absolute;left:50%;top:50%;width:7px;height:7px;border-radius:50%;background:${mcol};transform:translate(-50%,-50%);box-shadow:0 0 8px ${mcol};`;
-      wrap.append(ring, core);
-      if (display.marker.label) {
-        const tag = el('div', '', display.marker.label);
-        tag.style.cssText = `position:absolute;left:24px;top:-6px;white-space:nowrap;font-size:10px;color:#eaf6fb;background:rgba(10,24,36,0.92);border:1px solid ${mcol};border-radius:5px;padding:2px 6px;`;
-        const kind = el('span', '', display.marker.mode === 'machen' ? ' · macht' : ' · zeigt'); kind.style.cssText = `color:${mcol};`;
-        tag.appendChild(kind); wrap.appendChild(tag);
+      if (!wrap) {
+        wrap = el('div', 'holo-computer-marker');
+        wrap.style.cssText = 'position:absolute;transform:translate(-50%,-50%);pointer-events:none;';
+        const ring = el('div'); ring.style.cssText = 'width:34px;height:34px;border-radius:50%;border:2px solid;';
+        const core = el('div');
+        core.style.cssText = 'position:absolute;left:50%;top:50%;width:7px;height:7px;border-radius:50%;transform:translate(-50%,-50%);';
+        const tag = el('div');
+        tag.style.cssText = 'position:absolute;left:24px;top:-6px;white-space:nowrap;font-size:10px;color:#eaf6fb;background:rgba(10,24,36,0.92);border:1px solid;border-radius:5px;padding:2px 6px;';
+        tag.append(el('span'), el('span'));
+        wrap.append(ring, core, tag); frame.appendChild(wrap);
       }
-      screen.appendChild(wrap);
+      const [ring, core, tag] = wrap.children;
+      wrap.style.left = (display.marker.x * 100).toFixed(2) + '%'; wrap.style.top = (display.marker.y * 100).toFixed(2) + '%';
+      ring.style.borderColor = mcol; ring.style.boxShadow = `0 0 12px ${mcol},inset 0 0 8px ${mcol}`;
+      core.style.background = mcol; core.style.boxShadow = `0 0 8px ${mcol}`;
+      tag.hidden = !display.marker.label; tag.style.borderColor = mcol;
+      tag.firstChild.textContent = display.marker.label;
+      tag.lastChild.textContent = display.marker.mode === 'machen' ? ' · macht' : ' · zeigt'; tag.lastChild.style.color = mcol;
     }
-    root.appendChild(screen);
-    if (display.halt) {
-      const halt = el('div', '', '\u25A0 HALT');
+    let halt = root.querySelector('.holo-computer-halt');
+    if (!display.halt) halt?.remove();
+    else if (!halt) {
+      halt = el('div', 'holo-computer-halt', '\u25A0 HALT');
       halt.style.cssText = 'position:absolute;right:8px;bottom:8px;font-size:10px;color:#ff8a84;background:rgba(40,8,8,0.85);' +
-        'border:1px solid rgba(255,95,87,0.6);border-radius:5px;padding:3px 7px;letter-spacing:.5px;';
+        'border:1px solid rgba(255,95,87,0.6);border-radius:5px;padding:3px 7px;letter-spacing:.5px;pointer-events:none;';
       root.appendChild(halt);
     }
-    return root;
   }
   function drawBody(display) {
     switch (display.kind) {
@@ -983,6 +1012,7 @@
     // The live map draws only while the room is open; it comes back with the room.
     if (parts && current) renderScreen();
     scheduleLayout();
+    host?.placeComputer?.();
   }
 
   /* ---------- Lage von Kopf, Kugel und Lichtstrahl ---------- */
@@ -1212,7 +1242,15 @@
     const big = mode === 'big' ? current.big : null, signature = big ? JSON.stringify(big) : '';
     if (signature === bigSignature) return;
     bigSignature = signature;
-    if (!big) {parts.bigBody.replaceChildren(); return;}
+    if (!big) {parts.bigBody.replaceChildren(); host?.placeComputer?.(); return;}
+    const shownWindow = parts.bigBody.firstElementChild;
+    // A computer window that stays one changes in place: no new entrance, its device picture is not taken away.
+    if (big.kind === 'computer' && shownWindow?.classList.contains('holo-computer')) {
+      updateComputer(shownWindow, big);
+      parts.bigTitle.textContent = big.title || 'Großbild';
+      parts.bigNote.textContent = big.note || '';
+      return;
+    }
     parts.bigTag.textContent = 'GROSSBILD';
     parts.bigBody.replaceChildren(drawBody(big));
     parts.bigBody.dataset.fill = String(['line', 'video', 'image', 'computer'].includes(big.kind));
@@ -1223,6 +1261,25 @@
     restart(parts.big, 'enter');
     grow(parts.bigBody);
     scheduleLayout();
+    host?.placeComputer?.();
+  }
+  /**
+   * Where the device picture of a running computer task belongs while the room covers the page: the frame of the
+   * computer window on the large screen. null when the room is closed or shows something else.
+   */
+  function computerHost() {
+    if (!mounted || !isOpen() || stage?.dataset.holoMode !== 'big') return null;
+    return parts.bigBody.querySelector('.holo-computer-live');
+  }
+  /** While the large screen's own entrance still runs: a promise for its end (it ends by itself); otherwise null. */
+  function settling() {
+    if (!parts?.big || typeof parts.big.getAnimations !== 'function') return null;
+    const running = parts.big.getAnimations({subtree: true}).filter(animation => {
+      const timing = animation.effect?.getComputedTiming?.();
+      return animation.playState !== 'finished' && animation.playState !== 'idle' && timing &&
+        Number.isFinite(timing.endTime);
+    });
+    return running.length ? Promise.all(running.map(animation => animation.finished.catch(() => null))) : null;
   }
 
   /** The drive on the large screen: one view for the whole drive, updated in place; nothing while the room is closed. */
@@ -1262,6 +1319,7 @@
     if (!sceneHost) {
       sceneHost = el('div', 'holo-scene-host');
       parts.bigBody.replaceChildren(sceneHost);
+      host?.placeComputer?.();
       parts.bigBody.dataset.fill = 'true';
       drawer.mount(sceneHost, {pick: pickPart});
       delete parts.big.dataset.tone;
@@ -1405,5 +1463,5 @@
       for (const part of parts.slots.values()) part.body.replaceChildren();
     }
   }
-  window.ContinuumHolo = Object.freeze({mount, apply, live, voice, reset, isOpen, holoOf});
+  window.ContinuumHolo = Object.freeze({mount, apply, live, voice, reset, isOpen, holoOf, computerHost, settling});
 })();

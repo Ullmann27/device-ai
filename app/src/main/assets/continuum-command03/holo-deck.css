@@ -735,3 +735,7 @@ body[data-design="command03"].holo-on .center-stage .presence[data-holo-mode="bi
   #holo-deck .holo-drive-attribution {left:10px;right:10px;text-align:right;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
   #holo-deck .holo-drive-note {font-size:11px;}
 }
+/* Das Gerätebild eines laufenden Computer-Auftrags liegt im Rahmen des Computer-Fensters (native-bridge.js setzt es
+   dort ein, solange der Raum die Seite bedeckt). Es füllt den Rahmen, der die Seitenverhältnisse des Bildes hält. */
+#holo-deck .holo-computer-live > img {position:absolute;inset:0;display:block;width:100%;height:100%;max-width:none;max-height:none;
+  margin:0;border:0;border-radius:0;object-fit:fill;}

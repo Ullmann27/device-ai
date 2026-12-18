@@ -548,6 +548,13 @@ class Command03HoloDeck(open: Boolean = true) {
         return true
     }
 
+    /** Takes the standing instrument away only when it is of [kind]; another area's instrument stays. */
+    @Synchronized fun clearPanel(kind: String): Boolean {
+        if (panel?.optString("kind") != kind) return false
+        panel = null; revision++
+        return true
+    }
+
     /**
      * The light cue for the page's `holo` channel: `{revision, focus, caption, shown}`. `shown` releases the waiting
      * cues of the snapshot's `queue` up to that count.
