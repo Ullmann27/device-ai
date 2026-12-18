@@ -147,12 +147,20 @@ internal class AndroidHomeTransport(context: Context) : HomeTransport {
         return socket
     }
 
-    /** The WLAN the phone is in; the lane talks to the home network only through it. */
+    /**
+     * The WLAN the phone is in; the lane talks to the home network only through it. A VPN that runs over the WLAN
+     * reports the WLAN's transport as well (Android adds the transports of a VPN's underlying networks to its
+     * capabilities, `Vpn.applyUnderlyingCapabilities`), so Wi-Fi alone could pick the tunnel: the search, the wake-up
+     * packet and the television connection would then go into the VPN instead of the home network.
+     */
     @Suppress("DEPRECATION")
     private fun wlan(): Network {
         val connectivity = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
         return connectivity.allNetworks.firstOrNull { network ->
-            connectivity.getNetworkCapabilities(network)?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
+            connectivity.getNetworkCapabilities(network)?.let { capabilities ->
+                capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) &&
+                    !capabilities.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
+            } == true
         } ?: throw NoWlanException()
     }
 
