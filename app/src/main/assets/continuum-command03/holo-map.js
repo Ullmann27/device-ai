@@ -227,12 +227,13 @@
    * A live map in [host]. [report] hears 'loading', 'on' (the map shows), or why not: 'idle', 'off', 'ask', 'none',
    * 'offline' (the tile server does not answer), 'nogl' (no WebGL), 'failed'. Every answer but 'loading' and 'on' means:
    * this map shows nothing and will not – the caller takes it down and may try again later with a new one.
-   * Returns {update(map), destroy()}; nothing is drawn after destroy().
+   * update(view) takes the map of the drive; with view.overview the whole route before the drive (north up, flat).
+   * Returns {update(view), resize(), destroy()}; nothing is drawn after destroy().
    */
   function create(host, report, avoid = () => []) {
     let map = null, ready = false, dead = false, wanted = null, lib = null;
     let routeKey = '', altKey = '', accuracyKey = '', destination = null, me = null, tags = [];
-    let glide = null, frame = 0, lastStep = 0;
+    let glide = null, frame = 0, lastStep = 0, overview = null, overviewKey = '';
     let failures = 0, checking = false;
     // Told outside of the map's own event handling: the caller may take the map down right away.
     const tell = state => Promise.resolve().then(() => {if (!dead) report(state);});
@@ -287,8 +288,33 @@
     function pad() {
       if (!map) return;
       const height = host.clientHeight || 0;
-      // The own position sits low in the picture, so that most of the screen shows what lies ahead.
-      map.setPadding({top: Math.round(height * .42), bottom: Math.round(height * .06), left: 0, right: 0});
+      // The own position sits low in the picture, so that most of the screen shows what lies ahead (not in the overview).
+      map.setPadding(overview ? {top: 0, bottom: 0, left: 0, right: 0} :
+        {top: Math.round(height * .42), bottom: Math.round(height * .06), left: 0, right: 0});
+    }
+    /** The whole route before the drive: north up, flat, all of it inside the part of the map nothing lies over. */
+    function showAll(view, route) {
+      const points = route.concat(...view.alternatives.map(alt => alt.route), view.position ? [view.position] : []);
+      if (!points.length) return;
+      let west = 180, east = -180, south = 90, north = -90;
+      for (const [lat, lon] of points) {
+        west = Math.min(west, lon); east = Math.max(east, lon); south = Math.min(south, lat); north = Math.max(north, lat);
+      }
+      const width = host.clientWidth, height = host.clientHeight, area = host.getBoundingClientRect();
+      let top = 0, bottom = 0;
+      for (const r of avoid()) {
+        if (!(r.right > r.left && r.bottom > r.top)) continue;
+        if (r.top - area.top < area.height / 2) top = Math.max(top, r.bottom - area.top);
+        else bottom = Math.max(bottom, area.bottom - r.top);
+      }
+      const edge = Math.round(Math.min(width, height) * .06) + 14;
+      let padding = {top: Math.round(top) + edge, bottom: Math.round(bottom) + edge, left: edge, right: edge};
+      if (padding.top + padding.bottom > height - 60 || padding.left + padding.right > width - 60)
+        padding = {top: 8, bottom: 8, left: 8, right: 8};
+      const key = [west, south, east, north, width, height, padding.top, padding.bottom].join(',');
+      if (key === overviewKey) return;
+      overviewKey = key;
+      map.fitBounds([[west, south], [east, north]], {padding, bearing: 0, pitch: 0, maxZoom: 15, animate: false});
     }
     function source(name, data) {map.getSource(name)?.setData(data);}
     function apply(view, animate) {
@@ -325,6 +351,9 @@
           .setLngLat([view.position[1], view.position[0]]).addTo(map);
         me.setLngLat([view.position[1], view.position[0]]).setRotation(view.bearing ?? 0);
       }
+      const nextOverview = view.overview === true;
+      if (nextOverview !== overview) {overview = nextOverview; overviewKey = ''; stop(); pad();}
+      if (overview) {showAll(view, route); fitTags(); return;}
       const centre = view.position || route[0] || null;
       if (!centre) {fitTags(); return;}
       const target = {center: [centre[1], centre[0]], bearing: view.bearing ?? map.getBearing(), zoom: view.zoom, pitch: view.pitch};
@@ -352,7 +381,8 @@
     function fitTags() {
       if (!map || dead) return;
       const width = host.clientWidth, height = host.clientHeight, area = host.getBoundingClientRect();
-      // What the page lays over the map (instruction, foot): a tag under it would only shine through.
+      // What the page lays over the map (instruction, foot, destination, mark, sources): a tag under it would only
+      // shine through.
       const covers = avoid().map(r => ({left: r.left - area.left, right: r.right - area.left, top: r.top - area.top,
         bottom: r.bottom - area.top})).filter(r => r.right > r.left && r.bottom > r.top);
       for (const marker of tags) {
@@ -366,7 +396,11 @@
     function stop() {if (frame) cancelAnimationFrame(frame); frame = 0; glide = null;}
     return {
       update(view) {wanted = view; apply(view, true);},
-      resize() {if (ready && !dead) {map.resize(); pad(); fitTags();}},
+      resize() {
+        if (!ready || dead) return;
+        map.resize(); pad();
+        if (overview && wanted) {overviewKey = ''; apply(wanted, false);} else fitTags();
+      },
       destroy() {
         dead = true; stop();
         try {map?.remove();} catch (_) { /* already gone */ }

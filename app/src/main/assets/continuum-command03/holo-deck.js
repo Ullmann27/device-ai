@@ -180,9 +180,9 @@
         return display;
       }
       case 'navigation': {
-        // Continuum Navigation on the stage: the entry ("Wohin?") or the drive (road into the distance, the lane to
-        // be in, the next turn, and a traffic line that reroutes, with the source Android names – none is made up
-        // here). The hard routing logic lives elsewhere.
+        // Continuum Navigation on the stage: the entry ("Wohin?", or the route before the drive) or the drive (road into
+        // the distance, the lane to be in, the next turn, and a traffic line that reroutes, with the source Android
+        // names – none is made up here). The hard routing logic lives elsewhere.
         const MAN = ['geradeaus', 'links', 'rechts', 'leicht-links', 'leicht-rechts', 'scharf-links', 'scharf-rechts', 'wenden', 'ziel'];
         display.maneuver = MAN.includes(value.maneuver) ? value.maneuver : 'geradeaus';
         display.street = text(value.street, 60);
@@ -614,7 +614,8 @@
   }
   /**
    * The drive on the large screen. It stays for the whole drive: a new position only moves the map (no new drawing),
-   * a changed instruction only changes its text. It fits itself to its screen (no zoom), so nothing is cut off.
+   * a changed instruction only changes its text. It fits itself to its screen (no zoom), so nothing is cut off. Before
+   * the drive (entry phase with a route) the same map shows the whole route; the drive then keeps that map.
    */
   function navigationView() {
     const root = el('div', 'holo-drive'); root.dataset.fit = 'self'; root.dataset.map = 'none';
@@ -642,10 +643,12 @@
     let textKey = '', roadKey = '';
 
     function setNote() {
-      const value = last?.camera ? NAV_CAMERA_NOTE[cameraState] ?? '' : mapNote && mapNote !== 'on' ? NAV_MAP_NOTE[mapNote] ?? '' : '';
+      const drive = last?.phase === 'fahrt';
+      const value = drive && last.camera ? NAV_CAMERA_NOTE[cameraState] ?? '' :
+        drive && mapNote && mapNote !== 'on' ? NAV_MAP_NOTE[mapNote] ?? '' : '';
       if (note.textContent !== value) note.textContent = value;
       note.dataset.empty = String(!value);
-      root.dataset.map = last?.camera && cameraState === 'on' ? 'camera' : mapState === 'on' ? 'on' : 'none';
+      root.dataset.map = drive && last.camera && cameraState === 'on' ? 'camera' : mapState === 'on' ? 'on' : 'none';
       const shown = root.dataset.map === 'on' ? window.ContinuumHoloMap?.attribution ?? '' : '';
       if (attribution.textContent !== shown) attribution.textContent = shown;
       start.dataset.on = String(last?.camera === true && cameraState === 'tap');
@@ -675,10 +678,11 @@
 
     function texts(display) {
       const key = JSON.stringify([display.phase, display.maneuver, display.distance, display.street, display.destination,
-        display.eta, display.speed, display.lanes, display.traffic, display.ground]);
+        display.eta, display.speed, display.lanes, display.traffic, display.ground, previewWanted(display)]);
       if (key === textKey) return;
       textKey = key;
       root.dataset.phase = display.phase;
+      question.textContent = previewWanted(display) && display.destination ? 'Route' : 'Wohin?';
       target.textContent = display.destination || 'Ziel sagen oder eintippen';
       target.dataset.set = String(!!display.destination);
       turnIcon.replaceChildren(navIcon([display.maneuver], 'holo-drive-arrow'));
@@ -710,22 +714,26 @@
       if (nextRoad !== roadKey) {roadKey = nextRoad; road.replaceChildren(roadOf(display, 'xMidYMax meet'));}
     }
     // The camera view stands in for the map: never both at once (heat). Refused, missing or resting, the map returns.
+    // Before the drive (entry phase) a route from Android is shown whole on the same map ("Wie komme ich nach …?").
     const cameraWanted = display => display.phase === 'fahrt' && display.camera;
-    const mapWanted = display => display.phase === 'fahrt' && !!display.map &&
-      (!cameraWanted(display) || ['denied', 'none', 'rest'].includes(cameraState));
+    const previewWanted = display => display.phase === 'eingabe' && (display.map?.route.length ?? 0) >= 2;
+    const mapWanted = display => display.phase === 'fahrt' ? !!display.map &&
+      (!cameraWanted(display) || ['denied', 'none', 'rest'].includes(cameraState)) : previewWanted(display);
+    const mapView = display => display.phase === 'fahrt' ? display.map : {...display.map, overview: true};
     function update(display) {
       if (dead) return;
       last = display;
       texts(display);
       const wantCamera = cameraWanted(display), wantMap = mapWanted(display);
       if (wantMap) {
-        if (live) live.update(display.map);
+        if (live) live.update(mapView(display));
         else if (mapState !== 'starting' && performance.now() >= retryAt) {
           mapState = 'starting'; setNote();
           loadMapCode().then(code => {
             if (dead || live || !last || !mapWanted(last)) {if (mapState === 'starting') mapState = null; return;}
-            live = code.create(mapHost, reportMap, () => [head, foot].map(node => node.getBoundingClientRect()));
-            live.update(last.map);
+            live = code.create(mapHost, reportMap,
+              () => [head, foot, ask, mark, attribution].map(node => node.getBoundingClientRect()));
+            live.update(mapView(last));
           }).catch(() => reportMap('failed'));
         }
       } else if (live || mapState) {
