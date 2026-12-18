@@ -105,6 +105,9 @@ internal class OwnerPhoneLane(
             is Question.Send -> confirmed(request, said, question) { send(request, question) }
             is Question.Control -> confirmed(request, said, question) { controlConfirmed(request, question.command) }
             is Question.Recipient -> {
+                // An order or a question to Continuum („Starte YouTube“, „Fass das zusammen“, „Wie spät ist es“ without
+                // its question mark) is no name: it keeps its own route, as in the sending lane.
+                if (OwnerSendIntentParser.addressesContinuum(said)) return false
                 val (name, number) = PhoneWishes.recipientAnswer(said, host.assistantName) ?: return false
                 take(request)
                 if (number != null) target(request, Target(null, number), Purpose.SMS, question.text)

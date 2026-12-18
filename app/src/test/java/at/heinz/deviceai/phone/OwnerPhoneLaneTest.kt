@@ -401,6 +401,20 @@ class OwnerPhoneLaneTest {
         assertFalse(lane.awaitingAnswer())
     }
 
+    @Test fun anOrderOrQuestionToContinuumIsNoRecipient() {
+        phone.contacts = listOf(anna)
+        say("Schreib eine SMS")
+        val asked = host.replies.size
+        // Spoken without a question mark, or an order of another lane: never looked up as a name.
+        for (other in listOf("Starte YouTube", "Fass das zusammen", "Such Pizzerien in der Nähe", "Lösche den Entwurf",
+            "Speichere das Dokument", "Sag Hallo", "Wie spät ist es", "Was gibt es Neues"))
+            assertFalse(other, answer(other))
+        assertTrue(host.requested.isEmpty())
+        assertEquals(asked, host.replies.size)
+        assertTrue(answer("Anna"))
+        assertEquals("Was soll in der SMS an Anna Beispiel (+436601234567) stehen?", host.last())
+    }
+
     // ── Call log and SMS inbox ──────────────────────────────────────────────────────────────────────────────────
 
     @Test fun theCustomerEditionOpensThePhoneAppsOwnLists() {
