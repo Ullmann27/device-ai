@@ -8423,6 +8423,10 @@ class AgentActivity : Activity() {
         // An area lane's own question gets its answer before any whole-sentence lane („Ja“ after „Soll ich Mama anrufen?“).
         if (clarifiedAppName == null && clarifiedComputer == null && selectedBot == null && !neuralCoach.isActive() &&
             computerController?.active != true && ownerAreaLanes.serve(request)) return
+        // The answer to the question back of the area „verstehen“ („Bei einem Auto — meinst du eher …?“ → „den Motor“),
+        // after the other lanes' open questions; not an answer: the question is dropped and the turn keeps its route.
+        if (clarifiedAppName == null && clarifiedComputer == null && selectedBot == null && !neuralCoach.isActive() &&
+            computerController?.active != true && serveOwnerClarity(request)) return
         if (clarifiedAppName == null && clarifiedComputer == null && selectedBot == null && !neuralCoach.isActive() &&
             computerController?.active != true && ownerTalk.handle(request)) return
         if (clarifiedAppName == null && clarifiedComputer == null && selectedBot == null && !neuralCoach.isActive() &&
@@ -9087,7 +9091,7 @@ class AgentActivity : Activity() {
             }
             BootstrapKind.DEVICE_TOOL -> executeBootstrapReadOnly(request, decision)
             BootstrapKind.TRAIN -> confirmBootstrapTraining(decision)
-            BootstrapKind.REPLY -> if(decision.allowNeuralRecall)runContinuumDialogue(request)
+            BootstrapKind.REPLY -> if(decision.allowNeuralRecall)runOwnerQuestion(request)
                 else addNonModelReply(request, decision.message,
                     at.heinz.deviceai.cognitive.NonModelReplyKind.STARTKERN_INFO)
         }
@@ -13675,6 +13679,80 @@ class AgentActivity : Activity() {
             .lane(OWNER_MAIL_LANE) { ownerMail.handle(it) }
             .lane(OwnerMissionLane.BRIEFING.name, awaiting = { continuumBriefing.awaitingAnswer }) { continuumBriefing.handle(it) }
     }
+
+    // ── Area „verstehen“: the one question back in front of the model and the think-along budget of the model turn.
+    // Logic in understanding/OwnerClarityDialogue.kt and understanding/ThinkAlongTurn.kt; here only the Activity's state.
+    private val ownerClarity = at.heinz.deviceai.understanding.OwnerClarityDialogue()
+    private val thinkAlong = at.heinz.deviceai.understanding.ThinkAlongLedger()
+
+    /** Nothing else waits for the owner's answer and nothing runs: only then the app may ask a question of its own. */
+    private fun ownerClarityMayAsk(): Boolean = ownerOpenQuestions.waiting() == null && !ownerMission.active &&
+        pausedTaskChain == null && pendingConversationSelection == null && selectedBot == null &&
+        !neuralCoach.isActive() && computerController?.active != true
+
+    /**
+     * An ordinary question on its way to the model. A wide one („Wie funktioniert ein Auto?“) gets one short question
+     * back instead of a guess – or, while another question is open, the assumption is said and the model answers
+     * under it. Without a ready model nothing is asked: the turn runs as before.
+     */
+    private fun runOwnerQuestion(request: String) {
+        val modelReady = ::localRuntime.isInitialized && localRuntime.state == LocalModelState.READY &&
+            localRuntime.loadedModel != null
+        if (!modelReady || busy) {
+            ownerClarity.clear()
+            runContinuumDialogue(request)
+            return
+        }
+        val assistant = at.heinz.deviceai.cognitive.LocalAssistantIdentity.safeName(
+            continuumState?.archive?.identityState?.chosenName)
+        when (val step = ownerClarity.beforeModel(request, sessionId, ownerReplyRevision, ownerClarityMayAsk(), assistant)) {
+            is at.heinz.deviceai.understanding.OwnerClarityDialogue.Step.Ask -> {
+                addNonModelReply(request, step.question, at.heinz.deviceai.cognitive.NonModelReplyKind.STARTKERN_INFO)
+                addToolActivity("VERSTEHEN · weite Frage · eine kurze Rückfrage statt Raten · kein Modell")
+            }
+            is at.heinz.deviceai.understanding.OwnerClarityDialogue.Step.Assume -> {
+                addAssistantMessage(step.spoken)
+                addToolActivity("VERSTEHEN · weite Frage · Annahme ausgesprochen, weil gerade eine andere Frage offen ist")
+                runContinuumDialogue(step.modelQuestion)
+            }
+            else -> runContinuumDialogue(request)
+        }
+    }
+
+    /**
+     * The owner's answer to the question back, read right after the other lanes' open questions and before any
+     * whole-sentence lane. Not an answer (an order, a new question, a sentence an area lane or an area's order
+     * recogniser takes): the question is dropped and the turn keeps its route. @return true when the turn went to the
+     * model with the clarified question.
+     */
+    private fun serveOwnerClarity(request: String): Boolean {
+        if (busy || localAgentExecutor.isShutdown) { ownerClarity.clear(); return false }
+        val assistant = at.heinz.deviceai.cognitive.LocalAssistantIdentity.safeName(
+            continuumState?.archive?.identityState?.chosenName)
+        val question = ownerClarity.answer(request, sessionId, ownerReplyRevision, assistant, otherLaneTakes = {
+            ownerAreaLanes.winner(it) != null || at.heinz.deviceai.understanding.AreaOrders.takes(it, assistant)
+        }) ?: return false
+        input.text.clear()
+        addUserMessage(request)
+        addToolActivity("VERSTEHEN · Rückfrage beantwortet · die Frage geht mit deiner Klärung ans Modell")
+        runContinuumDialogue(question)
+        return true
+    }
+
+    /** The moment of a plain owner model turn for the think-along budget, read once on the UI thread. */
+    private fun readThinkAlongMoment(text: String) = at.heinz.deviceai.understanding.ThinkAlongMoment(
+        initiativeActive = ownerInitiative.level == at.heinz.deviceai.cognitive.OwnerInitiativeLevel.ACTIVE,
+        running = ownerMission.active || pausedTaskChain != null,
+        driveMode = driveMode.active,
+        // The owner's quiet hours (one setting, kept with the incoming messages; default 22–7).
+        quietHours = runCatching {
+            at.heinz.deviceai.notifications.IncomingMessagePreferences.load(this)
+                .quietAt(java.time.LocalTime.now().let { it.hour * 60 + it.minute })
+        }.getOrDefault(true),
+        conversationActive = continuousConversation.active || ownerOpenQuestions.waiting() != null ||
+            at.heinz.deviceai.cognitive.LocalConversationFollowUpPolicy.requiresPreviousOwnerTurn(text) ||
+            at.heinz.deviceai.cognitive.LocalConversationFollowUpPolicy.requestsContinuation(text))
+
     internal val ownerRelations by lazy {
         at.heinz.deviceai.sending.OwnerRelations(at.heinz.deviceai.sending.OwnerRelationPreferences(this))
     }
@@ -15553,6 +15631,10 @@ class AgentActivity : Activity() {
         val previousLocalReply = lastLocalReply?.takeIf { botTask == null && it.sessionId == localSessionId }
         val ownerForbidsExternalNetwork =
             at.heinz.deviceai.cognitive.NetworkTurnConstraint.forbidsExternalResearch(text)
+        // Think-along (area „verstehen“): only the owner's own plain question may carry an open point along; the
+        // moment is read here, once, on the UI thread.
+        val thinkAlongMoment = if (botTask == null && codingPlanning == null && documentDraftTurn == null &&
+            continuationStatus == null && groundedRecall == null) readThinkAlongMoment(text) else null
         if (!at.heinz.deviceai.cognitive.LocalChatPromptBudget.acceptsCompleteTask(resolvedQuestion)) {
             turnTrace.event(TraceStage.CLARIFICATION)
             publishCognitiveTrace(turnTrace,TraceOutcome.CLARIFY)
@@ -15727,6 +15809,30 @@ class AgentActivity : Activity() {
                                     episodes, ownerDecisionStatements(), System.currentTimeMillis()))
                     }.getOrDefault("")
                 } else ""
+                // Think-along (understanding/ThinkAlongTurn.kt): at most one open point of the work journal rides along
+                // as optional context – on the owner's plain text turn only, first model call, owner level „Aktiv“,
+                // within ThinkAlongBudget, through OwnerInitiative (the greeting's resume offer and his no count), and
+                // never when the cloud may not see local memory. It never replaces anything: no room, no hint.
+                val thinkAlongHint = if (thinkAlongMoment != null && textOnlyTurn && observations.isEmpty() &&
+                    reflection == null && submittedToolObservationCount == 0 &&
+                    claudeBrain?.mayUseLocalOnlyMemory != false && sessionId == localSessionId &&
+                    !documentIoExecutor.isShutdown &&
+                    thinkAlong.mayConsider(thinkAlongMoment, System.currentTimeMillis())) {
+                    runCatching {
+                        val episodes = documentIoExecutor
+                            .submit<List<at.heinz.deviceai.cognitive.CockpitWorkJournal.Episode>> {
+                                workJournal.all()
+                            }.get(400L, TimeUnit.MILLISECONDS)
+                        cancellation.throwIfCancelled()
+                        val now = System.currentTimeMillis()
+                        val open = at.heinz.deviceai.understanding.ThinkAlongPrompt.candidates(
+                            at.heinz.deviceai.cognitive.WorkDecisionRecall.items(episodes, emptyList(), now),
+                            decisionDigest, now).filter {
+                            ownerInitiative.allows(at.heinz.deviceai.cognitive.OwnerSuggestionKind.RESUME_WORK, it.id)
+                        }
+                        thinkAlong.pick(open, thinkAlongMoment, now)
+                    }.getOrNull()
+                } else null
                 // Rebuild per model call/retry: a consent revocation must not reuse a
                 // research frame rendered before the current bounded access state.
                 val conversationContext = if (botTask != null) "" else at.heinz.deviceai.cognitive.LocalConversationPromptFirewall.safeHistory(
@@ -15908,13 +16014,30 @@ class AgentActivity : Activity() {
                     requireHistory=requiresPriorDialogue
                 ) ?: error(if (requiresPriorDialogue) "LOCAL_FOLLOWUP_HISTORY_EXCEEDS_BUDGET"
                     else "LOCAL_MANDATORY_PROMPT_EXCEEDS_BUDGET")
-                compiledContext?.requireCompleteIn(prompt)
+                // Mitdenken (Gebiet Verstehen): the think-along block goes in front of the required tail only when the
+                // whole prompt still fits the same cap (characters and UTF-8 bytes); otherwise the model gets exactly
+                // the prompt assembled above. Every check below runs on what is really sent.
+                val thinkAlongPrompt = thinkAlongHint?.let { hint ->
+                    at.heinz.deviceai.understanding.ThinkAlongPrompt.insert(prompt, promptEnd,
+                        at.heinz.deviceai.understanding.ThinkAlongPrompt.block(hint), promptCap)
+                }
+                val modelPrompt = thinkAlongPrompt ?: prompt
+                if (thinkAlongHint != null && thinkAlongPrompt != null) {
+                    thinkAlong.shown(thinkAlongHint, System.currentTimeMillis())
+                    runOnUiThread {
+                        ownerInitiative.offered(at.heinz.deviceai.cognitive.OwnerSuggestionKind.RESUME_WORK, thinkAlongHint.id)
+                        if (sessionId == localSessionId && activeChatCancellation === cancellation)
+                            addToolActivity("MITDENKEN · ein offener Punkt aus dem Arbeitsjournal liegt dem Modell als " +
+                                "freiwilliger Kontext bei · Stufe „Aktiv“ · höchstens 3 pro Stunde")
+                    }
+                }
+                compiledContext?.requireCompleteIn(modelPrompt)
                 if (requiresPriorDialogue) {
                     val receipt = at.heinz.deviceai.cognitive.LocalContextIntegrityProbe.inspect(
                         requiresHistory = true,
                         previousOwnerTurns = priorOwnerEvidence,
                         safeRenderedHistory = boundedConversationContext,
-                        finalPrompt = prompt
+                        finalPrompt = modelPrompt
                     )
                     check(receipt.requiredHistoryAdmitted) { "LOCAL_FOLLOWUP_HISTORY_DROPPED" }
                     runOnUiThread {
@@ -15924,7 +16047,7 @@ class AgentActivity : Activity() {
                 }
                 // A screen frame is atomic. Never send a clipped negation/source block.
                 screenFrames.forEach {
-                    check(at.heinz.deviceai.localmodel.LocalToolContinuation.containsCompleteOutput(prompt, it)) {
+                    check(at.heinz.deviceai.localmodel.LocalToolContinuation.containsCompleteOutput(modelPrompt, it)) {
                         "SCREEN_CONTEXT_EXCEEDS_MODEL_BUDGET"
                     }
                 }
@@ -15965,8 +16088,8 @@ class AgentActivity : Activity() {
                         ownerTimeline = requiresPriorDialogue && priorOwnerEvidence != null &&
                             at.heinz.deviceai.cognitive.OwnerStatementTimeline.project(priorOwnerEvidence, text) != null,
                         research = localConversationContext.hasResearch(localSessionId) || onlineResearchFrameUsed.get(),
-                        decisionDigest = decisionDigest.isNotBlank()),
-                    imported, localSessionId, ownerRevisionAtTurnStart, text, prompt, compiledContext?.text,
+                        decisionDigest = decisionDigest.isNotBlank() || thinkAlongPrompt != null),
+                    imported, localSessionId, ownerRevisionAtTurnStart, text, modelPrompt, compiledContext?.text,
                     situationHint, briefInstruction)
                 keptDialogueTurn.set(keptDialogue)
                 // Local model inference is not a Web capability. The Web ToolGate verifies
@@ -15974,7 +16097,7 @@ class AgentActivity : Activity() {
                 var generation = run {
                     val taskRemaining = botTask?.reserveModelCall(sessionId)
                     generateLocal(
-                        cancellation,turnTrace,prompt.length,
+                        cancellation,turnTrace,modelPrompt.length,
                         hardDeadlineMillis = taskRemaining,
                         streamCandidateObserver = speechShadow?.let { trace ->
                             { candidate, elapsed -> trace.observe(candidate, elapsed) }
@@ -15997,9 +16120,9 @@ class AgentActivity : Activity() {
                         } else null
                     ) { callback ->
                         if (keptDialogue != null) localRuntime.streamDialogue(keptDialogue, callback)
-                        else if (textOnlyTurn && newObservations.isEmpty()) localRuntime.streamTextOnly(prompt, callback)
+                        else if (textOnlyTurn && newObservations.isEmpty()) localRuntime.streamTextOnly(modelPrompt, callback)
                         else at.heinz.deviceai.localmodel.LocalToolContinuation.submit(
-                            localRuntime, prompt, forceFresh = hasScreen || (botTask != null && observations.isEmpty()),
+                            localRuntime, modelPrompt, forceFresh = hasScreen || (botTask != null && observations.isEmpty()),
                             responses = {
                                 newObservations.take(4).map {
                                     at.heinz.deviceai.localmodel.LocalToolContinuation.encode(
@@ -18933,6 +19056,7 @@ class AgentActivity : Activity() {
         computerClarification.clear()
         ownerReplyRevision++
         documentReadGeneration++
+        thinkAlong.ownerTurn(System.currentTimeMillis())
         if (selectedBot == null) ownerTalk.noteOwnerTurn(value)
         val allowsMaya = !at.heinz.deviceai.cognitive.NetworkTurnConstraint.forbidsExternalSpeech(value)
         ownerReplyAllowsMaya = allowsMaya && (!busy || ownerReplyAllowsMaya)
