@@ -53,7 +53,18 @@ internal class OwnerHomeLane(
     private var store: HomeTvStore? = null
     private var storeOpened = false
     private var cache: List<PairedTv>? = null
+    /**
+     * The lane's open question. It is answered only by the owner's very next sentence in the same conversation
+     * ([awaitingAnswer]): a „Ja“ in a new chat, or after a sentence another route took, must not pair a television.
+     */
     private var question: Question? = null
+        set(value) {
+            field = value
+            askedIn = value?.let { host.sessionId }
+            askedTurn = if (value == null) NO_TURN else host.ownerTurn
+        }
+    private var askedIn: String? = null
+    private var askedTurn = NO_TURN
     private var lastOrderAt = 0L
     private var lastOrderSession: String? = null
     private var lastCommand: HomeCommand? = null
@@ -71,7 +82,9 @@ internal class OwnerHomeLane(
         return true
     }
 
-    override fun awaitingAnswer(): Boolean = question?.let { host.nowMillis() - it.askedAt in 0..ANSWER_WINDOW_MS } ?: false
+    override fun awaitingAnswer(): Boolean = question?.let {
+        askedIn == host.sessionId && askedTurn == host.ownerTurn && host.nowMillis() - it.askedAt in 0..ANSWER_WINDOW_MS
+    } ?: false
 
     override fun answer(request: String): Boolean {
         val asked = question ?: return false
@@ -415,6 +428,7 @@ internal class OwnerHomeLane(
     companion object {
         const val FOLLOW_WINDOW_MS = 120_000L
         const val ANSWER_WINDOW_MS = 300_000L
+        private const val NO_TURN = Long.MIN_VALUE
         private const val MAX_LISTED = 8
         private const val BUSY = "Ein anderer Auftrag läuft bereits"
         private const val NOT_SAVED = "Speichern konnte ich die Kopplung auf dem Handy nicht; nach einem Neustart der App " +
