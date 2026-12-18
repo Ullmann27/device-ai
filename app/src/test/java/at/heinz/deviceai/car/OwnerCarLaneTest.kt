@@ -399,6 +399,49 @@ class OwnerCarLaneTest {
         assertTrue(host.replies.none { it.contains("1D4GP00R55B123456") })
     }
 
+    @Test fun onlyAWholeNumberThatWasReadIsPrivate() {
+        // The private path (device voice, not kept, not in the model's context) is for the number itself. A read that
+        // failed, or a car that did not report the number, is an ordinary answer: kept in the chat with its displays.
+        port.opener = { throw IOException("Zeitlimit beim Verbinden") }
+        assertTrue(lane.handle("Sag mir die ganze Fahrgestellnummer vom Auto"))
+        assertTrue(host.privately.isEmpty())
+        assertTrue(host.replies.single(), host.replies.single().startsWith("Ich erreiche den Stecker „OBDII“ nicht."))
+
+        port.opener = { link(ConstructedAdapter(overrides = mapOf("0902" to "NO DATA\r\r>"))) }
+        assertTrue(lane.handle("Sag mir die ganze Fahrgestellnummer vom Auto"))
+        assertTrue(host.privately.isEmpty())
+        assertTrue(host.withDisplays.last(), host.withDisplays.last().contains("Die Fahrgestellnummer hat das Auto nicht gemeldet."))
+
+        // The number itself stays private.
+        port.opener = { link(ConstructedAdapter()) }
+        assertTrue(lane.handle("Sag mir die ganze Fahrgestellnummer vom Auto"))
+        assertTrue(host.privately.single(), host.privately.single().contains("Die Fahrgestellnummer lautet 1D4GP00R55B123456."))
+    }
+
+    @Test fun anotherConversationEndsTheReadWithoutCallingItAStop() {
+        // AgentActivity resets the area lanes when another chat is opened (the chat is already the new one then):
+        // the read ends as after STOP, but nobody said STOP – the log says what happened.
+        host.holdJobs = true
+        lane.handle("Lies die Fehler vom Auto aus")
+        host.sessionId = "sitzung-2"
+        lane.reset()
+        host.runJobs()
+        assertTrue("nothing is opened", port.opened.isEmpty())
+        assertTrue(host.replies.isEmpty())
+        assertTrue(host.said.isEmpty())
+        assertEquals("AUTO · Gespräch gewechselt · Auslesen beendet · keine Verbindung mehr offen · nichts geschrieben",
+            host.log.last())
+        assertTrue(host.log.none { it.contains("STOPP") })
+
+        // The owner's STOP came first and the change of conversation after it: the STOP ended the read.
+        lane.handle("Lies die Fehler vom Auto aus")
+        lane.reset()
+        host.sessionId = "sitzung-3"
+        lane.reset()
+        host.runJobs()
+        assertEquals("AUTO · mit STOPP beendet · keine Verbindung mehr offen · nichts geschrieben", host.log.last())
+    }
+
     @Test fun aChangedConversationDropsTheResult() {
         host.cancelJobs = true
         lane.handle("Lies die Fehler vom Auto aus")

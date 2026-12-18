@@ -30,13 +30,18 @@ internal class OwnerCarLane(
     /** Made on first use: building the lane touches no Android (the registry is also built in JVM tests). */
     private val port: CarAdapterPort by lazy(portFactory)
     private var reading = false
-    /** The STOP of the read under way; set and cleared on the UI thread, [CarReadStop.stop] works from there. */
-    private var running: CarReadStop? = null
+    /** The read under way and its STOP; set and cleared on the UI thread, [CarReadStop.stop] works from there. */
+    private var running: Running? = null
     private var question: Question? = null
     /** The plug the owner chose among several; kept for this run of the app only, never stored. */
     private var chosen: String? = null
 
     private class Question(val wish: CarWish, val candidates: List<CarAdapterCandidate>, val sessionId: String, val askedAt: Long)
+
+    /** [switched]: the read was ended because another conversation was opened, not by the owner's STOP. */
+    private class Running(val stop: CarReadStop, val sessionId: String) {
+        var switched = false
+    }
 
     override fun accepts(request: String): Boolean = wish(request) != null
 
@@ -85,10 +90,15 @@ internal class OwnerCarLane(
     /**
      * The owner's STOP or another conversation: the open question is dropped, and a read under way ends at its next
      * step – the connection is closed now, nothing more is asked of the car, and its result is not reported.
+     * AgentActivity opens the other conversation before it resets the lanes, so a reset from a conversation other
+     * than the read's own is the change of conversation; the log then says so instead of „mit STOPP“. Whatever ended
+     * the read first is what the log keeps.
      */
     override fun reset() {
         question = null
-        running?.stop()
+        val read = running ?: return
+        if (!read.stop.stopped) read.switched = host.sessionId != read.sessionId
+        read.stop.stop()
     }
 
     private fun wish(request: String): CarWish? =
@@ -155,17 +165,20 @@ internal class OwnerCarLane(
         val turn = host.ownerTurn
         val started = AtomicBoolean(false)
         val stop = CarReadStop()
+        val run = Running(stop, host.sessionId)
         reading = true
-        running = stop
+        running = run
         host.activity("AUTO · liest über „${CarAnswers.quote(candidate.name)}“ · nur lesen")
         host.runJob(request, JOB_LABEL, work = {
             started.set(true)
             readout().readFrom(port, candidate, scope, stop)
         }) { result ->
             reading = false
-            if (running === stop) running = null
-            // After the owner's STOP nothing more is said or shown; the log keeps that the read ended.
-            if (stop.stopped) return@runJob host.activity(CarAnswers.STOPPED_LOG)
+            if (running === run) running = null
+            // After the owner's STOP or a change of conversation nothing more is said or shown; the log keeps that the
+            // read ended and why.
+            if (stop.stopped)
+                return@runJob host.activity(if (run.switched) CarAnswers.SWITCHED_LOG else CarAnswers.STOPPED_LOG)
             result.onSuccess { outcome -> deliver(request, wish, candidate, outcome, turn) }
                 .onFailure { error ->
                     when {
@@ -184,7 +197,9 @@ internal class OwnerCarLane(
         host.activity(CarAnswers.logLine(outcome))
         // The whole vehicle number identifies the car and its keeper: only the direct answer gives it, privately
         // (device voice, not kept in the chat, not in the model's context); a later report keeps to the short one.
-        val whole = wish is CarWish.Vin && wish.full
+        // Private only when the number was really read: a failed read or a car that did not report it is an ordinary
+        // answer, kept in the chat like any other.
+        val whole = wish is CarWish.Vin && wish.full && outcome is CarReadOutcome.Read && outcome.findings.vin != null
         if (host.ownerTurn == turn) {
             val text = CarAnswers.reply(wish, candidate.name, outcome)
             if (whole) host.replyPrivateWithDisplays(request, text) else host.replyWithDisplays(request, text)

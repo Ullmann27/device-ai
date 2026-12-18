@@ -219,6 +219,19 @@ internal class OwnerMailDirector(private val host: OwnerMailHost) : OwnerMailLan
     }
 
     /**
+     * The owner's STOP in the app (button, „■“ while busy, the stage's STOP): a running job ends at its next check as
+     * on the stop word, nothing is reported as done, and the lane says that it stopped. A request already out (a send
+     * that went through) is not undone; its result is reported as it is.
+     * @return true when a running job was asked to stop now; false when none runs or the stop was already asked.
+     */
+    fun stop(): Boolean {
+        if (!running || stopRequested) return false
+        stopRequested = true
+        host.activity("GMAIL · Stopp angefordert")
+        return true
+    }
+
+    /**
      * Routing guard: false for „Suche in Gmail nach X“ while no Gmail account is connected – that sentence then stays
      * with the computer lane (types into the Gmail app's search). With a connection this lane answers it through the
      * API. Every other sentence: whether [route] takes it.
@@ -579,11 +592,20 @@ internal class OwnerMailDirector(private val host: OwnerMailHost) : OwnerMailLan
 
     // ── Jobs ────────────────────────────────────────────────────────────────────────────────────────────────
 
-    /** One Gmail job: usage marked IN_USE while it runs, a fresh token source, the stop word honoured. */
-    private fun <T> job(request: String, label: String, work: (GmailApi, OwnerMailJob) -> T, done: (Result<T>) -> Unit) {
+    /**
+     * One Gmail job: usage marked IN_USE while it runs, a fresh token source, the stop word honoured.
+     *
+     * The job may end after the owner opened another chat (AgentActivity hands that end over all the same). Then the
+     * lane is free again, nothing is said, shown or handed on in the chat now open, and one log line says how the job
+     * ended – [ended] names that end without recipient, subject or text.
+     */
+    private fun <T> job(request: String, label: String, work: (GmailApi, OwnerMailJob) -> T,
+                        ended: (Result<T>) -> String = { unreported(it) }, done: (Result<T>) -> Unit) {
         stopRequested = false
         running = true
         val connection = host.connection()
+        val ordered = host.sessionId
+        val caller = waiter
         host.runJob(request, label, { job ->
             val tokens = GmailTokenSource(host.authorizer(), { connection.grant.granted(it) }, { connection.granted(it) })
             val api = GmailApi(host.transport(), tokens, cancelled = { stopRequested || job.cancelled() })
@@ -591,8 +613,24 @@ internal class OwnerMailDirector(private val host: OwnerMailHost) : OwnerMailLan
         }) { result ->
             running = false
             if (result.isSuccess) connection.ended(null)
+            if (host.sessionId != ordered) {
+                (result.exceptionOrNull() as? GmailException)?.let { connection.ended(it.kind) }
+                val end = ended(result)
+                // Whoever waited on this job in the other chat is not called; a newer caller keeps its place.
+                if (waiter === caller) waiter = null
+                host.board().finish(ordered, result.isSuccess, "Gespräch gewechselt – $end")
+                host.activity("GMAIL · $label · Gespräch gewechselt · $end")
+                return@runJob
+            }
             done(result)
         }
+    }
+
+    /** How a job that ended in another chat is logged unless it says more: its result was not reported. */
+    private fun <T> unreported(result: Result<T>): String = when {
+        result.isSuccess -> "Ergebnis nicht gemeldet"
+        result.exceptionOrNull() is CancellationException -> "gestoppt"
+        else -> "nicht fertig geworden"
     }
 
     private fun fetchMetadata(api: GmailApi, job: OwnerMailJob, ids: List<Pair<String, String>>): List<GmailMessage> {
@@ -1025,6 +1063,8 @@ internal class OwnerMailDirector(private val host: OwnerMailHost) : OwnerMailLan
         job(request, "Entwurf anlegen", { api, job ->
             job.step(STEP_DRAFT, "Entwurf anlegen", StepState.ACTIVE)
             api.createDraft(raw, mail.threadId).also { job.step(STEP_DRAFT, "Entwurf angelegt", StepState.DONE) }
+        }, ended = { result ->
+            if (result.isSuccess) "Entwurf angelegt · nicht gesendet" else "Entwurf nicht bestätigt · nicht gesendet"
         }) { result ->
             result.onSuccess { id ->
                 s.draft = Draft(id, mail, shownTo, host.nowMillis())
@@ -1082,6 +1122,13 @@ internal class OwnerMailDirector(private val host: OwnerMailHost) : OwnerMailLan
         job(request, "Mail senden", { api, job ->
             job.step(STEP_SEND, "Mail senden", StepState.ACTIVE)
             api.send(raw, draft.mail.threadId).also { job.step(STEP_SEND, "Gesendet", StepState.DONE) }
+        }, ended = { result ->
+            val kind = (result.exceptionOrNull() as? GmailException)?.kind
+            when {
+                result.isSuccess -> "gesendet"
+                kind == GmailFailureKind.SERVER || kind == GmailFailureKind.INTERRUPTED -> "Ergebnis unklar · nicht wiederholt"
+                else -> "nicht gesendet"
+            }
         }) { result ->
             result.onSuccess { id ->
                 host.board().finish(s.id, true, "Gesendet")

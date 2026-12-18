@@ -141,6 +141,13 @@ object SpokenControl {
         return null
     }
 
+    /**
+     * The utterance in the form the controls compare (lower case, no punctuation, without the name and courtesy words
+     * in front or behind); null when it cannot be a control. For a caller that checks a word list of its own the same
+     * way ([at.heinz.deviceai.voice.DialogSideJobStop]).
+     */
+    fun normalized(text: String, names: Set<String> = DEFAULT_NAMES): String? = normalize(text, names)
+
     private fun cleanNames(names: Set<String>): List<String> =
         names.asSequence().map { it.lowercase(Locale.GERMAN).trim() }
             .filter { it.length in 2..24 && it.all { c -> c.isLetter() } }.distinct().sortedByDescending { it.length }

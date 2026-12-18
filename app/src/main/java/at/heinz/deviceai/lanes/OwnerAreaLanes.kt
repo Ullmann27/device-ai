@@ -73,8 +73,15 @@ internal class OwnerAreaLanes(lanes: List<OwnerAreaLane>,
         return winner.handle(request)
     }
 
-    /** Drops every lane's open question and pending work. */
-    fun reset() = ordered.forEach { it.reset() }
+    /**
+     * Drops every lane's open question and pending work. Each lane on its own: a lane that throws is logged like in
+     * [resolve] and does not keep the lanes after it open.
+     */
+    fun reset() = ordered.forEach { lane ->
+        runCatching { lane.reset() }.onFailure { error ->
+            log("Spur ${lane.lane} warf beim Zurücksetzen: ${error.javaClass.simpleName}")
+        }
+    }
 
     private fun resolve(request: String): OwnerAreaLane? {
         val verdicts = ordered.mapNotNull { lane ->

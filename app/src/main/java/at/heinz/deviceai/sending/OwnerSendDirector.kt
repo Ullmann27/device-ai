@@ -377,7 +377,11 @@ internal class OwnerSendDirector(private val host: OwnerSendHost) {
 
     private fun run(work: Work) {
         val request = work.request
+        val ordered = host.sessionId
         host.runJob(request, { job -> when (work) { is Work.Chat -> chat(work, job); is Work.Mail -> mail(work, job) } }) { result ->
+            // The owner opened another chat meanwhile (AgentActivity hands the end over all the same): nothing is said or
+            // asked there, and the log keeps what really happened – without recipient or text.
+            if (host.sessionId != ordered) return@runJob endedElsewhere(result)
             result.fold({ next ->
                 next.activity?.let(host::activity)
                 // The first confirmed send through a newly learnt relation: from now on it counts like a name.
@@ -393,6 +397,22 @@ internal class OwnerSendDirector(private val host: OwnerSendHost) {
                 host.outcome(OwnerLaneOutcome.Failed(said))
             })
         }
+    }
+
+    /** The end of an order after the owner opened another chat: log lines only; a question of the order is dropped. */
+    private fun endedElsewhere(result: Result<Next>) {
+        val next = result.getOrNull()
+        next?.activity?.let(host::activity)
+        if (next?.sent?.state == SendOutcome.State.SENT) next.via?.let { host.relations().markSent(it) }
+        val sent = next?.sent
+        host.activity("SENDEN · " + (sent?.let { it.plan.channel.label + " · " } ?: "") + "Gespräch gewechselt · " + when {
+            next == null -> "durch einen Fehler angehalten · ob etwas gesendet wurde, ist unklar · nicht wiederholt"
+            sent?.state == SendOutcome.State.SENT -> "gesendet"
+            sent?.state == SendOutcome.State.SEND_UNCONFIRMED -> "Senden gedrückt · nicht bestätigt"
+            sent != null -> "nicht gesendet"
+            next.pending != null -> "Rückfrage entfällt · nichts gesendet"
+            else -> "Antwort entfällt · nichts gesendet"
+        })
     }
 
     private fun ask(request: String, question: String, pending: Pending) {
@@ -628,8 +648,16 @@ internal class OwnerSendDirector(private val host: OwnerSendHost) {
             return
         }
         host.reply(request, DIAGNOSIS_START)
+        val ordered = host.sessionId
         host.runJob(request, { job -> record(job) }) { result ->
             val report = result.getOrNull()
+            // Another chat is open now: the recording is kept on the device as ordered, nothing is said there.
+            if (host.sessionId != ordered) {
+                report?.let(host::showDiagnosis)
+                host.activity("SENDEN · Diagnose · Gespräch gewechselt · " +
+                    if (report == null) "nichts aufgezeichnet" else "aufgezeichnet · bleibt auf dem Gerät")
+                return@runJob
+            }
             if (report == null) host.reply(request, "Ich habe in ${DIAGNOSIS_WAIT_MILLIS / 1000} Sekunden weder WhatsApp noch Gmail im Vordergrund gesehen. Es wurde nichts aufgezeichnet.")
             else {
                 host.showDiagnosis(report)

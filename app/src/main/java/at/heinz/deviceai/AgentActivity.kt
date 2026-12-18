@@ -436,6 +436,8 @@ class AgentActivity : Activity() {
     private var dialogRoundGeneration = -1L
     private var dialogRoundOpen = false
     private var dialogRoundConfidence: Float? = null
+    /** What the owner said while the conductor hears it (DialogHostAdapter.cancelWork decides by it); null otherwise. */
+    private var dialogHeard: String? = null
     private var dialogPromptUtteranceId: String? = null
     /** A failed round is re-armed by the existing recovery; the dialogue starts none of its own before this time. */
     private var dialogRetryUntilMs = 0L
@@ -694,6 +696,8 @@ class AgentActivity : Activity() {
     private val sessionResetLifetime = java.util.concurrent.atomic.AtomicBoolean(true)
     private var busy = false
         get() = field || ownerFactDeletionPending.get()
+    /** The lease of the single assistant lane (lanes/BusyLaneLease); the lane's state itself stays [busy]. */
+    private val busyLane = at.heinz.deviceai.lanes.BusyLaneLease { busy }
     private var activeLocalRequest = false
     private val internetConsent = at.heinz.deviceai.cognitive.InternetConsentPolicy()
     private val webToolGate = at.heinz.deviceai.cognitive.ApprovedWebToolGate(internetConsent)
@@ -8432,8 +8436,9 @@ class AgentActivity : Activity() {
             input.text.clear()
             addUserMessage(spoken, keepCockpit = keep)
             addToolActivity("Stimme · setzt beim unterbrochenen Satz fort")
-            // The reply is already in the chat in full; only its unspoken rest is read again.
-            speakReplyText(rest.joinToString(" "), ownerReplyAllowsMaya, shaped = true)
+            // The reply is already in the chat in full; only its unspoken rest is read again. A rest of a reply that was
+            // spoken with the device voice only (a private reply) keeps that voice: never the cloud voice for it.
+            speakReplyText(rest.joinToString(" "), ownerReplyAllowsMaya && !rest.deviceVoiceOnly, shaped = true)
             return true
         }
         input.text.clear()
@@ -12435,7 +12440,9 @@ class AgentActivity : Activity() {
         }
         speechChunks.markLastChunkSubmitted(turn)
         speechTurnId = turn
-        resumableSpeech.begin(turn, sessionId, pieces)
+        // The reply's own permission travels with an interrupted rest: a reply that may not use the cloud voice (private
+        // reply, or a turn the owner did not allow it for) is resumed with the device voice only.
+        resumableSpeech.begin(turn, sessionId, pieces, deviceVoiceOnly = !(allowMaya && ownerReplyAllowsMaya))
         // Holo-Deck: caption and displays follow this reply's pieces as they become audible.
         // The cues' places are looked up in the spoken form, so a display appears with its sentence's first word.
         command03HoloSpeech.begin(turn, message, pieces, command03Holo.marks)
@@ -13320,11 +13327,13 @@ class AgentActivity : Activity() {
             if (command03Holo.video(view?.let { at.heinz.deviceai.ui.Command03HoloDeck.Video(it.headline, it.channel,
                     it.state.name, it.note) })) scheduleCommand03HtmlState()
         }.also { command03Cinema = it }
-    internal val ownerAreaLanes by lazy {
+    /** Built on first use; STOP and another conversation reset the lanes only once they exist (nothing is open before). */
+    private val ownerAreaLanesBuilt = lazy {
         val host = OwnerAreaAdapter()
         at.heinz.deviceai.lanes.OwnerAreaLanes(at.heinz.deviceai.lanes.OwnerAreaRegistry.lanes(host),
             log = { line -> android.util.Log.i("ContinuumAreaLanes", line) })
     }
+    internal val ownerAreaLanes by ownerAreaLanesBuilt
     /** Avatar: what the figure lane reads of the stage (snapshot, narrow layout, installed figure in the assets). */
     private val ownerFigureStage = at.heinz.deviceai.avatar.stagecraft.FigureStageRelay(
         shown = { command03MainStage != null },
@@ -13798,8 +13807,21 @@ class AgentActivity : Activity() {
         override fun lastAssistantLine(): at.heinz.deviceai.cognitive.OwnerChatLine? = command03VisibleMessages
             .lastOrNull { !it.user }?.let { at.heinz.deviceai.cognitive.OwnerChatLine(it.text, it.kind) }
 
-        /** Short local file work on the busy lane with a real step timeline; no model, no network. */
-        override fun <T> runFileJob(request: String, work: (OwnerWorkFileJob) -> T, done: (Result<T>) -> Unit) {
+        /**
+         * Short local file work on the busy lane with a real step timeline; no model, no network. The export's entry: a
+         * file it wrote exists whichever chat is open when it ends; in another chat only the log says whether it was saved.
+         */
+        override fun <T> runFileJob(request: String, work: (OwnerWorkFileJob) -> T, done: (Result<T>) -> Unit) =
+            runFileJob(request, work, done, elsewhere = { result ->
+                addToolActivity("EXPORT · Sitzung gewechselt · " + if (result.isSuccess) "Datei wurde gespeichert" else "nicht gespeichert")
+            })
+
+        /**
+         * [elsewhere]: the end of the job when another chat is open by then. Gmail and sending pass their own end there:
+         * the lane hears of it, logs it truthfully and says nothing in the chat now open.
+         */
+        fun <T> runFileJob(request: String, work: (OwnerWorkFileJob) -> T, done: (Result<T>) -> Unit,
+                           elsewhere: (Result<T>) -> Unit) {
             if (busy || localAgentExecutor.isShutdown || isFinishing || isDestroyed) {
                 done(Result.failure(IllegalStateException("Ein anderer Auftrag läuft bereits")))
                 return
@@ -13820,13 +13842,14 @@ class AgentActivity : Activity() {
                 runOnUiThread {
                     if (isFinishing || isDestroyed) return@runOnUiThread
                     // As in the plain job: after a STOP a newer turn may hold the lane; only this job's lane is released.
+                    // A Gmail job ends at its next check after the STOP (OwnerMailDirector.stop); an export or a send
+                    // runs to its end.
                     val ours = holdsLane(laneLease)
                     if (ours || !busy) activeLocalRequest = false
                     if (turn.deliver()) cockpitTriggers.turnEnded(turn.turnId, delivered = result.isSuccess,
                         outcomeVerified = result.isSuccess)
-                    // A written file exists whichever chat is open now; the result is reported where it was ordered.
-                    if (this@AgentActivity.sessionId == owner) done(result)
-                    else addToolActivity("EXPORT · Sitzung gewechselt · " + if (result.isSuccess) "Datei wurde gespeichert" else "nicht gespeichert")
+                    // The result is reported where it was ordered; in another chat the job's own lane hears of the end.
+                    if (this@AgentActivity.sessionId == owner) done(result) else elsewhere(result)
                     if (ours) setBusy(false)
                     refreshLocalModelUi()
                 }
@@ -14328,6 +14351,7 @@ class AgentActivity : Activity() {
         override fun nowMillis(): Long = android.os.SystemClock.elapsedRealtime()
         override fun appVersion(channel: at.heinz.deviceai.sending.SendChannel): String? = ownerSendPhone.appVersion(channel)
 
+        // In another chat the lane hears of the end too (OwnerSendDirector: log only, nothing asked or said there).
         override fun <T> runJob(request: String, work: (at.heinz.deviceai.sending.OwnerSendJob) -> T, done: (Result<T>) -> Unit) =
             this.work.runFileJob(request, { job ->
                 work(object : at.heinz.deviceai.sending.OwnerSendJob {
@@ -14344,7 +14368,7 @@ class AgentActivity : Activity() {
                             generation.completion == LocalGenerationCompletion.COMPLETE)
                     }
                 })
-            }, done)
+            }, done, elsewhere = done)
 
         /** Stays on the device: an app-private file and a dialog, not part of the conversation. */
         override fun showDiagnosis(report: String) {
@@ -15165,8 +15189,9 @@ class AgentActivity : Activity() {
                     at.heinz.deviceai.cockpit.StepState.DONE else at.heinz.deviceai.cockpit.StepState.FAILED, null)
                 runOnUiThread {
                     if (isFinishing || isDestroyed) return@runOnUiThread
-                    // STOP frees the lane at once, this work cannot be interrupted: a newer turn may hold the lane
-                    // now. Only the lane this job took is released; a request flag only while nobody holds the lane.
+                    // STOP frees the lane at once; the work itself only ends early where its lane has a stop of its
+                    // own (such as the car's read). A newer turn may hold the lane now: only the lane this job took is
+                    // released; a request flag only while nobody holds the lane.
                     val ours = holdsLane(laneLease)
                     if (ours || !busy) activeLocalRequest = false
                     if (turn.deliver()) cockpitTriggers.turnEnded(turn.turnId, delivered = result.isSuccess,
@@ -15230,7 +15255,9 @@ class AgentActivity : Activity() {
     internal val ownerMailBoard = at.heinz.deviceai.gmail.MailWorkBoard()
     private val ownerMailAuthorizer by lazy { at.heinz.deviceai.gmail.AndroidGmailAuthorizer(this) { ownerMailConnection.account } }
     private val ownerMailConsent by lazy { at.heinz.deviceai.gmail.AndroidGmailConsent(this, ownerMailAuthorizer) }
-    internal val ownerMail by lazy { at.heinz.deviceai.gmail.OwnerMailDirector(OwnerMailAdapter()) }
+    /** Built on first use; the owner's STOP asks it to stop only once it exists (no Gmail job runs before). */
+    private val ownerMailBuilt = lazy { at.heinz.deviceai.gmail.OwnerMailDirector(OwnerMailAdapter()) }
+    internal val ownerMail by ownerMailBuilt
 
     /** The stop word while a Gmail job runs. */
     private fun interceptOwnerMail(spoken: String = input.text.toString().trim()): Boolean {
@@ -15354,6 +15381,7 @@ class AgentActivity : Activity() {
         }
 
         override fun <T> runJob(request: String, label: String, work: (at.heinz.deviceai.gmail.OwnerMailJob) -> T, done: (Result<T>) -> Unit) {
+            // In another chat the lane hears of the end too (OwnerMailDirector: log only, the lane is free again).
             this.work.runFileJob(request, { job ->
                 work(object : at.heinz.deviceai.gmail.OwnerMailJob {
                     override fun step(key: String, label: String, state: at.heinz.deviceai.cockpit.StepState) = job.step(key, label, state)
@@ -15370,7 +15398,7 @@ class AgentActivity : Activity() {
                             generation.completion == LocalGenerationCompletion.COMPLETE)
                     }
                 })
-            }) { result -> done(result) }
+            }, done, elsewhere = done)
         }
 
         override fun contactsReadable(): Boolean = send.contactsReadable()
@@ -17848,7 +17876,10 @@ class AgentActivity : Activity() {
         ownerMission.stopRequested()
         deepClean.stop()
         // … and what an area lane has open (OwnerAreaLane.reset): its question, a read under way on the work lane.
-        runCatching { ownerAreaLanes.reset() }
+        // Each lane is reset on its own (OwnerAreaLanes.reset); lanes never built have nothing open.
+        if (ownerAreaLanesBuilt.isInitialized()) ownerAreaLanes.reset()
+        // … and a Gmail job under way: it ends at its next check and says that it stopped (OwnerMailDirector.stop).
+        if (ownerMailBuilt.isInitialized()) ownerMail.stop()
         cancelPendingConversationSelection()
         cancelLocalRequest(preserveContinuousMode = false, announceDraftStop = true)
     }
@@ -19535,8 +19566,9 @@ class AgentActivity : Activity() {
     }
 
     private fun clearConversationPresentation() {
-        // Another conversation: the area lanes drop their open question and pending work (OwnerAreaLane.reset).
-        runCatching { ownerAreaLanes.reset() }
+        // Another conversation: the area lanes drop their open question and pending work (OwnerAreaLane.reset), each
+        // on its own (OwnerAreaLanes.reset); lanes never built have nothing open.
+        if (ownerAreaLanesBuilt.isInitialized()) ownerAreaLanes.reset()
         // A finished computer task can retain a review feed after its worker is gone. Close its
         // existing capture/grant owner before showing another conversation's presentation.
         computerController?.stop()
@@ -19925,19 +19957,19 @@ class AgentActivity : Activity() {
         }
     }
 
-    /** Counts up each time the single assistant lane is taken (setBusy(true) on a free lane). */
-    private var busyLease = 0L
+    /** Counts up each time the single assistant lane is taken (setBusy(true) on a free lane): [busyLane]. */
+    private val busyLease: Long get() = busyLane.lease
 
     /**
      * Whether the lane taken with [lease] is still held. STOP frees the lane at once although some work cannot be
      * interrupted; when that work returns, a newer turn may hold the lane, and only its own job may release it.
      */
-    private fun holdsLane(lease: Long): Boolean = busy && busyLease == lease
+    private fun holdsLane(lease: Long): Boolean = busyLane.holds(lease)
 
     private fun setBusy(value: Boolean) {
-        val starting = value && !busy
-        if(value && !busy) {
-            busyLease++
+        // Asked before the state changes: taking the free lane starts a new lease.
+        val starting = busyLane.change(value)
+        if(starting) {
             workStarted = android.os.SystemClock.elapsedRealtime()
             workElapsed = 0L; workOutcome = null; workTool = null
         } else if(!value && busy) {
@@ -20235,8 +20267,15 @@ class AgentActivity : Activity() {
             dialogRoundOpen = false
             // Dialogue course: one recogniser round is one piece of the owner's turn; the thinking pause decides the end.
             if (dialogFlowEnabled()) {
-                if (continuousConversation.listeningTurn(sessionId) == turnToken)
-                    dialogConductor.recognized(dialogNow(), recognized, dialogRoundConfidence)
+                if (continuousConversation.listeningTurn(sessionId) == turnToken) {
+                    // The conductor's calls to the host run within this call: cancelWork reads the words it was given.
+                    dialogHeard = recognized
+                    try {
+                        dialogConductor.recognized(dialogNow(), recognized, dialogRoundConfidence)
+                    } finally {
+                        dialogHeard = null
+                    }
+                }
                 return
             }
         }
@@ -20509,14 +20548,26 @@ class AgentActivity : Activity() {
     }
 
     /**
-     * As the classic stop word: a mission takes it first, otherwise a running document-desk job ends, otherwise an
-     * area job on the device (the case file's build, a quote check) – its lane says what was not done.
+     * As the classic stop word: a mission takes it first, otherwise a running document-desk job ends – both by their own
+     * words, unchanged. An area job on the device (the case file's build, a quote check) and an order of the coding
+     * workshop still being prepared end only on a classic stop word (coordinator's decision, voice/DialogSideJobStop):
+     * „Sei still“, „Ruhe“, „Das reicht“ or „Schluss für heute“ end the speaking or the conversation, not that work.
+     *
+     * A job that really ended is answered at once („Ich breche das ab.“): while the dialogue listens on, that answer is
+     * the reply it waits for (bindDialogSideAnswer). The job's own closing message comes when its worker has returned;
+     * it is shown in the chat and spoken by the normal path when the voice is free. It is not queued as an announcement:
+     * that queue is for other apps' messages.
      */
     private fun stopDialogSideJobs(spoken: String) {
-        if (!ownerMission.intercept(spoken.trim()) && !ownerDocumentDesk.stop(spoken.trim())) stopOwnerAreaDeviceJob()
-        // An order of the coding workshop still being prepared (GitHub reads, plan on the device) ends too, as after
-        // the classic stop word; a run at Anthropic never.
-        codingAgents.stopPreparing()
+        val word = spoken.trim()
+        val classic = at.heinz.deviceai.voice.DialogSideJobStop.endsDeviceWork(word, dialogSettings().names)
+        val answered = ownerMission.intercept(word) || ownerDocumentDesk.stop(word)
+        val area = classic && !answered && stopOwnerAreaDeviceJob()
+        // An order of the coding workshop still being prepared (GitHub reads, plan on the device) ends on a classic stop
+        // word, as in the classic course; a run at Anthropic never.
+        val preparation = classic && codingAgents.stopPreparing()
+        if ((area || preparation) && !answered) addAssistantMessage(at.heinz.deviceai.voice.DialogSideJobStop.ACKNOWLEDGEMENT,
+            preserveLocalContext = true, keepCockpit = activeWorkArea == ContinuumWorkArea.START)
     }
 
     /**
@@ -20593,9 +20644,15 @@ class AgentActivity : Activity() {
             stopVoiceAnimation()
         }
 
+        // A stop word over running work. A coding preparation and an area job on the device end only on a classic stop
+        // word (voice/DialogSideJobStop); over such an area job other words stop the speaking and leave the job running.
+        // Any other running work ends as before.
         override fun cancelWork() {
             ownerMission.stopRequested()
-            cancelLocalRequest(preserveContinuousMode = continuousConversation.active, announceDraftStop = false)
+            val classic = at.heinz.deviceai.voice.DialogSideJobStop.endsDeviceWork(dialogHeard, dialogSettings().names)
+            if (classic) codingAgents.stopPreparing()
+            if (classic || ownerAreaDeviceCancellation == null)
+                cancelLocalRequest(preserveContinuousMode = continuousConversation.active, announceDraftStop = false)
         }
 
         override fun changeVolume(louder: Boolean): String {
