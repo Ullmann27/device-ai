@@ -6,11 +6,15 @@
  * Woher die Karte kommt: Die Seite selbst hat kein Netz (WebView mit blockNetworkLoads). Sie fragt nur ihren eigenen
  * Ort /map/v1/…; dort antwortet Android (navigation/bild/MapTileChannel.kt) – mit Vektor-Kacheln von OpenFreeMap
  * (Daten OpenStreetMap), aber nur, solange eine Fahrt mit Karte steht und der Besitzer das Internet erlaubt. Sonst sagt
- * /map/v1/status.json, warum nicht, und das Großbild bleibt bei der gezeichneten Straße.
+ * /map/v1/status.json, warum nicht, und das Großbild bleibt bei der gezeichneten Straße. Ebenso, wenn der Kanal offen
+ * ist, der Kartendienst aber nicht antwortet (kein Netz): Vor dem Zeichnen holt die Karte den Kachelsatz und die Kachel
+ * unter der Position; während der Fahrt meldet sie, wenn Kacheln verweigert werden oder ausbleiben. Nie eine schwarze
+ * Karte ohne Daten.
  *
  * Wärme: Die Karte zeichnet nur, wenn sich etwas ändert. Die Kamera gleitet nur mit Freigabe der Bühne
  * (data-native-effects full/balanced) und höchstens mit der Bildrate, die die Bühne gerade erlaubt (data-frame-limit);
- * sonst springt sie ohne Zwischenbilder. Kein eigener Zeitgeber; die Auflösung der Karte ist begrenzt.
+ * sonst springt sie ohne Zwischenbilder. Ein laufendes Kamerabild nur auf der vollen Stufe (full). Kein eigener
+ * Zeitgeber; die Auflösung der Karte ist begrenzt.
  */
 (() => {
   'use strict';
@@ -20,6 +24,8 @@
   const ADDRESS = /^(planet\.json|tiles\/[0-9]{8}_[0-9]{6}_pt\/[0-9]{1,2}\/[0-9]{1,6}\/[0-9]{1,6}\.pbf|fonts\/Noto Sans (?:Regular|Bold|Italic)\/[0-9]{1,5}-[0-9]{1,5}\.pbf)$/;
   const FONT = ['Noto Sans Regular'], FONT_BOLD = ['Noto Sans Bold'];
   const GLIDE_MS = 900;
+  /** This many tiles in a row lost on the way (no answer from the tile server) and the map says it has no data. */
+  const TILE_FAILURES = 6;
 
   /* ---------- Bibliothek und Kanal ---------- */
   let library = null;
@@ -63,6 +69,35 @@
       const status = await response.json();
       return ['on', 'idle', 'off', 'ask'].includes(status?.state) ? status.state : 'none';
     } catch (_) {return 'none';}
+  }
+  /** The channel refused a question (403): why – or 'offline' if it still says it is open. */
+  async function refusedState() {
+    const state = await channelState();
+    return state === 'on' ? 'offline' : state;
+  }
+  /**
+   * Can a map get data here? Asked once before it is drawn: the tile set and the one tile under [place] at the map's
+   * zoom, both through the channel (Android answers from its cache or asks the tile server – the same tile the map
+   * needs first). 'on', or why not: 'offline' (the tile server does not answer, e.g. no signal) or the channel's state.
+   */
+  async function reachable(place, zoom) {
+    try {
+      const ask = path => fetch(CHANNEL + path, {cache: 'no-store', credentials: 'omit'});
+      const set = await ask('planet.json');
+      if (set.status === 403) return refusedState();
+      if (!set.ok) return 'offline';
+      const tileSet = await set.json();
+      const version = /^cnmap:\/\/tiles\/([0-9]{8}_[0-9]{6}_pt)\//.exec(String(tileSet?.tiles?.[0]))?.[1];
+      if (!version) return 'offline';
+      if (!place) return 'on';
+      const top = Number.isInteger(tileSet.maxzoom) ? Math.min(14, tileSet.maxzoom) : 14;
+      const z = Math.max(0, Math.min(top, Math.floor(zoom))), n = 2 ** z, lat = place[0] * Math.PI / 180;
+      const x = Math.min(n - 1, Math.max(0, Math.floor((place[1] + 180) / 360 * n)));
+      const y = Math.min(n - 1, Math.max(0, Math.floor((1 - Math.log(Math.tan(lat) + 1 / Math.cos(lat)) / Math.PI) / 2 * n)));
+      const tile = await ask(`tiles/${version}/${z}/${x}/${y}.pbf`);
+      if (tile.status === 403) return refusedState();
+      return tile.ok ? 'on' : 'offline';
+    } catch (_) {return 'offline';}
   }
 
   /* ---------- Holo-Stil (OpenMapTiles-Schema) ---------- */
@@ -191,14 +226,21 @@
 
   /**
    * A live map in [host]. [report] hears 'loading', 'on' (the map shows), or why not: 'idle', 'off', 'ask', 'none',
-   * 'nogl' (no WebGL), 'failed'. Returns {update(map), destroy()}; nothing is drawn after destroy().
+   * 'offline' (the tile server does not answer), 'nogl' (no WebGL), 'failed'. Every answer but 'loading' and 'on' means:
+   * this map shows nothing and will not – the caller takes it down and may try again later with a new one.
+   * update(view) takes the map of the drive; with view.overview the whole route before the drive (north up, flat).
+   * Returns {update(view), resize(), destroy()}; nothing is drawn after destroy().
    */
   function create(host, report, avoid = () => []) {
     let map = null, ready = false, dead = false, wanted = null, lib = null;
     let routeKey = '', altKey = '', accuracyKey = '', destination = null, me = null, tags = [];
-    let glide = null, frame = 0, lastStep = 0;
+    let glide = null, frame = 0, lastStep = 0, overview = null, overviewKey = '';
+    let failures = 0, checking = false;
+    // Told outside of the map's own event handling: the caller may take the map down right away.
+    const tell = state => Promise.resolve().then(() => {if (!dead) report(state);});
     report('loading');
-    channelState().then(state => {
+    channelState().then(state => state !== 'on' || dead ? state :
+      reachable(wanted?.position || wanted?.route?.[0] || null, wanted?.zoom ?? 16)).then(state => {
       if (dead) return;
       if (state !== 'on') {report(state); return;}
       return loadLibrary().then(loaded => {
@@ -218,15 +260,62 @@
           report('on');
           if (wanted) apply(wanted, false);
         });
-        map.on('error', event => {if (!ready && !dead && /webgl/i.test(String(event?.error?.message))) report('nogl');});
+        // A tile that arrived: the tile server answers.
+        map.on('data', event => {if (event?.dataType === 'source' && event.sourceId === 'omt' && event.tile) failures = 0;});
+        map.on('error', event => {
+          if (dead) return;
+          const message = String(event?.error?.message ?? '');
+          if (!ready && /webgl/i.test(message)) {tell('nogl'); return;}
+          if (event?.sourceId !== 'omt') return;
+          // Refused (403): the internet was switched off or the drive ended – the channel says which.
+          if (/\b403\b/.test(message)) {recheck(); return;}
+          // Busy (429): the channel keeps its budget; the tile comes again with the next move.
+          if (/\b429\b/.test(message)) return;
+          // The tile set itself, or tile after tile without an answer: no data for this map.
+          if (!event.tile || ++failures >= TILE_FAILURES) {failures = 0; tell('offline');}
+        });
       });
     }).catch(() => {if (!dead) report('failed');});
 
+    function recheck() {
+      if (checking || dead) return;
+      checking = true;
+      refusedState().then(state => {
+        checking = false;
+        // Still open: only this tile was refused (for instance at the end of a drive that is just being renewed).
+        if (!dead && state !== 'offline') report(state);
+      });
+    }
     function pad() {
       if (!map) return;
       const height = host.clientHeight || 0;
-      // The own position sits low in the picture, so that most of the screen shows what lies ahead.
-      map.setPadding({top: Math.round(height * .42), bottom: Math.round(height * .06), left: 0, right: 0});
+      // The own position sits low in the picture, so that most of the screen shows what lies ahead (not in the overview).
+      map.setPadding(overview ? {top: 0, bottom: 0, left: 0, right: 0} :
+        {top: Math.round(height * .42), bottom: Math.round(height * .06), left: 0, right: 0});
+    }
+    /** The whole route before the drive: north up, flat, all of it inside the part of the map nothing lies over. */
+    function showAll(view, route) {
+      const points = route.concat(...view.alternatives.map(alt => alt.route), view.position ? [view.position] : []);
+      if (!points.length) return;
+      let west = 180, east = -180, south = 90, north = -90;
+      for (const [lat, lon] of points) {
+        west = Math.min(west, lon); east = Math.max(east, lon); south = Math.min(south, lat); north = Math.max(north, lat);
+      }
+      const width = host.clientWidth, height = host.clientHeight, area = host.getBoundingClientRect();
+      let top = 0, bottom = 0;
+      for (const r of avoid()) {
+        if (!(r.right > r.left && r.bottom > r.top)) continue;
+        if (r.top - area.top < area.height / 2) top = Math.max(top, r.bottom - area.top);
+        else bottom = Math.max(bottom, area.bottom - r.top);
+      }
+      const edge = Math.round(Math.min(width, height) * .06) + 14;
+      let padding = {top: Math.round(top) + edge, bottom: Math.round(bottom) + edge, left: edge, right: edge};
+      if (padding.top + padding.bottom > height - 60 || padding.left + padding.right > width - 60)
+        padding = {top: 8, bottom: 8, left: 8, right: 8};
+      const key = [west, south, east, north, width, height, padding.top, padding.bottom].join(',');
+      if (key === overviewKey) return;
+      overviewKey = key;
+      map.fitBounds([[west, south], [east, north]], {padding, bearing: 0, pitch: 0, maxZoom: 15, animate: false});
     }
     function source(name, data) {map.getSource(name)?.setData(data);}
     function apply(view, animate) {
@@ -263,6 +352,9 @@
           .setLngLat([view.position[1], view.position[0]]).addTo(map);
         me.setLngLat([view.position[1], view.position[0]]).setRotation(view.bearing ?? 0);
       }
+      const nextOverview = view.overview === true;
+      if (nextOverview !== overview) {overview = nextOverview; overviewKey = ''; stop(); pad();}
+      if (overview) {showAll(view, route); fitTags(); return;}
       const centre = view.position || route[0] || null;
       if (!centre) {fitTags(); return;}
       const target = {center: [centre[1], centre[0]], bearing: view.bearing ?? map.getBearing(), zoom: view.zoom, pitch: view.pitch};
@@ -290,7 +382,8 @@
     function fitTags() {
       if (!map || dead) return;
       const width = host.clientWidth, height = host.clientHeight, area = host.getBoundingClientRect();
-      // What the page lays over the map (instruction, foot): a tag under it would only shine through.
+      // What the page lays over the map (instruction, foot, destination, mark, sources): a tag under it would only
+      // shine through.
       const covers = avoid().map(r => ({left: r.left - area.left, right: r.right - area.left, top: r.top - area.top,
         bottom: r.bottom - area.top})).filter(r => r.right > r.left && r.bottom > r.top);
       for (const marker of tags) {
@@ -304,7 +397,11 @@
     function stop() {if (frame) cancelAnimationFrame(frame); frame = 0; glide = null;}
     return {
       update(view) {wanted = view; apply(view, true);},
-      resize() {if (ready && !dead) {map.resize(); pad(); fitTags();}},
+      resize() {
+        if (!ready || dead) return;
+        map.resize(); pad();
+        if (overview && wanted) {overviewKey = ''; apply(wanted, false);} else fitTags();
+      },
       destroy() {
         dead = true; stop();
         try {map?.remove();} catch (_) { /* already gone */ }
@@ -348,11 +445,14 @@
     }
     overlay.append(glow, core);
   }
+  /** A running camera picture is a loop without end: only on the full stage (heat contract), never in balanced. */
+  const cameraAllowed = () => document.body.dataset.nativeEffects === 'full' && document.body.dataset.nativeLightMotion !== 'off';
   /**
-   * The camera behind the drive. Only while the stage releases motion (it is a running picture), at most 24 pictures
-   * a second, nothing recorded or sent: the stream stays in this page and is stopped when the view ends. Android
-   * allows it only during a drive that asked for the camera and only with the owner's camera permission.
-   * [report] hears 'loading', 'on', 'tap' (the picture waits for a touch), 'rest', 'denied', 'none'.
+   * The camera behind the drive. Only while the stage runs at its full level (it is a running picture), at most 24
+   * pictures a second, nothing recorded or sent: the stream stays in this page and is stopped when the view ends.
+   * Android allows it only during a drive that asked for the camera and only with the owner's camera permission.
+   * [report] hears 'loading', 'on', 'tap' (the picture waits for a touch), 'rest', 'denied', 'none', 'lost' (the system
+   * ended the picture, e.g. with the app in the background). Refused, missing or lost stays so for this view.
    */
   function camera(host, report) {
     const video = document.createElement('video');
@@ -369,17 +469,22 @@
       stream = null; video.srcObject = null;
     }
     function play() {video.play().then(() => set('on')).catch(() => set('tap'));}
+    const final = () => state === 'denied' || state === 'none' || state === 'lost';
     function open() {
-      // Refused or missing stays so for this view: no new question on every position.
-      if (stream || pending || dead || state === 'denied' || state === 'none') return;
+      // Refused, missing or lost stays so for this view: no new question on every position.
+      if (stream || pending || dead || final()) return;
       const media = navigator.mediaDevices;
       if (!media || typeof media.getUserMedia !== 'function') {set('none'); return;}
       pending = true; set('loading');
       media.getUserMedia({audio: false, video: {facingMode: {ideal: 'environment'}, width: {ideal: 1280}, height: {ideal: 720},
         frameRate: {ideal: Math.min(24, frameLimit()), max: 24}}}).then(opened => {
         pending = false;
-        if (dead || !motionAllowed()) {for (const track of opened.getTracks()) track.stop(); set('rest'); return;}
-        stream = opened; video.srcObject = opened; play();
+        if (dead || !cameraAllowed()) {for (const track of opened.getTracks()) track.stop(); set('rest'); return;}
+        stream = opened; video.srcObject = opened;
+        // The system may end the picture (app in the background, another app takes the camera): no frozen picture.
+        for (const track of opened.getVideoTracks())
+          track.addEventListener('ended', () => {if (stream === opened && !dead) {close(); set('lost');}}, {once: true});
+        play();
       }).catch(error => {
         pending = false;
         set(error && (error.name === 'NotAllowedError' || error.name === 'SecurityError') ? 'denied' : 'none');
@@ -388,7 +493,7 @@
     return {
       update(display) {
         if (dead) return;
-        if (motionAllowed()) open(); else if (state !== 'denied' && state !== 'none') {close(); set('rest');}
+        if (cameraAllowed()) open(); else if (!final()) {close(); set('rest');}
         const key = display.maneuver + ':' + (display.distance === null ? '' : Math.round(display.distance / 10));
         if (key !== guideKey) {guideKey = key; guide(overlay, display);}
       },

@@ -704,8 +704,11 @@ body[data-design="command03"].holo-on .center-stage .presence[data-holo-mode="bi
 #holo-deck .holo-drive-traffic-line {display:flex;align-items:center;gap:7px;font-size:12px;color:#ffd890;min-width:0;}
 #holo-deck .holo-drive-traffic-line b {flex:0 0 auto;color:#071320;background:#febc2e;border-radius:4px;padding:1px 6px;font-size:10px;letter-spacing:.5px;}
 #holo-deck .holo-drive-reroute {font-size:12px;color:#8fe6ff;}
-#holo-deck .holo-drive-attribution {position:absolute;right:8px;bottom:3px;font-size:8.5px;letter-spacing:.2px;color:rgba(191,230,245,.72);
-  pointer-events:none;}
+#holo-deck .holo-drive-attribution {position:absolute;left:10px;right:8px;bottom:3px;display:flex;flex-wrap:wrap;justify-content:flex-end;
+  column-gap:5px;font-size:8.5px;letter-spacing:.2px;color:rgba(191,230,245,.72);pointer-events:none;}
+#holo-deck .holo-drive-attribution span {white-space:nowrap;}
+#holo-deck .holo-drive-attribution span:empty {display:none;}
+#holo-deck .holo-drive-attribution span:not(:empty) ~ span:not(:empty)::before {content:'· ';}
 #holo-deck .holo-drive-ask {display:none;}
 #holo-deck .holo-drive[data-phase="eingabe"] .holo-drive-ask {position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;
   justify-content:center;gap:14px;padding:30px 18px 22px;}
@@ -716,6 +719,13 @@ body[data-design="command03"].holo-on .center-stage .presence[data-holo-mode="bi
 #holo-deck .holo-drive[data-phase="eingabe"] .holo-drive-card,#holo-deck .holo-drive[data-phase="eingabe"] .holo-drive-lanes,
 #holo-deck .holo-drive[data-phase="eingabe"] .holo-drive-foot {display:none;}
 #holo-deck .holo-drive[data-phase="eingabe"] .holo-drive-head {left:50%;top:auto;bottom:14px;transform:translateX(-50%);}
+/* Die Route vor der Fahrt („Wie komme ich nach …?“): die Karte zeigt sie ganz, das Ziel steht klein oben links. */
+#holo-deck .holo-drive[data-phase="eingabe"][data-map="on"] .holo-drive-ask {inset:10px auto auto 10px;max-width:min(62%,460px);
+  flex-direction:row;justify-content:flex-start;align-items:center;gap:10px;padding:8px 12px;border-radius:12px;
+  background:rgba(4,16,27,.9);border:1px solid rgba(110,200,235,.32);box-shadow:0 0 16px rgba(69,243,255,.14);}
+#holo-deck .holo-drive[data-phase="eingabe"][data-map="on"] .holo-drive-ask b {font-size:18px;text-shadow:none;}
+#holo-deck .holo-drive[data-phase="eingabe"][data-map="on"] .holo-drive-ask span {min-width:0;max-width:none;padding:6px 12px;
+  font-size:13px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;}
 #holo-deck .holo-drive-start {display:none;}
 #holo-deck .holo-drive-start[data-on="true"] {position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);display:block;
   min-height:44px;padding:0 18px;border-radius:10px;font:600 13px/1 inherit;color:#071320;background:#6ff0ff;border:0;cursor:pointer;}
@@ -733,12 +743,14 @@ body[data-design="command03"].holo-on .center-stage .presence[data-holo-mode="bi
   #holo-deck .holo-drive-arrow {width:36px;height:36px;}
   #holo-deck .holo-drive-distance {font-size:24px;}
   #holo-deck .holo-drive-action {font-size:13px;}
-  #holo-deck .holo-drive-mark {top:auto;bottom:17px;left:10px;right:auto;font-size:8.5px;letter-spacing:2px;}
+  #holo-deck .holo-drive-mark {top:auto;bottom:30px;left:10px;right:auto;font-size:8.5px;letter-spacing:2px;}
   #holo-deck .holo-drive-lane {width:26px;height:30px;}
   #holo-deck .holo-drive-lane-arrow {width:18px;height:18px;}
   #holo-deck .holo-drive-chip,#holo-deck .holo-drive-traffic-line,#holo-deck .holo-drive-reroute {font-size:11px;}
-  #holo-deck .holo-drive-foot {bottom:32px;}
-  #holo-deck .holo-drive-attribution {left:10px;right:10px;text-align:right;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+  /* Kartenquellen und Routendienst dürfen hier zwei Zeilen nehmen (nie abgeschnitten): Zeichen und Fuß stehen darüber. */
+  #holo-deck .holo-drive-foot {bottom:48px;}
+  #holo-deck .holo-drive-attribution {right:10px;}
+  #holo-deck .holo-drive[data-phase="eingabe"][data-map="on"] .holo-drive-ask {right:10px;max-width:none;}
   #holo-deck .holo-drive-note {font-size:11px;}
 }
 /* Das Gerätebild eines laufenden Computer-Auftrags liegt im Rahmen des Computer-Fensters (native-bridge.js setzt es

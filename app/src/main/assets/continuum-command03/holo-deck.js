@@ -183,8 +183,9 @@
         return display;
       }
       case 'navigation': {
-        // Continuum Navigation on the stage: the entry ("Wohin?") or the drive (road into the distance, the lane to
-        // be in, the next turn, and a live Oe3 traffic line that reroutes). The hard routing logic lives elsewhere.
+        // Continuum Navigation on the stage: the entry ("Wohin?", or the route before the drive) or the drive (road into
+        // the distance, the lane to be in, the next turn, and a traffic line that reroutes, with the source Android
+        // names – none is made up here). The hard routing logic lives elsewhere.
         const MAN = ['geradeaus', 'links', 'rechts', 'leicht-links', 'leicht-rechts', 'scharf-links', 'scharf-rechts', 'wenden', 'ziel'];
         display.maneuver = MAN.includes(value.maneuver) ? value.maneuver : 'geradeaus';
         display.street = text(value.street, 60);
@@ -198,7 +199,7 @@
         display.phase = value.phase === 'eingabe' ? 'eingabe' : (display.street || display.distance !== null ? 'fahrt' : 'eingabe');
         const t = value.traffic && typeof value.traffic === 'object' ? value.traffic : null;
         display.traffic = t && (text(t.text, 90) || t.reroute) ? {
-          source: text(t.source, 16) || 'Ö3', text: text(t.text, 90),
+          source: text(t.source, 16) || 'Verkehr', text: text(t.text, 90),
           reroute: text(t.reroute, 60), saved: text(t.saved, 24)} : null;
         // The live map (holo-map.js): own position, heading, the route and its alternatives. Without it, or while the
         // map has no data, the drawn road stays.
@@ -219,7 +220,10 @@
   function placesOf(value) {
     return (Array.isArray(value) ? value.slice(0, MAX_ROUTE) : []).map(placeOf).filter(Boolean);
   }
-  /** Android's map of the drive: {position, bearing, accuracyMeters, route, alternatives, zoom, pitch}, bounded. */
+  /**
+   * Android's map of the drive: {position, bearing, accuracyMeters, route, alternatives, zoom, pitch, attribution},
+   * bounded. The attribution names the route service (it is shown with the drive, with or without the live map).
+   */
   function mapOf(value) {
     if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
     const position = placeOf(value.position), route = placesOf(value.route);
@@ -235,7 +239,8 @@
           deltaMinutes: delta === null ? null : Math.max(-600, Math.min(600, Math.round(delta)))};
       }),
       zoom: zoom === null ? 16.5 : Math.max(3, Math.min(19, zoom)),
-      pitch: pitch === null ? 60 : Math.max(0, Math.min(70, pitch))};
+      pitch: pitch === null ? 60 : Math.max(0, Math.min(70, pitch)),
+      credit: text(value.attribution, 90)};
   }
   function imageOf(value) {
     return typeof value === 'string' && value.length <= MAX_IMAGE &&
@@ -518,12 +523,19 @@
       svgEl.appendChild(svg('line', {x1: laneX(i / N, 0), y1: Hbot, x2: laneX(i / N, 1), y2: Htop,
         stroke: 'rgba(150,215,240,0.55)', 'stroke-width': 1.4, 'stroke-dasharray': '7 8'}));
     }
-    const dir = /links/.test(display.maneuver) ? 'left' : /rechts/.test(display.maneuver) ? 'right'
-      : display.maneuver === 'wenden' ? 'uturn' : display.maneuver === 'ziel' ? 'ziel' : 'straight';
+    // Slight and sharp turns keep their angle (a slight right at an exit is not drawn as a right-angle turn).
+    const dir = {'leicht-rechts': 'slightRight', 'leicht-links': 'slightLeft', 'scharf-rechts': 'sharpRight',
+      'scharf-links': 'sharpLeft'}[display.maneuver] ?? (/links/.test(display.maneuver) ? 'left'
+      : /rechts/.test(display.maneuver) ? 'right' : display.maneuver === 'wenden' ? 'uturn'
+      : display.maneuver === 'ziel' ? 'ziel' : 'straight');
     const arrows = {
       straight: {d: 'M150,168 L150,96', head: '150,78 139,98 161,98'},
       right: {d: 'M150,168 L150,120 Q150,106 164,106 L198,106', head: '214,106 194,96 194,116'},
       left: {d: 'M150,168 L150,120 Q150,106 136,106 L102,106', head: '86,106 106,96 106,116'},
+      slightRight: {d: 'M150,168 L150,128 Q150,116 158,108 L182,84', head: '193.3,72.7 174.9,76.9 189.1,91.1'},
+      slightLeft: {d: 'M150,168 L150,128 Q150,116 142,108 L118,84', head: '106.7,72.7 125.1,76.9 110.9,91.1'},
+      sharpRight: {d: 'M150,168 L150,118 Q150,98 160,108 L184,132', head: '195.3,143.3 191.1,124.9 176.9,139.1'},
+      sharpLeft: {d: 'M150,168 L150,118 Q150,98 140,108 L116,132', head: '104.7,143.3 108.9,124.9 123.1,139.1'},
       uturn: {d: 'M166,170 L166,116 A20,20 0 0 0 126,116 L126,150', head: '126,166 116,148 136,148'}};
     if (dir === 'ziel') {
       svgEl.appendChild(svg('circle', {cx: 150, cy: 110, r: 16, fill: 'none', stroke: '#6ff0ff', 'stroke-width': 3}));
@@ -615,15 +627,24 @@
     off: 'Live-Karte aus: Das Internet ist ausgeschaltet – die gezeichnete Straße bleibt.',
     ask: 'Live-Karte aus: Internet steht auf „Fragen“, und für Kartenkacheln während der Fahrt gibt es noch keine Freigabe.',
     none: 'Live-Karte nicht verfügbar: Es antwortet kein Kartenkanal – die gezeichnete Straße bleibt.',
+    offline: 'Live-Karte nicht verfügbar: Der Kartendienst ist gerade nicht erreichbar (kein Netz?) – die gezeichnete Straße bleibt.',
     nogl: 'Live-Karte nicht verfügbar: Hier steht kein WebGL zum Zeichnen bereit.',
     failed: 'Live-Karte konnte nicht geladen werden – die gezeichnete Straße bleibt.'};
+  /**
+   * Without a live map the drawn road stays; the map is asked again after this long (once, by a single timer – no loop):
+   * the channel's own answers (internet off, no drive) cost nothing, the tile server is asked more rarely. No WebGL stays.
+   */
+  const NAV_MAP_RETRY_MS = {idle: 5000, off: 5000, ask: 5000, none: 15000, offline: 60000, failed: 60000, nogl: Infinity};
   const NAV_CAMERA_NOTE = {
     loading: 'Kamera wird geöffnet …',
     on: 'Kamera-Ansicht · Pfeile nach der Route, keine erkannte Fahrspur',
     tap: 'Kamera bereit – zum Starten antippen.',
-    rest: 'Kamera ruht, solange die Bühne ihre Bewegung zurücknimmt (Wärme oder Rechnen).',
+    rest: 'Kamera ruht: Ein laufendes Kamerabild gibt es nur auf der vollen Stufe der Bühne (nicht bei Wärme oder Rechnen).',
     denied: 'Kamera nicht freigegeben – die Karte bleibt.',
-    none: 'Keine Kamera verfügbar – die Karte bleibt.'};
+    none: 'Keine Kamera verfügbar – die Karte bleibt.',
+    lost: 'Kamera-Bild abgebrochen (vom System beendet) – die Karte bleibt.'};
+  /** The camera cannot show a picture: the map takes its place again. */
+  const NAV_CAMERA_GIVES_WAY = ['denied', 'none', 'rest', 'lost'];
   let mapCode = null;
   /** holo-map.js (and through it MapLibre) is loaded only when a drive asks for the live map or the camera. */
   function loadMapCode() {
@@ -640,7 +661,8 @@
   }
   /**
    * The drive on the large screen. It stays for the whole drive: a new position only moves the map (no new drawing),
-   * a changed instruction only changes its text. It fits itself to its screen (no zoom), so nothing is cut off.
+   * a changed instruction only changes its text. It fits itself to its screen (no zoom), so nothing is cut off. Before
+   * the drive (entry phase with a route) the same map shows the whole route; the drive then keeps that map.
    */
   function navigationView() {
     const root = el('div', 'holo-drive'); root.dataset.fit = 'self'; root.dataset.map = 'none';
@@ -663,28 +685,57 @@
     const head = el('div', 'holo-drive-head'); head.append(card, lanes, note);
     root.append(ground, el('i', 'holo-drive-shade'), ask, head, mark, foot, attribution, start);
     let live = null, camera = null, dead = false, last = null, mapState = null, cameraState = null;
+    // What the honest line says about the map: kept while the map is asked again, so the line does not flicker.
+    let mapNote = null, retryAt = 0, retryTimer = 0;
     let textKey = '', roadKey = '';
+    const tileCredit = el('span'), routeCredit = el('span');
+    attribution.append(tileCredit, routeCredit);
 
     function setNote() {
-      const value = last?.camera ? NAV_CAMERA_NOTE[cameraState] ?? '' : mapState && mapState !== 'on' ? NAV_MAP_NOTE[mapState] ?? '' : '';
+      const drive = last?.phase === 'fahrt';
+      const value = drive && last.camera ? NAV_CAMERA_NOTE[cameraState] ?? '' :
+        drive && mapNote && mapNote !== 'on' ? NAV_MAP_NOTE[mapNote] ?? '' : '';
       if (note.textContent !== value) note.textContent = value;
       note.dataset.empty = String(!value);
-      root.dataset.map = last?.camera && cameraState === 'on' ? 'camera' : mapState === 'on' ? 'on' : 'none';
-      const shown = root.dataset.map === 'on' ? window.ContinuumHoloMap?.attribution ?? '' : '';
-      if (attribution.textContent !== shown) attribution.textContent = shown;
+      root.dataset.map = drive && last.camera && cameraState === 'on' ? 'camera' : mapState === 'on' ? 'on' : 'none';
+      // The map's sources while it shows; the route service whenever Android names it (also over the drawn road).
+      const tiles = root.dataset.map === 'on' ? window.ContinuumHoloMap?.attribution ?? '' : '';
+      const route = last?.map?.credit ?? '';
+      if (tileCredit.textContent !== tiles) tileCredit.textContent = tiles;
+      if (routeCredit.textContent !== route) routeCredit.textContent = route;
+      attribution.dataset.empty = String(!tiles && !route);
       start.dataset.on = String(last?.camera === true && cameraState === 'tap');
     }
-    function reportMap(state) {if (!dead) {mapState = state; setNote();}}
-    // When the camera cannot show a picture (refused, missing, resting) the map takes its place again.
+    function stopRetry() {
+      if (retryTimer) clearTimeout(retryTimer);
+      retryTimer = 0; retryAt = 0;
+    }
+    function reportMap(state) {
+      if (dead) return;
+      mapState = state;
+      // Asked again while the line names why not: that line stays until the new answer.
+      if (state !== 'loading' || !NAV_MAP_RETRY_MS[mapNote]) mapNote = state;
+      const wait = NAV_MAP_RETRY_MS[state];
+      if (wait) {
+        // This map shows nothing: down with it, the drawn road takes over; one timer asks again later.
+        live?.destroy(); live = null; mapHost.replaceChildren();
+        stopRetry();
+        retryAt = performance.now() + wait;
+        if (Number.isFinite(wait)) retryTimer = setTimeout(() => {retryTimer = 0; retryAt = 0; if (!dead && last) update(last);}, wait);
+      }
+      setNote();
+    }
+    // When the camera cannot show a picture (refused, missing, resting, lost) the map takes its place again.
     function reportCamera(state) {if (!dead) {cameraState = state; setNote(); if (last) update(last);}}
     start.addEventListener('click', event => {event.preventDefault(); camera?.play();});
 
     function texts(display) {
       const key = JSON.stringify([display.phase, display.maneuver, display.distance, display.street, display.destination,
-        display.eta, display.speed, display.lanes, display.traffic, display.ground]);
+        display.eta, display.speed, display.lanes, display.traffic, display.ground, previewWanted(display)]);
       if (key === textKey) return;
       textKey = key;
       root.dataset.phase = display.phase;
+      question.textContent = previewWanted(display) && display.destination ? 'Route' : 'Wohin?';
       target.textContent = display.destination || 'Ziel sagen oder eintippen';
       target.dataset.set = String(!!display.destination);
       turnIcon.replaceChildren(navIcon([display.maneuver], 'holo-drive-arrow'));
@@ -715,26 +766,32 @@
       const nextRoad = JSON.stringify([display.maneuver, display.lanes]);
       if (nextRoad !== roadKey) {roadKey = nextRoad; road.replaceChildren(roadOf(display, 'xMidYMax meet'));}
     }
-    // The camera view stands in for the map: never both at once (heat). Refused, missing or resting, the map returns.
+    // The camera view stands in for the map: never both at once (heat). Refused, missing, resting or lost, the map
+    // returns. Before the drive (entry phase) a route from Android is shown whole on the same map ("Wie komme ich nach …?").
     const cameraWanted = display => display.phase === 'fahrt' && display.camera;
-    const mapWanted = display => display.phase === 'fahrt' && !!display.map &&
-      (!cameraWanted(display) || ['denied', 'none', 'rest'].includes(cameraState));
+    const previewWanted = display => display.phase === 'eingabe' && (display.map?.route.length ?? 0) >= 2;
+    const mapWanted = display => display.phase === 'fahrt' ? !!display.map &&
+      (!cameraWanted(display) || NAV_CAMERA_GIVES_WAY.includes(cameraState)) : previewWanted(display);
+    const mapView = display => display.phase === 'fahrt' ? display.map : {...display.map, overview: true};
     function update(display) {
       if (dead) return;
       last = display;
       texts(display);
       const wantCamera = cameraWanted(display), wantMap = mapWanted(display);
       if (wantMap) {
-        if (live) live.update(display.map);
-        else if (mapState !== 'starting') {
+        if (live) live.update(mapView(display));
+        else if (mapState !== 'starting' && performance.now() >= retryAt) {
           mapState = 'starting'; setNote();
           loadMapCode().then(code => {
             if (dead || live || !last || !mapWanted(last)) {if (mapState === 'starting') mapState = null; return;}
-            live = code.create(mapHost, reportMap, () => [head, foot].map(node => node.getBoundingClientRect()));
-            live.update(last.map);
+            live = code.create(mapHost, reportMap,
+              () => [head, foot, ask, mark, attribution].map(node => node.getBoundingClientRect()));
+            live.update(mapView(last));
           }).catch(() => reportMap('failed'));
         }
-      } else if (live || mapState) {live?.destroy(); live = null; mapState = null; mapHost.replaceChildren();}
+      } else if (live || mapState) {
+        live?.destroy(); live = null; mapState = null; mapNote = null; stopRetry(); mapHost.replaceChildren();
+      }
       if (wantCamera) {
         if (camera) camera.update(display);
         else if (cameraState !== 'starting') {
@@ -749,7 +806,7 @@
     }
     return {root, update,
       resize() {live?.resize(); camera?.resize?.();},
-      destroy() {dead = true; live?.destroy(); camera?.destroy(); live = null; camera = null;}};
+      destroy() {dead = true; stopRetry(); live?.destroy(); camera?.destroy(); live = null; camera = null;}};
   }
   function drawComputer(display) {
     const root = el('div', 'holo-computer');
