@@ -140,6 +140,8 @@ object MediaWishes {
         "(?:(?:das|dieses|den|diesen)\\s+(?:video|lied|song|link|titel)\\s+)?)?(?<link>\\S+?)(?:\\s+(?:ab|an))?")
 
     private val negated = Regex("^(?:nicht|kein|keine|keinen|keins|nie|niemals|bloß\\s+nicht|bloss\\s+nicht)(?![\\p{L}\\p{N}])", options)
+    /** „Spiel das Lied nochmal“ means the song that plays, not a song called „nochmal“. */
+    private val again = Regex("^(?:noch\\s?mal|noch\\s+einmal|nochmals|wieder|erneut|von\\s+vorne?|von\\s+anfang\\s+an)$", options)
     private val searchLead = Regex("^(?:nach\\s+)?(?:(?:ein|das|die|ein\\s+paar)\\s+)?(?:(?:$YT)[-\\s]?)?videos?\\s+" +
         "(?:von|über|ueber|zu|zum|zur)\\s+(?<rest>.+)$", options)
     private val afterWord = Regex("^nach\\s+(?<rest>.+)$", options)
@@ -256,7 +258,7 @@ object MediaWishes {
                 query = clean(match.groups["rest"]!!.value); focus = kind
             }
         }
-        if (query.length !in 1..MAX_QUERY || !MediaText.hasContent(query)) return null
+        if (query.length !in 1..MAX_QUERY || !MediaText.hasContent(query) || again.matches(query)) return null
         // Without a named service only a wish for music is one; a service that shows things gets a search.
         return when {
             service == null -> if (focus == MediaHandover.MusicFocus.UNSTRUCTURED) null else MediaWish.Play(null, query, focus)

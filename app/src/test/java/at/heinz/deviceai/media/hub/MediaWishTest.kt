@@ -78,6 +78,10 @@ class MediaWishTest {
         assertEquals(MediaWish.Play(null, "Laufen", MusicFocus.PLAYLIST), wish("Spiel die Playlist Laufen"))
         listOf("Spiel Schach mit mir", "Spiel Queen", "Spiel etwas", "Spiel mit", "Spiel das Lied", "Spiel Musik", "Spiel", "Hör zu",
             "Hör auf", "Spiel das Spiel weiter mit mir").forEach { assertNull(it, wish(it)) }
+        // The song that plays, again: not a song called „nochmal“ (Gegenprüfung).
+        listOf("Spiel das Lied nochmal", "Spiel den Song noch einmal", "Spiel das Lied von vorne", "Spiel den Titel nochmals",
+            "Spiel das Lied noch mal ab").forEach { assertNull(it, wish(it)) }
+        assertEquals(MediaWish.Play(null, "Wieder da", MusicFocus.TITLE), wish("Spiel das Lied Wieder da"))
     }
 
     @Test fun leavesOtherLanesTheirUtterances() {

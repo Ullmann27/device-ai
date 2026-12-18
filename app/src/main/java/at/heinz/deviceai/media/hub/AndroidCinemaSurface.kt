@@ -4,6 +4,8 @@ import android.annotation.SuppressLint
 import android.app.Activity
 import android.content.Intent
 import android.graphics.Color
+import android.os.Handler
+import android.os.Looper
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
@@ -37,15 +39,21 @@ internal class AndroidCinemaSurface(
     private var loaded = false
     /** Every showing has its own number; an event of an earlier player is dropped. */
     private var generation = 0
+    /** The screen's place as the stage reported it last (null = the stage shows no screen); kept between showings. */
+    private var screen: IntArray? = null
+    private val main = Handler(Looper.getMainLooper())
 
     override fun show(video: MediaReference.YouTubeVideo, view: CinemaScreen.View, autoplay: Boolean,
                       report: (CinemaSurface.Report) -> Unit) {
         removePlayer()
-        generation++
+        val token = ++generation
         this.video = video
         this.autoplay = autoplay
         this.report = report
         holo(view)
+        // A stage that already stands in its cinema state (another video was on the screen) reports no new place,
+        // because the place did not change: the new player then takes the place reported last.
+        if (screen != null) main.post { if (token == generation) screen?.let(::place) }
     }
 
     override fun update(view: CinemaScreen.View) {
@@ -56,8 +64,11 @@ internal class AndroidCinemaSurface(
         player?.evaluateJavascript("window.cinemaPause && cinemaPause();", null)
     }
 
-    override fun play() {
-        player?.evaluateJavascript("window.cinemaPlay && cinemaPlay();", null)
+    override fun play(): Boolean {
+        // No sound without its picture: a hidden player (room closed or set aside, app not in front) is not started.
+        val view = player?.takeIf { it.isShown } ?: return false
+        view.evaluateJavascript("window.cinemaPlay && cinemaPlay();", null)
+        return true
     }
 
     override fun close() {
@@ -71,6 +82,7 @@ internal class AndroidCinemaSurface(
 
     /** The stage went away (another view, the page was closed): the player goes with it and the lane is told. */
     fun stageGone() {
+        screen = null
         val told = report ?: return
         close()
         told(CinemaSurface.Report.Closed)
@@ -78,6 +90,7 @@ internal class AndroidCinemaSurface(
 
     /** The stage's report of its screen (`left,top,width,height` in CSS pixels, null = no screen). UI thread. */
     fun place(values: IntArray?) {
+        screen = values
         val current = video ?: return
         val place = CinemaScreen.place(values)
         val stageView = stage()
@@ -129,7 +142,8 @@ internal class AndroidCinemaSurface(
         }
         if (view == null) {
             val request = YouTubeEmbed.request(video, activity.packageName, autoplay) ?: return false
-            view = createPlayer(autoplay, generation)
+            // Android cannot always make a WebView (its system package is being updated): then there is no screen.
+            view = runCatching { createPlayer(autoplay, generation) }.getOrNull() ?: return false
             player = view
             loaded = false
             parent.addView(view, params)

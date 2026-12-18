@@ -39,7 +39,8 @@ class OwnerMediaLaneTest {
         val timers = mutableListOf<Pair<Long, () -> Unit>>()
 
         override fun nowMillis() = clock
-        override fun acceptOwnerTurn(request: String) { accepted += request }
+        /** Like the Activity: showing the owner's sentence is his next turn. */
+        override fun acceptOwnerTurn(request: String) { accepted += request; ownerTurn++ }
         override fun reply(request: String, text: String) { replies += text }
         override fun say(text: String) { said += text }
         override fun activity(line: String) { activities += line }
@@ -102,12 +103,14 @@ class OwnerMediaLaneTest {
         val updates = mutableListOf<CinemaScreen.View>()
         var pauses = 0
         var plays = 0
+        /** false: no player stands visibly on the screen (room closed, app not in front). */
+        var visible = true
         var closes = 0
         override fun show(video: MediaReference.YouTubeVideo, view: CinemaScreen.View, autoplay: Boolean,
                           report: (CinemaSurface.Report) -> Unit) { shows += Show(video, view, autoplay, report) }
         override fun update(view: CinemaScreen.View) { updates += view }
         override fun pause() { pauses++ }
-        override fun play() { plays++ }
+        override fun play(): Boolean { plays++; return visible }
         override fun close() { closes++ }
         fun report(report: CinemaSurface.Report) = shows.last().report(report)
     }
@@ -166,6 +169,23 @@ class OwnerMediaLaneTest {
         lane.reset()
         assertFalse(lane.answer("Ja"))
         assertTrue(device.started.isEmpty())
+    }
+
+    @Test fun aYesInALaterTurnBelongsToSomethingElse() {
+        // The owner leaves the question open and asks the model; its answer ends with a question of its own. His „Ja“
+        // to that must not start Spotify (Gegenprüfung: the offer was open for 120 s regardless of the turns between).
+        device.installed += MediaService.SPOTIFY.packageName
+        say("Spiel Queen auf Spotify")
+        assertFalse(lane.answer("Wie wird das Wetter morgen?"))
+        host.ownerTurn++ // the Activity shows that sentence as the owner's next turn; the model answers it
+        assertFalse(lane.awaitingAnswer())
+        assertFalse(lane.answer("Ja"))
+        assertTrue(device.started.isEmpty())
+        // The very next turn is still the answer.
+        say("Spiel Queen auf Spotify")
+        assertTrue(lane.awaitingAnswer())
+        assertTrue(lane.answer("Ja"))
+        assertEquals(1, device.started.size)
     }
 
     @Test fun withoutTheAppTheBrowserIsOfferedAsSuchAndWithoutBrowserNothing() {
@@ -343,8 +363,9 @@ class OwnerMediaLaneTest {
         screen.report(CinemaSurface.Report.Player(CinemaScreen.Event.PlayerReady))
         screen.report(CinemaSurface.Report.Player(CinemaScreen.Event.PlayerState(1)))
         assertEquals(CinemaScreen.State.PLAYING, screen.updates.last().state)
-        // The wait for the screen's place is over: nothing more happens.
-        val (millis, timeout) = host.timers.single()
+        // The wait for the screen's place is over: nothing more happens. Beside it, the grant is watched.
+        assertEquals(listOf(OwnerMediaLane.SCREEN_WAIT_MS, OwnerMediaLane.GRANT_CHECK_MS), host.timers.map { it.first })
+        val (millis, timeout) = host.timers.first()
         assertEquals(OwnerMediaLane.SCREEN_WAIT_MS, millis)
         timeout()
         assertEquals(0, screen.closes)
@@ -405,7 +426,7 @@ class OwnerMediaLaneTest {
         assertEquals("https://www.youtube.com/watch?v=$video", device.started.single().uri)
 
         val (second, _) = showVideo(FakeScreen())
-        host.timers.last().second()
+        host.timers.last { it.first == OwnerMediaLane.SCREEN_WAIT_MS }.second()
         assertEquals(1, second.closes)
         assertEquals("Die Leinwand ist gerade nicht offen. Soll ich das Video in YouTube öffnen?", host.said.last())
     }
@@ -452,6 +473,59 @@ class OwnerMediaLaneTest {
         host.mode = InternetAccessMode.OFF
         (host.screen as FakeScreen).report(CinemaSurface.Report.Placed)
         assertEquals(1, (host.screen as FakeScreen).closes)
+    }
+
+    @Test fun anEndedGrantEndsTheVideoWithoutWaitingForThePlayer() {
+        // The app's pause, the internet switch, another conversation or a stop end every grant at once; the player
+        // must not go on streaming until it happens to send its next event (a long video sends none for minutes).
+        val (screen, session) = showVideo()
+        screen.report(CinemaSurface.Report.Placed)
+        val watch = { host.timers.last { it.first == OwnerMediaLane.GRANT_CHECK_MS }.second() }
+        watch()
+        assertEquals(0, screen.closes)
+        policy.cancel()
+        val timers = host.timers.size
+        watch()
+        assertEquals(1, screen.closes)
+        assertFalse(session.isAuthorized())
+        assertEquals(MediaWords.GRANT_ENDED, host.said.last())
+        assertEquals(timers, host.timers.size)
+        assertTrue(screen.updates.isEmpty())
+
+        val fresh = InternetConsentPolicy(InternetAccessMode.ALWAYS_ON)
+        val next = FakeScreen()
+        host.screen = next
+        say("https://youtu.be/$video")
+        host.web.last().completed(ApprovedWebToolGate(fresh).authorizeAlwaysOn(
+            WebToolRequest.Read("https://www.youtube.com/embed/$video"), ResearchMode.STANDARD)!!)
+        next.report(CinemaSurface.Report.Placed)
+        host.mode = InternetAccessMode.OFF
+        watch()
+        assertEquals(1, next.closes)
+        assertEquals(MediaWords.GRANT_ENDED, host.said.last())
+    }
+
+    @Test fun playingOnNeedsAVisiblePlayerAndAGrantThatStillHolds() {
+        val (screen, _) = showVideo()
+        say("Spiel weiter")
+        assertEquals("Das Video kommt gleich auf die Leinwand.", host.last())
+        assertEquals(0, screen.plays)
+        screen.report(CinemaSurface.Report.Placed)
+        // The room was closed: the player stands hidden and paused – no sound without its picture.
+        screen.visible = false
+        say("Spiel weiter")
+        assertEquals("Die Leinwand ist gerade nicht offen; das Video bleibt angehalten.", host.last())
+        screen.visible = true
+        say("Spiel weiter")
+        assertEquals("Das Video auf der Leinwand läuft weiter.", host.last())
+        assertEquals(2, screen.plays)
+        // A grant that ended in between is not played on.
+        policy.cancel()
+        say("Spiel weiter")
+        assertEquals(MediaWords.GRANT_ENDED, host.last())
+        assertEquals(2, screen.plays)
+        assertEquals(1, screen.closes)
+        assertTrue(device.keys.isEmpty())
     }
 
     @Test fun aGrantForAnOlderRequestOrAnotherConversationShowsNothing() {

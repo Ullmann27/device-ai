@@ -37,8 +37,12 @@ internal class OwnerMediaLane(
 ) : OwnerAreaLane {
     override val lane: OwnerIntentLane = OwnerIntentLane.MEDIA
 
-    /** „Soll ich …?“ – [launch] starts on the owner's yes. */
-    private data class Offer(val launch: MediaLaunch, val session: String, val askedAt: Long)
+    /**
+     * „Soll ich …?“ – [launch] starts on the owner's yes in his very next turn of the same chat ([turn]), within
+     * [ANSWER_WINDOW_MS]. A turn that another way takes (the model, another lane) ends the offer: a later „Ja“ belongs
+     * to something else and must never start an app.
+     */
+    private data class Offer(val launch: MediaLaunch, val session: String, val turn: Long, val askedAt: Long)
 
     /** The video on the cinema screen. */
     private class Cinema(val number: Int, val surface: CinemaSurface, var showing: CinemaScreen.Showing,
@@ -77,7 +81,7 @@ internal class OwnerMediaLane(
     }
 
     override fun awaitingAnswer(): Boolean = offer?.let {
-        it.session == host.sessionId && host.nowMillis() - it.askedAt in 0..ANSWER_WINDOW_MS
+        it.session == host.sessionId && it.turn == host.ownerTurn && host.nowMillis() - it.askedAt in 0..ANSWER_WINDOW_MS
     } ?: false
 
     override fun answer(request: String): Boolean {
@@ -122,7 +126,8 @@ internal class OwnerMediaLane(
         val text = if (usable == null) {
             listOfNotNull(lead, MediaWords.nothingTakes(launches)).joinToString(" ")
         } else {
-            offer = Offer(usable, host.sessionId, host.nowMillis())
+            // Recorded after the owner's turn was accepted ([handle] accepts first), so his next turn is the answer.
+            offer = Offer(usable, host.sessionId, host.ownerTurn, host.nowMillis())
             val missing = usable.packageName.isEmpty() && launches.any { it.packageName.isNotEmpty() }
             listOfNotNull(lead, MediaWords.question(usable, missing, launches, device.appName(usable))).joinToString(" ")
         }
@@ -140,7 +145,17 @@ internal class OwnerMediaLane(
         if (running != null && running.session == host.sessionId) {
             when (command) {
                 MediaWish.Command.PAUSE -> { running.surface.pause(); host.reply(request, "Das Video auf der Leinwand hält an."); return }
-                MediaWish.Command.PLAY -> { running.surface.play(); host.reply(request, "Das Video auf der Leinwand läuft weiter."); return }
+                MediaWish.Command.PLAY -> {
+                    if (!granted(running)) {
+                        closeCinema()
+                        host.reply(request, MediaWords.GRANT_ENDED)
+                    } else host.reply(request, when {
+                        !running.placed -> "Das Video kommt gleich auf die Leinwand."
+                        running.surface.play() -> "Das Video auf der Leinwand läuft weiter."
+                        else -> "Die Leinwand ist gerade nicht offen; das Video bleibt angehalten."
+                    })
+                    return
+                }
                 MediaWish.Command.STOP -> { closeCinema(); host.reply(request, "Die Leinwand ist zu."); return }
                 MediaWish.Command.NEXT, MediaWish.Command.PREVIOUS -> Unit
             }
@@ -208,13 +223,33 @@ internal class OwnerMediaLane(
                 offer(null, MediaHandover.open(video), "Die Leinwand ist gerade nicht offen.")
             }
         }
+        watch(running)
+    }
+
+    /**
+     * Looks at the grant every [GRANT_CHECK_MS] while the video is on the screen, not only at the player's next event:
+     * when the owner switches the internet off, the app leaves the front (its pause ends every grant), the conversation
+     * changes or the request is stopped, the player and its network use end within that time.
+     */
+    private fun watch(running: Cinema) {
+        host.afterMillis(GRANT_CHECK_MS) {
+            if (cinema !== running) return@afterMillis
+            if (granted(running)) watch(running) else grantEnded()
+        }
+    }
+
+    private fun granted(running: Cinema): Boolean =
+        running.grant.isAuthorized() && host.internetMode() != InternetAccessMode.OFF
+
+    private fun grantEnded() {
+        closeCinema()
+        host.say(MediaWords.GRANT_ENDED)
     }
 
     private fun report(running: Cinema, report: CinemaSurface.Report) {
         if (cinema !== running) return
-        if (!running.grant.isAuthorized() || host.internetMode() == InternetAccessMode.OFF) {
-            closeCinema()
-            host.say("Die Internetfreigabe gilt nicht mehr; ich habe das Video beendet.")
+        if (!granted(running)) {
+            grantEnded()
             return
         }
         when (report) {
@@ -250,12 +285,15 @@ internal class OwnerMediaLane(
     companion object {
         const val ANSWER_WINDOW_MS = 120_000L
         const val SCREEN_WAIT_MS = 8_000L
+        const val GRANT_CHECK_MS = 2_000L
         private const val EMBED = "https://www.youtube.com/embed/"
     }
 }
 
 /** The lane's sentences; pure, so the tests read exactly what the owner hears. */
 internal object MediaWords {
+    const val GRANT_ENDED = "Die Internetfreigabe gilt nicht mehr; ich habe das Video beendet."
+
     fun elsewhere(target: MediaTarget): String =
         "Auf dem ${target.label} kann ich das von hier aus noch nicht abspielen – das baut das Gebiet Zuhause. " +
             "Am Handy geht es: sag es mir dafür ohne Gerät."
