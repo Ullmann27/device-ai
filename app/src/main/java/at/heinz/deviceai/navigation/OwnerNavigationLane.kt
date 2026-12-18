@@ -28,9 +28,9 @@ import java.util.concurrent.CancellationException
  */
 internal class OwnerNavigationLane(
     private val host: OwnerAreaHost,
-    private val positions: NavPositionSource = AndroidNavPosition(host.context),
-    private val settings: NavSettings = AndroidNavSettings(host.context),
-    private val backgroundVoice: NavBackgroundVoice = AndroidNavBackgroundVoice(host.context),
+    positions: NavPositionSource? = null,
+    settings: NavSettings? = null,
+    backgroundVoice: NavBackgroundVoice? = null,
     private val foreground: () -> Boolean = { DriveBackgroundAnnouncer.foregroundPresenterActive },
     private val wallClock: () -> Long = System::currentTimeMillis,
     private val zone: () -> TimeZone = { TimeZone.getDefault() },
@@ -39,6 +39,14 @@ internal class OwnerNavigationLane(
     private val monotonic: () -> Long = { System.nanoTime() / 1_000_000 }
 ) : OwnerAreaLane {
     override val lane: OwnerIntentLane = OwnerIntentLane.NAVIGATION
+
+    // The Android parts are made on first use: building the area registry (app start, host tests) touches no Android.
+    private val positionsMade = lazy { positions ?: AndroidNavPosition(host.context) }
+    private val settingsMade = lazy { settings ?: AndroidNavSettings(host.context) }
+    private val voiceMade = lazy { backgroundVoice ?: AndroidNavBackgroundVoice(host.context) }
+    private val positions: NavPositionSource by positionsMade
+    private val settings: NavSettings by settingsMade
+    private val backgroundVoice: NavBackgroundVoice by voiceMade
 
     private enum class Mode { GUIDE, PREVIEW, DISTANCE }
     private enum class Ask { NONE, DESTINATION, PLACE_SEARCH, START, SWITCH }
@@ -653,7 +661,7 @@ internal class OwnerNavigationLane(
         stopPositions()
         clearPanel()
         host.stage(STAGE_KEY, null)
-        backgroundVoice.release()
+        if (voiceMade.isInitialized()) backgroundVoice.release()
         NavPositionBoard.clear()
     }
 
