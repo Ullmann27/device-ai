@@ -49,9 +49,10 @@ internal sealed interface CarWish {
  *  - without the car named, every other word belongs to a small closed vocabulary, so „Zeig die Livewerte der
  *    Wärmepumpe“ or „Wie hoch ist die Drehzahl beim Flugzeug?“ stay with the model;
  *  - it is no question of knowledge („Wie funktioniert ein Auto?“, „Was bedeutet P0401?“, „Wo ist das Auto?“, „Ist
- *    83 Grad normal?“), carries no other order (send, call, navigate, drive, play, search, buy, repair …) and names
- *    no other device or subject (Handy, Fernseher, Wetter, Verkehr, Musik, Dokument, Android Auto, Autoradio, Akku,
- *    Reifen …) – those belong to the neighbouring lanes, to the model, or are not readable over OBD.
+ *    83 Grad normal?“, „Wie liest man die Fehler aus?“), carries no other order (send, call, navigate, drive, play,
+ *    search, buy, repair …) and names no other device or subject (Handy, Fernseher, Wetter, Verkehr, Musik, Dokument,
+ *    Android Auto, Autoradio, Akku, Reifen …) – those belong to the neighbouring lanes, to the model, or are not
+ *    readable over OBD.
  */
 internal object CarWishes {
     const val MAX_CHARS = 140
@@ -77,12 +78,15 @@ internal object CarWishes {
         "bremsen|bremsbelaege|oelstand|oelwechsel|service|inspektion|wartung|pickerl|tuev|begutachtung|licht|lichter|" +
         "tuer|tueren|kofferraum|klima|klimaanlage|standort|parkplatz|geparkt)\\b")
 
-    /** Knowledge, advice or rules – not a read of this car. */
+    /**
+     * Knowledge, advice or rules – not a read of this car. How-to questions too: „Kann man die Fehler auslesen?“,
+     * „Wie lese ich die Fehler aus?“, „Wie oft soll ich …?“ ask for knowledge, „Kannst du …?“ asks Continuum to read.
+     */
     private val KNOWLEDGE = Regex("^(?:was (?:ist|sind) (?:ein|eine|einen)\\b|was sind\\b|was (?:bedeutet|bedeuten|heisst|" +
         "macht man|tut man)\\b|wie funktionier|erklaer|warum\\b|wieso\\b|weshalb\\b|wo\\b|wann\\b|woher\\b|wohin\\b|" +
-        "soll ich\\b|sollte ich\\b|welches auto\\b|welchen wagen\\b)|\\b(?:bedeutet|bedeutung|erklaer\\w*|funktioniert|" +
-        "funktionieren|kostet|kosten|teuer|kaufen|kauf|verkaufen|normal|normale|normaler|normalerweise|sollte|ideal|" +
-        "optimal|empfohlen\\w*|darf|duerfen|muss|muessen|gefaehrlich|schlimm)\\b")
+        "soll ich\\b|sollte ich\\b|welches auto\\b|welchen wagen\\b|wie \\w+ ich\\b)|\\b(?:bedeutet|bedeutung|erklaer\\w*|" +
+        "funktioniert|funktionieren|kostet|kosten|teuer|kaufen|kauf|verkaufen|normal|normale|normaler|normalerweise|" +
+        "sollte|ideal|optimal|empfohlen\\w*|darf|duerfen|muss|muessen|gefaehrlich|schlimm|man|wie oft)\\b")
 
     /** Any other order in the sentence: it belongs to another lane, or is something this lane cannot do. */
     private val OTHER_ORDER = Regex("\\b(?:schreib\\w*|schick\\w*|send\\w*|teil|teile|teilen|mail\\w*|ruf|rufe|rufen|" +
