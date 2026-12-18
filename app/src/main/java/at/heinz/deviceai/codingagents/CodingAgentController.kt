@@ -5,6 +5,8 @@ import at.heinz.deviceai.localmodel.OwnerSecret
 import at.heinz.deviceai.localmodel.SecretStore
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executor
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 
 /** What the controller needs from the screen it reports to. Every method is called on the owner's UI thread. */
 interface CodingAgentHost {
@@ -23,6 +25,13 @@ interface CodingAgentHost {
     fun openPanel()
     /** No other work is running in front, so a bare „Stopp“ can only mean the coding agent. */
     fun idle(): Boolean
+
+    /**
+     * Runs the coding workshop's [job] with the app's on-device model on a worker thread and calls [done] exactly once,
+     * from any thread. A host without an on-device model says so at once; it never hands the job to a cloud model.
+     */
+    fun planOnDevice(job: CodingAgentPlanJob, done: (CodingAgentPlanEnd) -> Unit) =
+        done(CodingAgentPlanEnd.NotRun(CodingAgentTexts.PLAN_NO_SCREEN))
 }
 
 /** Delayed work (the run-time limit). Returns the cancellation. */
@@ -57,11 +66,17 @@ class CodingAgentController(
     private val timer: CodingAgentTimer = CodingAgentTimer { _, _ -> {} },
     private val pause: (Long) -> Unit = { Thread.sleep(it) },
     /** Ordinary progress is written to the stored run at most this often; a changed status always at once. */
-    private val persistIntervalMillis: Long = PERSIST_INTERVAL_MILLIS
+    private val persistIntervalMillis: Long = PERSIST_INTERVAL_MILLIS,
+    /**
+     * The app's coding workshop: language experts, work split, measured style and the on-device plan, prepared before
+     * the owner is asked. Null: the order goes out as the owner said it, with nothing added.
+     */
+    private val workshop: CodingAgentWorkshop? = null
 ) {
     private sealed interface Pending {
         val atMillis: Long
-        class Confirm(val run: CodingAgentRun, val onlyAllowed: Boolean, override val atMillis: Long) : Pending
+        /** [view]: the Werkstatt page's state for this order; kept in memory only, like the question itself. */
+        class Confirm(val run: CodingAgentRun, val onlyAllowed: Boolean, override val atMillis: Long, val view: String? = null) : Pending
         class AskRepository(val kind: CodingAgentTaskKind, val task: String, val candidates: List<String>,
                             override val atMillis: Long) : Pending
     }
@@ -82,10 +97,20 @@ class CodingAgentController(
         @Volatile var lastStep: String? = null
     }
 
+    /** An order between the owner's sentence and the confirmation: GitHub reads, the workshop, the on-device plan. */
+    private class Preparation(val kind: CodingAgentTaskKind, val repository: String, val task: String, val budgetCents: Int,
+                              val onlyAllowed: Boolean, val settings: CodingAgentSettings) {
+        /** The owner said „Stopp“: nothing is asked and nothing is started for this order. */
+        @Volatile var cancelled = false
+        @Volatile var job: CodingAgentPlanJob? = null
+        val finished = AtomicBoolean()
+    }
+
     @Volatile var host: CodingAgentHost? = null
         private set
     @Volatile private var pending: Pending? = null
     @Volatile private var preparing = false
+    @Volatile private var preparation: Preparation? = null
     @Volatile private var token: OwnerSecret? = null
     @Volatile private var tokenLoaded = false
     @Volatile private var lastQuietReconnect = Long.MIN_VALUE / 2
@@ -101,6 +126,12 @@ class CodingAgentController(
     fun tokenPresent(): Boolean = loadedToken() != null
     /** The order that waits for the owner's „Ja“, as text; null when none waits. */
     fun pendingConfirmation(): String? = (livePending() as? Pending.Confirm)?.let { CodingAgentTexts.confirmation(it.run, it.onlyAllowed) }
+
+    /** The Werkstatt page's state (JSON) for the order that waits for the owner's „Ja“; null when there is none. */
+    fun pendingWorkshopView(): String? = (livePending() as? Pending.Confirm)?.view
+
+    /** An order is being prepared (GitHub, workshop, on-device plan); the confirmation follows. */
+    fun preparing(): Boolean = preparing
 
     fun statusText(): String = CodingAgentTexts.status(settings, resources, account.apiKey() != null, account.consentGiven(),
         tokenPresent()) + "\n" + CodingAgentTexts.monthly(account.monthSpentCents(), reservedCents(), account.monthlyLimitCents())
@@ -397,7 +428,8 @@ class CodingAgentController(
             if (word in ALLOW_WORDS) return true.also { decide(run.id, run.approvals.first().eventId, allow = true) }
             if (word in DENY_WORDS) return true.also { decide(run.id, run.approvals.first().eventId, allow = false) }
         }
-        if (word in STOP_WORDS && store.runs().any { it.active } && host?.idle() == true) return true.also { stop() }
+        if (word in STOP_WORDS && (store.runs().any { it.active } || preparation != null) && host?.idle() == true)
+            return true.also { stop() }
         return false
     }
 
@@ -419,34 +451,113 @@ class CodingAgentController(
         }
     }
 
-    /** Reads the default branch and its head from GitHub (the first thing that leaves the device), then asks. */
+    /**
+     * Reads the default branch and its head from GitHub (the first thing that leaves the device), lets the coding
+     * workshop study the order on that commit and – when the order allows a plan – plan it with the on-device model,
+     * then asks. Nothing of this starts a run or reaches Anthropic.
+     */
     private fun prepare(kind: CodingAgentTaskKind, repository: String, task: String, budgetCents: Int, onlyAllowed: Boolean) {
         refusal(repository, budgetCents)?.let { return say(it.message) }
         val secret = loadedToken() ?: return
-        val settings = store.settings
+        val prep = Preparation(kind, repository, task, budgetCents, onlyAllowed, store.settings)
+        preparation = prep
         preparing = true
+        changed()
         activity("CODING-AGENT · lese Standardzweig von $repository bei GitHub")
         background.execute {
-            val result = runCatching {
+            val read = runCatching {
                 val facts = github.repository(repository, secret)
                 if (facts.archived || !facts.canPush) throw CodingAgentException(CodingAgentFailure.GITHUB_READ_ONLY)
                 facts.defaultBranch to github.branchHead(repository, facts.defaultBranch, secret)
             }
-            preparing = false
-            result.onSuccess { (branch, head) ->
-                val id = newId()
-                val run = CodingAgentRun(id = id, kind = kind, repository = repository, baseBranch = branch, baseSha = head,
-                    workBranch = CodingAgentRun.BRANCH_PREFIX + id, task = task, budgetCents = budgetCents,
-                    maxRunMinutes = settings.maxRunMinutes, model = settings.model, createdAtMillis = clock())
-                pending = Pending.Confirm(run, onlyAllowed, clock())
-                say(CodingAgentTexts.confirmation(run, onlyAllowed))
-                changed()
-            }.onFailure { failure ->
-                say(CodingAgentTexts.NOT_STARTED + " " + CodingAgentFailure.message((failure as? CodingAgentException)?.code
-                    ?: CodingAgentFailure.GITHUB_UNEXPECTED))
-                changed()
+            val (branch, head) = read.getOrElse { failure ->
+                return@execute finish(prep, failure = (failure as? CodingAgentException)?.code ?: CodingAgentFailure.GITHUB_UNEXPECTED)
+            }
+            val study = if (head == null || prep.cancelled) null else study(prep, head, secret)
+            val job = study?.plan
+            if (head == null || study == null || job == null || prep.cancelled)
+                return@execute finish(prep, branch, head, study?.let { conclude(it, null) })
+            planOnDevice(prep, branch, head, study, job)
+        }
+    }
+
+    /** The workshop's study of the order on [head]: read-only, with the owner's token, only from GitHub. */
+    private fun study(prep: Preparation, head: String, secret: OwnerSecret): CodingAgentStudy? {
+        val shop = workshop ?: return null
+        activity("CODING-WERKSTATT · lese Dateiliste und Dateianfänge von ${prep.repository} (nur lesen)")
+        val reader = object : CodingAgentRepositoryReader {
+            override fun files(): CodingAgentRepositoryFiles? =
+                if (prep.cancelled) null else runCatching { github.tree(prep.repository, head, secret) }.getOrNull()
+            override fun head(path: String, maxBytes: Int): String? =
+                if (prep.cancelled) null else runCatching { github.fileHead(prep.repository, head, path, secret, maxBytes) }.getOrNull()
+        }
+        return try {
+            shop.study(prep.task, prep.repository, head, reader)
+        } catch (failure: Throwable) {
+            FAILED_STUDY
+        }
+    }
+
+    private fun conclude(study: CodingAgentStudy, end: CodingAgentPlanEnd?): CodingAgentWorkshopResult =
+        try { study.conclude(end) } catch (failure: Throwable) { FAILED_STUDY.conclude(null) }
+
+    /**
+     * The plan runs on the device, through the screen, while the order waits. It ends with the model's last round, the
+     * owner's „Stopp“ or the time limit – whichever comes first is the one that counts.
+     */
+    private fun planOnDevice(prep: Preparation, branch: String, head: String, study: CodingAgentStudy, job: CodingAgentPlanJob) {
+        prep.job = job
+        val answered = AtomicBoolean()
+        val cancelTimer = AtomicReference<() -> Unit>({})
+        val done: (CodingAgentPlanEnd) -> Unit = { end ->
+            if (answered.compareAndSet(false, true)) {
+                cancelTimer.get().invoke()
+                // Off the caller's thread: the host may answer on its UI thread, and concluding measures and composes.
+                background.execute {
+                    if (end === CodingAgentPlanEnd.Stopped) prep.cancelled = true
+                    finish(prep, branch, head, conclude(study, end))
+                }
             }
         }
+        cancelTimer.set(timer.after(PLAN_TIME_LIMIT_MILLIS) {
+            job.cancel()
+            done(CodingAgentPlanEnd.NotRun(CodingAgentTexts.PLAN_TIME_LIMIT))
+        })
+        val current = host ?: return done(CodingAgentPlanEnd.NotRun(CodingAgentTexts.PLAN_NO_SCREEN))
+        activity("CODING-WERKSTATT · plant den Auftrag mit dem Modell auf dem Gerät (höchstens drei Runden; „Stopp“ bricht ab)")
+        current.post { current.planOnDevice(job, done) }
+    }
+
+    /** Ends a preparation once: with the question to the owner, with the reason nothing is asked, or as stopped. */
+    private fun finish(prep: Preparation, branch: String? = null, head: String? = null, result: CodingAgentWorkshopResult? = null,
+                       failure: String? = null) {
+        if (!prep.finished.compareAndSet(false, true)) return
+        if (preparation === prep) preparation = null
+        preparing = false
+        when {
+            prep.cancelled -> say(CodingAgentTexts.PREPARATION_STOPPED)
+            failure != null || branch == null -> say(CodingAgentTexts.NOT_STARTED + " " +
+                CodingAgentFailure.message(failure ?: CodingAgentFailure.GITHUB_UNEXPECTED))
+            else -> {
+                val id = newId()
+                val run = CodingAgentRun(id = id, kind = prep.kind, repository = prep.repository, baseBranch = branch, baseSha = head,
+                    workBranch = CodingAgentRun.BRANCH_PREFIX + id, task = prep.task, budgetCents = prep.budgetCents,
+                    maxRunMinutes = prep.settings.maxRunMinutes, model = prep.settings.model, createdAtMillis = clock(),
+                    // The redactor as the second wall here too; a section it would lengthen is left out whole.
+                    workshopBrief = result?.brief?.let(redactor::clean)?.takeIf { it.length <= CodingAgentWorkshop.MAX_BRIEF_CHARS },
+                    workshopSummary = result?.summary?.let(redactor::clean))
+                pending = Pending.Confirm(run, prep.onlyAllowed, clock(), result?.view)
+                say(CodingAgentTexts.confirmation(run, prep.onlyAllowed))
+            }
+        }
+        changed()
+    }
+
+    /** „Stopp“ while an order is being prepared: the plan job ends at its next checkpoint, nothing is asked or started. */
+    private fun stopPreparation(prep: Preparation) {
+        prep.cancelled = true
+        prep.job?.cancel()
+        activity("CODING-WERKSTATT · Vorbereitung wird abgebrochen")
     }
 
     fun decline() {
@@ -643,6 +754,9 @@ class CodingAgentController(
 
     /** „Stopp“: the documented interrupt. The report follows when the session has really come to rest. */
     fun stop(runId: String? = null, cause: CodingAgentStopCause = CodingAgentStopCause.OWNER) {
+        // An order still being prepared (no run exists yet): its preparation ends, the owner is told when it has.
+        if (runId == null && cause == CodingAgentStopCause.OWNER && store.runs().none { it.active })
+            preparation?.let { return stopPreparation(it) }
         val run = (if (runId != null) store.run(runId) else store.runs().firstOrNull { it.active })
             ?: return say(CodingAgentTexts.NOTHING_RUNNING)
         if (!run.active) return if (cause == CodingAgentStopCause.OWNER) say(CodingAgentTexts.NOTHING_RUNNING) else Unit
@@ -895,6 +1009,14 @@ class CodingAgentController(
         const val SETTLE_PAUSE_MILLIS = 300L
         const val CONFIRMATION_VALID_MILLIS = 5 * 60_000L
         const val QUIET_RECONNECT_GAP_MILLIS = 60_000L
+        /** Three rounds of at most a minute each on the device, plus the wait for the model. */
+        const val PLAN_TIME_LIMIT_MILLIS = 4 * 60_000L
+
+        /** A workshop that failed adds nothing and says so; the order itself is unaffected. */
+        private val FAILED_STUDY = object : CodingAgentStudy {
+            override val plan: CodingAgentPlanJob? = null
+            override fun conclude(planEnd: CodingAgentPlanEnd?) = CodingAgentWorkshopResult(null, CodingAgentTexts.WORKSHOP_FAILED, null)
+        }
         const val STEP_SETUP = "agent-setup"
         const val STEP_WORK = "agent-work"
         const val STEP_APPROVAL = "agent-approval"

@@ -22,10 +22,14 @@ object CodingAgentTexts {
         "gewählte Repository. Nach Anthropics Beschreibung bekommt das Modell es nicht zu sehen und es liegt nicht in der " +
         "Sandbox; es wird erst beim Zugriff auf GitHub eingesetzt,\n" +
         "• der Inhalt des gewählten Repositories (Anthropic holt ihn mit dem Token von GitHub),\n" +
-        "• die festen Regeln der App für den Agenten.\n" +
+        "• die festen Regeln der App für den Agenten,\n" +
+        "• getrennt von deinem Wortlaut die Hinweise der Werkstatt der App: Dateinamen deines Auftrags nach Sprachen, " +
+        "Regeln der Sprach-Experten, der gemessene Stil als Regeln ohne Quelltext und ein geprüfter Plan.\n" +
         "Nicht gesendet werden: dein Gedächtnis, deine Chats, Dateien vom Telefon, Bildschirminhalte.\n\n" +
         "Was an GitHub geht (api.github.com): Die App fragt mit deinem Token den Standardzweig ab und prüft am Ende selbst, " +
-        "welcher Zweig und welcher Pull Request wirklich existieren.\n\n" +
+        "welcher Zweig und welcher Pull Request wirklich existieren. Für die Werkstatt liest sie vor deinem Ja außerdem " +
+        "die Dateiliste des Ausgangsstands und den Anfang einiger Dateien – nur lesen, nie geschützte Dateien wie " +
+        "Schlüssel oder Secrets. Den Plan dazu erstellt das Modell auf deinem Gerät.\n\n" +
         "Speicherung: Der Verlauf jedes Laufs (Auftrag, Schritte, Ausgaben) bleibt bei Anthropic gespeichert, bis du ihn " +
         "löschst. Das geht in der Liste der Läufe für jeden Lauf einzeln.\n\n" +
         "Kosten: Jeder Lauf verbraucht Guthaben deines Anthropic-API-Kontos – Token des Modells und Laufzeit der Sitzung. " +
@@ -130,9 +134,24 @@ object CodingAgentTexts {
             .append(", öffnet einen Entwurfs-PR und führt nichts zusammen.")
         if (run.kind == CodingAgentTaskKind.SECURITY)
             append(" Geprüft wird nur der Code dieses Repositories – kein fremder Host, kein laufendes System.")
-        append("\nAn Anthropic gehen dafür: dieser Auftrag, dein GitHub-Token als Zugang und der Inhalt des Repositories.")
+        run.workshopSummary?.let { append("\nWerkstatt: ").append(it) }
+        append("\nAn Anthropic gehen dafür: dieser Auftrag")
+        if (run.workshopBrief != null) append(", getrennt von deinem Wortlaut die Hinweise der Werkstatt")
+        append(", dein GitHub-Token als Zugang und der Inhalt des Repositories.")
         append("\nStarten? Antworte „Ja“. Alles andere startet nichts.")
     }
+
+    // ── Coding workshop before the confirmation ─────────────────────────────────────────────────────────────────
+
+    const val PREPARING = "Der Auftrag wird vorbereitet: Ausgangsstand bei GitHub lesen (nur lesen), Werkstatt, Plan mit dem " +
+        "Modell auf dem Gerät. Danach fragt die App, ob sie starten soll; bis dahin geht nichts an Anthropic."
+    const val WORKSHOP_FAILED = "nichts hinzugefügt – die Werkstatt ist bei diesem Auftrag ausgefallen."
+    const val PREPARATION_STOPPED = "Vorbereitung abgebrochen. Es wurde nichts gestartet und nichts an Anthropic gesendet."
+    const val PLAN_NO_SCREEN = "Plan nicht erstellt: Kein Fenster der App führt gerade das Modell auf dem Gerät."
+    const val PLAN_CLOUD_BRAIN = "Plan nicht erstellt: Als Gehirn ist Claude gewählt; die Werkstatt plant nur mit dem Modell auf dem Gerät."
+    const val PLAN_NO_MODEL = "Plan nicht erstellt: Auf dem Gerät ist kein Modell geladen."
+    const val PLAN_BUSY = "Plan nicht erstellt: Das Modell auf dem Gerät arbeitet gerade an etwas anderem."
+    const val PLAN_TIME_LIMIT = "Plan nicht fertig: Die Zeitgrenze von 4 Minuten für die Planung auf dem Gerät ist erreicht."
 
     fun approval(run: CodingAgentRun, approval: CodingAgentApproval): String =
         "Der Coding-Agent (${run.repository}) wartet auf deine Freigabe: ${approval.summary}\n" +

@@ -157,7 +157,14 @@ data class CodingAgentRun(
     /** The session's final usage was read from the session object and is in the monthly counter. */
     val settled: Boolean = false,
     /** The owner has been told how this run ended. */
-    val reported: Boolean = false
+    val reported: Boolean = false,
+    /**
+     * The coding workshop's section for the order (experts, work split, measured style, checked plan): never the
+     * owner's words, at most [CodingAgentWorkshop.MAX_BRIEF_CHARS]; null when the workshop added nothing.
+     */
+    val workshopBrief: String? = null,
+    /** What the workshop did for this order, as the confirmation said it. */
+    val workshopSummary: String? = null
 ) {
     val active: Boolean get() = !status.final
 
@@ -176,6 +183,7 @@ data class CodingAgentRun(
         .put("approvals", JSONArray(approvals.map { JSONObject().put("eventId", it.eventId).put("tool", it.tool).put("summary", it.summary) }))
         .put("ruleNotes", JSONArray(ruleNotes)).putOpt("facts", facts?.let(::factsJson)).put("historyDeleted", historyDeleted)
         .put("settled", settled).put("reported", reported)
+        .putOpt("workshopBrief", workshopBrief).putOpt("workshopSummary", workshopSummary)
 
     companion object {
         const val MAX_PROGRESS_LINES = 40
@@ -223,7 +231,10 @@ data class CodingAgentRun(
                 }.orEmpty(),
                 ruleNotes = strings(json.optJSONArray("ruleNotes")), facts = json.optJSONObject("facts")?.let(::facts),
                 historyDeleted = json.optBoolean("historyDeleted"), settled = json.optBoolean("settled"),
-                reported = json.optBoolean("reported"))
+                reported = json.optBoolean("reported"),
+                // An over-long stored section is dropped whole, never cut: it would no longer be what was confirmed.
+                workshopBrief = json.text("workshopBrief")?.takeIf { it.length in 1..CodingAgentWorkshop.MAX_BRIEF_CHARS },
+                workshopSummary = json.text("workshopSummary"))
         }.getOrNull()
     }
 }

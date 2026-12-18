@@ -62,6 +62,19 @@ internal class FakeGitHub : CodingAgentGitHub {
         call("compare:$repository", token)
         return comparison
     }
+
+    /** `repository@sha` to the file list of that commit (the coding workshop's reads). */
+    val trees = ConcurrentHashMap<String, CodingAgentRepositoryFiles>()
+    /** `repository@sha:path` to the beginning of that file. */
+    val files = ConcurrentHashMap<String, String>()
+    override fun tree(repository: String, sha: String, token: OwnerSecret): CodingAgentRepositoryFiles? {
+        call("tree:$repository@$sha", token)
+        return trees["$repository@$sha"]
+    }
+    override fun fileHead(repository: String, sha: String, path: String, token: OwnerSecret, maxBytes: Int): String? {
+        call("file:$path", token)
+        return files["$repository@$sha:$path"]
+    }
 }
 
 /**
@@ -208,7 +221,13 @@ internal class RecordingHost : CodingAgentHost {
     val panels = AtomicInteger()
     val changes = AtomicInteger()
     @Volatile var idleNow = true
+    /** Stands in for the Activity's on-device planning; null: like a screen without a model, it says so at once. */
+    @Volatile var planner: ((CodingAgentPlanJob, (CodingAgentPlanEnd) -> Unit) -> Unit)? = null
     override fun post(action: () -> Unit) = action()
+    override fun planOnDevice(job: CodingAgentPlanJob, done: (CodingAgentPlanEnd) -> Unit) {
+        val run = planner ?: return done(CodingAgentPlanEnd.NotRun(CodingAgentTexts.PLAN_NO_SCREEN))
+        run(job, done)
+    }
     override fun say(text: String) { said += text }
     override fun activity(line: String) { activities += line }
     override fun runStarted(runId: String, title: String) { started += title }
@@ -238,7 +257,7 @@ internal class MemorySecrets : SecretStorage {
 
 /** A controller with scripted boundaries. [background] runs work at once on the calling thread unless replaced. */
 internal class Rig(background: Executor = Executor { it.run() }, val storage: InMemoryCodingAgentStorage = InMemoryCodingAgentStorage(),
-                   val secrets: MemorySecrets = MemorySecrets()) {
+                   val secrets: MemorySecrets = MemorySecrets(), workshop: CodingAgentWorkshop? = null) {
     val account = FakeAccount()
     val cloud = FakeCloud()
     val github = FakeGitHub()
@@ -252,7 +271,7 @@ internal class Rig(background: Executor = Executor { it.run() }, val storage: In
     val controller = CodingAgentController(store, tokenStore, account, { cloud }, github, background, clock = { now },
         newId = { "run%04d".format(ids.incrementAndGet()) },
         timer = CodingAgentTimer { millis, action -> timers += millis to action; { } }, pause = { pauses += it },
-        persistIntervalMillis = 0L)
+        persistIntervalMillis = 0L, workshop = workshop)
 
     /** Everything the owner flow needs: both consents, the token, one allowed repository, a screen. */
     fun ready(vararg repositories: String = arrayOf("Ullmann27/device-ai")): Rig {
