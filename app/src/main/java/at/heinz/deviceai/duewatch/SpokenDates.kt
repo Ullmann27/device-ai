@@ -332,6 +332,64 @@ internal object SpokenDates {
         }
     }
 
+    /**
+     * A day expression as a pattern fragment for other recognisers („bis Freitag“, „bis 15. Jänner“, „bis Ende Jänner“),
+     * umlauts already written for both spellings; to be used inside a case-insensitive pattern.
+     */
+    val DAY_EXPRESSION: String = de("(?:(?:nächsten|kommenden|diesen|am)\\s+)?(?:" + WEEKDAYS.keys.joinToString("|") + ")" +
+        "|übermorgen|morgen|heute|\\d{1,2}\\.\\s?\\d{1,2}\\.(?:\\d{2,4})?" +
+        "|(?:\\d{1,2}\\.?|\\p{L}+(?:te|ten|ter|tem|ste|sten|ster|stem))\\s+(?:" + MONTHS.keys.joinToString("|") + ")(?:\\s+\\d{4})?" +
+        "|ende\\s+(?:" + MONTHS.keys.joinToString("|") + ")|ende des monats|monatsende|in\\s+\\S+\\s+(?:tagen|wochen|monaten)|nächste\\s+woche")
+
+    /** true when [text] names a calendar date (written or spoken with its month). */
+    fun containsDate(text: String): Boolean = ISO.containsMatchIn(text) || NUMERIC.containsMatchIn(text) ||
+        NAMED.findAll(text).any { dayNumber(it.groupValues[1]) != null && month(it.groupValues[2]) != null }
+
+    /** true when [text] names a day in any form this reader knows. */
+    fun containsDay(text: String): Boolean = containsDate(text) || WEEKDAY.containsMatchIn(text) ||
+        SPAN.findAll(text).any { cardinal(it.groupValues[1], article = true) != null } || END_OF_MONTH.containsMatchIn(text) ||
+        MONTH_END.containsMatchIn(text) || NEXT_WEEK.containsMatchIn(text) || VAGUE_MONTH.containsMatchIn(text) ||
+        run {
+            val morning = MORNING.findAll(text).map { it.range.last }.toSet()
+            RELATIVE.findAll(text).any { !(canonical(it.groupValues[1]) == "morgen" && it.range.last in morning) }
+        }
+
+    /** true when [text] names a day or a time. */
+    fun containsTime(text: String): Boolean = containsDay(text) || time(text) != TimeRead.None
+
+    private val RECURRENCE = Regex(de("""(?iu)(?<![\p{L}])(?:jeden|jede|jedes)\s+\p{L}+|(?<![\p{L}])(?:täglich|wöchentlich|monatlich|jährlich|stündlich)(?![\p{L}])|(?<![\p{L}])alle\s+(?:\d+|\p{L}+)\s+(?:minuten|stunden|tage|wochen|monate)(?![\p{L}])"""))
+    private val DATE_WITH_PREPOSITION = Regex(de("""(?iu)(?:(?<![\p{L}])(?:am|bis|zum|ab|vom|den|dem|spätestens)\s+)?(?:""" +
+        ISO.pattern + "|" + NUMERIC.pattern + "|" + NAMED.pattern.removePrefix("(?iu)") + ")"))
+    private val RELATIVE_WITH_PREPOSITION = Regex(de("""(?iu)(?:(?<![\p{L}])(?:bis|ab|spätestens)\s+)?(?<![\p{L}])(übermorgen|vorgestern|gestern|heute|morgen)(?![\p{L}])"""))
+    private val SPAN_WITH_PREPOSITION = Regex(de("""(?iu)(?:(?<![\p{L}])(?:bis|spätestens)\s+)?""") + SPAN.pattern.removePrefix("(?iu)"))
+    private val END_WITH_PREPOSITION = Regex(de("""(?iu)(?:(?<![\p{L}])(?:bis|spätestens|zum)\s+)?""") + END_OF_MONTH.pattern.removePrefix("(?iu)"))
+
+    /** [text] without its day, time and recurrence words – what remains is what the owner wants to be reminded of. */
+    fun withoutTimes(text: String): String {
+        var t = RECURRENCE.replace(text, " ")
+        t = MORNING.replace(t, " ")
+        for (rx in listOf(DATE_WITH_PREPOSITION, END_WITH_PREPOSITION, MONTH_END, SPAN_WITH_PREPOSITION, NEXT_WEEK, VAGUE_MONTH,
+                HALF, QUARTER, CLOCK, DAYTIME_WITHOUT_HOUR, EVENING, EARLY, NOON)) t = rx.replace(t, " ")
+        // „um neun Uhr an den Anruf“: the word after „Uhr“ stays when it is no minute.
+        t = CLOCK_WORD.replace(t) { m ->
+            when {
+                cardinal(m.groupValues[1]) == null -> m.value
+                m.groups[2] != null && cardinal(m.groupValues[2]) == null -> " " + m.groupValues[2]
+                else -> " "
+            }
+        }
+        t = WEEKDAY.replace(t, " ")
+        t = RELATIVE_WITH_PREPOSITION.replace(t, " ")
+        return t.replace(Regex("\\s+"), " ").replace(Regex("\\s+,"), ",").trim()
+    }
+
+    /** The weekday of „jeden Montag“, or null. */
+    fun weekdayAfterEvery(text: String): DayOfWeek? {
+        val m = Regex(de("""(?iu)(?<![\p{L}])(?:jeden|immer am)\s+(""" + WEEKDAYS.keys.joinToString("|") + """)(?![\p{L}])""")).find(text)
+            ?: return null
+        return WEEKDAYS[canonical(m.groupValues[1])] ?: WEEKDAYS[m.groupValues[1].lowercase(Locale.GERMAN)]
+    }
+
     /** „Montag, 4. Jänner“ – the year only when the day is more than half a year away. [article]: „Montag, der 4. Jänner“. */
     fun spoken(date: LocalDate, today: LocalDate, article: Boolean = false): String {
         val far = kotlin.math.abs(ChronoUnit.DAYS.between(today, date)) > 183
