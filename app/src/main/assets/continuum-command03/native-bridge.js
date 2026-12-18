@@ -1148,7 +1148,9 @@
     screen.hidden=!fresh;
     if(computerOpen()) {
       workspace.classList.remove('native-document-active','native-work-active');
-      if(fresh && displayedFrame.image.parentElement!==screen)screen.prepend(displayedFrame.image);
+      // While the room covers the page the picture lies in its computer window; the same visibility rules apply there.
+      const place=window.ContinuumHolo?.computerHost?.() || screen;
+      if(fresh && displayedFrame.image.parentElement!==place)place.prepend(displayedFrame.image);
     }
     renderMarker(screen,fresh?displayedFrame:null,work);
     renderActionLog(panel.querySelector('.native-computer-work'),work);
@@ -1234,6 +1236,14 @@
   function coverComputer() {
     computerVisible=false;clearComputerFrames();renderComputer();renderFiles();
   }
+  /** The room (holo-deck.js) opened, closed or changed its large screen: the shown picture goes where it is seen. */
+  function placeComputerImage() {
+    if(!displayedFrame || !computerOpen())return;
+    const place=window.ContinuumHolo?.computerHost?.() || $('#native-computer-panel .native-computer-screen');
+    if(place && displayedFrame.image.parentElement!==place)place.prepend(displayedFrame.image);
+    scheduleVisibilityCheck();
+  }
+  const inHolo=frame=>typeof frame?.image.closest==='function' && !!frame.image.closest('#holo-deck');
   function currentDecodedFrame(frame) {
     return frame===displayedFrame && currentComputer?.active===true &&
       frame.data.sessionId===session && frame.data.generation===computerGate.generation &&
@@ -1277,15 +1287,20 @@
         }));
       }));
     };
+    // In the room's computer window the picture does not take part in the workspace flight; it waits only for that
+    // window's own short entrance, then is checked like any other picture.
+    const entrance=inHolo(frame)?window.ContinuumHolo?.settling?.():null;
+    if(entrance) {entrance.then(()=>{frame.paintQueued=false;queueFrameAcknowledgement(frame);});return;}
     const motion=window.ContinuumWorkspaceMotion;
-    if(motion?.isAnimating())motion.whenSettled().then(afterMotion);
+    if(!inHolo(frame) && motion?.isAnimating())motion.whenSettled().then(afterMotion);
     else afterMotion();
   }
   function checkComputerVisibility() {
     visibilityCheck=0;
     if(!displayedFrame)return;
     if(!visibleFrame(displayedFrame)) {
-      if(displayedFrame.acknowledged || !window.ContinuumWorkspaceMotion?.isAnimating())invalidateFrame(displayedFrame);
+      const moving=inHolo(displayedFrame)?!!window.ContinuumHolo?.settling?.():window.ContinuumWorkspaceMotion?.isAnimating();
+      if(displayedFrame.acknowledged || !moving)invalidateFrame(displayedFrame);
     } else queueFrameAcknowledgement(displayedFrame);
   }
   function scheduleVisibilityCheck() {
@@ -1375,7 +1390,7 @@
       if(currentComputer)currentComputer.shown=true;
       image.onload=null;image.onerror=null;renderComputer();queueFrameAcknowledgement(frame);
       // Once per appearing image; a continuous stream does not hold the avatar's eyes.
-      if(appeared)lookAt($('#native-computer-panel'));
+      if(appeared)lookAt(window.ContinuumHolo?.computerHost?.() || $('#native-computer-panel'));
     };
     image.onerror=()=>failed('Das Gerätebild konnte nicht dargestellt werden.');
     if(typeof image.decode!=='function')image.onload=decoded;
@@ -2725,7 +2740,7 @@
     code.addEventListener('load',()=>{
       // The cinema screen's place is reported with the page's own scope; Android ignores it for any other view.
       window.ContinuumHolo?.mount({send:(kind,value)=>send(kind,value),
-        screen:value=>{if(validScope(scope()))send('holo-screen',value);}});
+        screen:value=>{if(validScope(scope()))send('holo-screen',value);},placeComputer:placeComputerImage});
       if(snapshot)renderHolo(snapshot);
     });
     document.head.append(sheet,sceneSheet,sceneCode,code);
