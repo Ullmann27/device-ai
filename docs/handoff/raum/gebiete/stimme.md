@@ -805,3 +805,100 @@ hinzugefügt.
 - Kommt ein neuer Halt für das klassische Stoppwort hinzu, gehört er auch in `DialogHostAdapter.haltJobs` (eine
   Stelle). Der Computer-Halt aus 083 läuft schon mit, weil „Stopp“ während der Arbeit `cancelLocalRequest`
   aufruft.
+
+### Gegenpruefung
+
+Prüfer `pruefung-stimme`, 18.12.2026. Stand vorher `11af0eb4`, nachher **`779ded25`** (gepusht auf denselben Zweig,
+kein Force, PR #909; Commits `d314d03e` Behebung, `779ded25` Gegenbeispiele). Geändert: in `AgentActivity.kt` nur der
+Gesprächs-Kleber (`DialogHostAdapter.haltJobs`/`endConversation`, Schalter `flowOff` der Einstellungen, drei neue private
+Helfer; +44/−4) und zwei neue Testdateien. Keine Bühnendatei, keine ToolRegistry, keine Registry-Zeile, keine
+Berechtigung, keine Bibliothek, keine Signatur.
+
+**Angeschlossen – Kette selbst verfolgt:** Mikrofon antippen → Gesprächsmodus → `startVoiceInput` startet die Runde mit
+`RoundEvents` und der Denkpause als Satzende-Stille → `applyConversationSpeech` → `DialogConductor.recognized`
+(Denkpause, Steuerworte, Rückfrage) → fertiger Zug über `DialogHostAdapter.handOver` → `deliverConversationSpeech` →
+vorhandener Sendeweg `sendCurrentInput` (Gebiets-Weiche und alle „Soll ich …?“ der Spuren unverändert) → Antwort über
+`speakReply`/`speakNextChunk` (bindet an den Modus, `replySpeechStarted`) → Ende → `replySpeechFinished` +
+`conversationResume` → nächste Runde. Alle Rückrufe laufen auf dem UI-Thread (TTS über `runOnUiThread`, Erkenner auf dem
+Main-Looper, Wecker `dialogTick` über `mainHandler`). Keine Registry-Zeile nötig: Die Gesprächsführung ist keine Spur, sie
+sitzt vor der Weiche. `RECORD_AUDIO` gab es schon, es wird wie bisher zur Laufzeit erfragt. `onPause` setzt den Modus in
+den Hintergrund und schaltet den Dirigenten ab, `onDestroy` beendet alles.
+
+**Bericht des Erbauers – bestätigt:**
+
+- `ERGEBNIS tests=476 failures=0 errors=0 skipped=0`, `gradle rc=0` auf `11af0eb4` (eigener Lauf über `bauen.sh`,
+  dieselben 57 Testquellen, 51 Klassen).
+- Geteilte Dateien wie angegeben: `ContinuousConversationMode.rest()` und `VoiceCommands.resumePhrases` nur
+  hinzugefügt; Diktat unverändert (Satzende-Stille 3 s wie vorher); „klassisch“ geht den alten Weg; Rückfragen nur in
+  der Offline-Gerätestimme mit `maySpeak`-Prüfung, nichts geht ins Netz; kein Eintrag in ToolRegistry, Manifest oder
+  Gradle; der Dirigent übergibt nur an den normalen Sendeweg und erteilt nichts selbst.
+- Erkenner streng (nur ganze kurze Äußerung). Eigene Gegenbeispiele in `SpokenControlCounterExampleTest`: Fragen über
+  Stimme und Gespräch („Warum sprichst du so laut?“, „Ist das schon das Ende?“, „Wie lange soll ich warten?“) sind keine
+  Befehle. „Lauter“, „Pause die Musik“, „Halt an der nächsten Tankstelle“, „Stopp den Timer“ bleiben bei Medien,
+  Zuhause, Auto und Handy. „Weiter so“ ist kein Fortsetzen. Alles grün ohne Änderung am Erkenner. Keine Überschneidung
+  mit den Spuren der Integration gefunden.
+- Keine Absturzpfade gefunden: keine Formatierung mit Locale, Lautstärke und Wirkung in `runCatching`, alle Zeiten
+  begrenzt, Wiedereintritt des Dirigenten über `flushing` begrenzt.
+
+**Widerlegt oder eingeschränkt** (der Text des Erbauers oben bleibt stehen):
+
+- „Arbeitet oder spricht die Antwort gerade, bricht „Stopp“ sie ab.“ Für die **Arbeit** stimmt das nicht. Solange der
+  Modus denkt, läuft keine Erkennerrunde, gesprochenes „Stopp“ wird nicht gehört. `Action.CancelWork` ist in der App
+  unerreichbar (`speechCancelsWork = false`). Abbrechen geht wie bisher über die STOP-Taste. Für die **gesprochene
+  Antwort** stimmt es nur mit „Unterbrechen per Stimme“ (Vorgabe aus) oder nach Antippen; das sagt der Bericht im
+  nächsten Punkt selbst.
+- „Der Computer-Halt aus 083 läuft schon mit, weil „Stopp“ während der Arbeit `cancelLocalRequest` aufruft.“ Das stimmt
+  so nicht. Gesprochenes „Stopp“ erreicht `cancelLocalRequest` nur über einen laufenden Dokumenten-Auftrag
+  (`OwnerDocumentDesk.stop` → `cancelJob`) oder einen laufenden Missionsschritt (`cancelRunning`); nur dann läuft
+  `computerDesk.halt()` mit. Ein eigener Computer-Auftrag hält den Modus beim Denken, dann wird „Stopp“ gar nicht
+  gehört. In der klassischen Führung war es genauso, verschlechtert ist also nichts. Als Zusage taugt der Satz nicht.
+- „„Stopp“ … beendet Nebenaufträge wie das klassische Stoppwort … Das Gespräch bleibt an.“ Das stimmte, aber die Antwort
+  des Nebenauftrags ging verloren (Mangel 1).
+
+**Mängel**
+
+1. **Mittel, behoben** (`d314d03e`). Nach „Stopp“ hört das Gespräch weiter zu; das klassische Stoppwort beendete es.
+   - Die sofortige Antwort eines Nebenauftrags war nicht an den Modus gebunden: „In Ordnung, ich mache nichts davon.“
+     bei vorgeschlagener Auftragsfolge, oder der Bericht einer wartenden Folge. Im Zuhören ignoriert der Modus
+     `assistantSpeechQueued`. Die gleichzeitig angesetzte nächste Runde rief nach 300 ms `voiceEngine.stop()`, die
+     Antwort brach mitten im Satz ab.
+   - Lief ein Dokumenten-Auftrag oder Missionsschritt, beendete `cancelLocalRequest(preserve)` den Sprechbereich samt
+     Dirigent und nahm die angesetzte Runde weg. Das Gespräch stand auf „hört zu“, aber kein Erkenner lief, bis zum
+     Antippen.
+   - Behebung: `haltJobs` fragt die Nebenaufträge wie bisher (`stopDialogSideJobs`). Eine dabei neu begonnene Antwort
+     bindet es über den vorhandenen Korrekturweg (`ownerCorrection` + `assistantSpeechQueued`). Der Dirigent schließt
+     dafür das Mikrofon (`replySpeechStarted`) und öffnet es nach der Lücke wieder.
+   - Ohne Antwort und ohne laufenden Dirigenten setzt `rearmConversationAfterDialogEnded` eine Runde an wie nach einer
+     stillen Runde. Nie über eine laufende Runde, nie im Hintergrund, nie wenn der Modus nicht zuhört.
+   - „Gespräch beenden“ bindet nichts: Das Gespräch endet, die Antwort wird ganz gesprochen.
+2. **Gering, behoben** (`d314d03e`, billig). Wer während einer Rückfrage („Wie bitte?“) oder in der kurzen Lücke nach der
+   eigenen Stimme auf „klassisch“ umschaltete, ließ das Mikrofon zu: Der Dirigent war aus, niemand setzte die Runde an.
+   Jetzt `flowOff = { dialogConductor.end(); rearmConversationAfterDialogEnded() }`. Eine laufende Rückfrage wird dabei
+   abgeschnitten.
+3. **Mittel (Bericht), hier berichtigt:** die zwei widerlegten Sätze oben (Arbeit per „Stopp“ abbrechen,
+   Computer-Halt 083).
+
+**Tests:** `DialogCourseStopAnswerTest` war vor der Behebung rot (`ERGEBNIS tests=3 failures=1 errors=0 skipped=0`,
+`gradle rc=1`), danach grün. Ganze Liste auf `779ded25` (59 Testquellen, 53 Klassen):
+`ERGEBNIS tests=482 failures=0 errors=0 skipped=0`, `gradle rc=0`. `git merge-tree` mit der Integration `0696e7df`
+(enthält `11af0eb4` schon): ohne Konflikt. Den zusammengeführten Baum `13f8afd9` (nur als Baum, kein Merge-Commit)
+habe ich im Notizordner ganz übersetzt und mit derselben Liste geprüft: `ERGEBNIS tests=486 failures=0 errors=0
+skipped=0`, `gradle rc=0`.
+
+**Offen (gering, nicht geändert)**
+
+- Vorgabe „Gesprächsführung an“ (Entscheidung 3). Der Erbauer schlug oben selbst „daneben, bis am Gerät gemessen“ vor;
+  die Vorgabe ist trotzdem an. Damit ändert sich ohne Zutun: „Stopp“ beendet das Gespräch nicht mehr, und das Mikrofon
+  bleibt bis zum Ende des Zuhörfensters offen (Vorgabe 20 s). Erkannt wird nur auf dem Gerät, die Mikrofonanzeige von
+  Android ist sichtbar, der Start-Hinweis sagt es. „Warte“ pausiert nicht mehr. Umstellen ist ein Wert in
+  `DialogCourseAndroid`; das entscheidet der Besitzer.
+- Späte Antworten kommen erst, wenn ein abgebrochener Auftrag wirklich endet: der Bericht einer gestoppten laufenden
+  Folge, „Gestoppt. Ich habe nichts geöffnet.“ Dann läuft meist schon die nächste Runde. Die Antwort steht im Chat,
+  gesprochen wird sie nicht oder nur angeschnitten. So geht es schon vorher jeder ungebundenen Rede beim Zuhören.
+- „Wie bitte?“ kommt auch im reinen Gespräch, wenn der Erkenner einen niedrigen Wert liefert (< 0,45, nicht geeicht).
+  Höchstens zwei Rückfragen in Folge.
+- Wartezeit vermutlich 4–5 s statt 3 s, falls `onEndOfSpeech` spät kommt: Erkenner-Stille (bis 2 s) plus Denkpause
+  (2 s, ohne Satzzeichen +1 s). Am Gerät messen.
+- Nacktes „Stopp“ ohne laufenden Auftrag gibt keine Rückmeldung, nur der Zug wird verworfen.
+- Commit-Schlusszeile: BAUEN.md verlangt „Co-Authored-By: Claude …“ ohne Modellbezeichnung. Der Prüfauftrag gab
+  „Claude Opus 5.5“ vor; ich bin ihm gefolgt, wie der Erbauer. Bitte einheitlich regeln.

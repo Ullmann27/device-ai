@@ -368,3 +368,87 @@ kein Seitenfehler, kein Querüberlauf.
 6. Bei Platzmangel geht der Stil vor dem Plan. Soll ein sauberer Plan Vorrang haben?
 7. Koordinator: Eintrag in `THIRD_PARTY_NOTICES.md` für die zwei Linguist-Muster (MIT). ToolRegistry: kein Eintrag
    nötig, weil kein neues Werkzeug für das Modell.
+
+### Gegenpruefung
+
+Prüfer `pruefung-coding`, 18.12.2026. Stand vorher `a17f8a39`, nachher **`da928b7a`** (gepusht auf denselben Zweig,
+PR #913, kein Force; Commits `aac62fbd`, `a3137fdd`, `d886bd7c`, `da928b7a`). Geändert nur `codingagents/`
+(Erkenner, Controller, Fenster), `coding/CodingWorkshop.kt`, deren Tests und **eine Zeile** in `AgentActivity.kt`
+(`deliverConversationSpeech`, Zweig `Decision.STOP`). Keine ToolRegistry, kein Manifest, kein Gradle, keine Bühnen-
+oder Web-Datei, keine Signatur.
+
+**Angeschlossen: ja.** Kette selbst verfolgt: Satz → `sendCurrentInput` → `interceptCodingAgents` (vor
+`applyOwnerUnderstanding`, den Gebiets-Spuren und dem M8-Router; nur ohne gewählten Bot) → `CodingAgentController.take`
+→ `CodingAgentOrderParser` → `order` (ohne Einrichtung der ehrliche Satz, was fehlt) → `prepare` auf dem
+Hintergrund-Pool (GitHub nur lesend: Repository, Kopf, Dateiliste, höchstens 12 Dateianfänge, nie geschützte Dateien)
+→ Werkstatt → `host.post` → `AgentActivity.runCodingPlan` auf dem UI-Faden (Absage bei Claude als Gehirn, ohne Modell,
+bei belegter Spur) → Plan auf `localAgentExecutor` mit `BoundedAgentOrchestrator` → `runOnUiThread` → Frage →
+„Ja“ → Lauf bei Anthropic, Abschnitt nach `WORKSHOP_HEADER`. Keine Registry-Zeile nötig, kein Recht, kein
+`<queries>`, keine Laufzeitfrage. Die Werkstatt-Seite ist keine Bühnendatei.
+
+**Bericht des Erbauers – bestätigt:** Ausgangslauf auf `a17f8a39` selbst wiederholt: `ERGEBNIS tests=266 failures=0
+errors=0 skipped=0`, `gradle rc=0`. `Locale.ROOT` für die Paketkennung, keine weitere geräteabhängige Formatierung im
+geänderten Code; Pfadregel mindestens so streng wie `UNREADABLE` des M8-Workers; Plan nur, wenn ein sauberes Ende
+erreichbar ist; Einrückung nur mit Mehrheit; Abschnitt ganz oder gar nicht, höchstens 2 000 Zeichen, nach den festen
+Regeln, durch den Redaktor; bis zum „Ja“ nichts an Anthropic, Planung nur mit dem Modell auf dem Gerät, Antwort des
+Modells auf 8 000 Zeichen begrenzt; Stopp-Taste, „Vorbereitung abbrechen“, Zeitgrenze, kein Fenster und ausgefallene
+Werkstatt enden je in einem ehrlichen Satz. Seite selbst mit Playwright/Chrome gerendert (300, 320, 412, 884 px;
+feindlicher Zustand: 12 Pakete, 12 Schritte, Pfade ohne Schrägstrich, lange Wörter, HTML im Pfad, kaputte Felder):
+kein Querüberlauf, kein Seitenfehler, HTML bleibt Text, keine Bewegung, kein Filter. `check-visual-source.mjs`: PASS
+(Bühne unberührt).
+
+**Eingeschränkt:** „Nicht genommen: … Verneinungen, Geräte und deren Programme, Sätze der Nachbargebiete“ stimmte nicht
+(Mangel 1). „„Stopp“ lässt den Auftrag verfallen“ galt nicht im Gesprächsmodus (Mangel 2). Eine Zusicherung des
+Erbauers geändert: „Entwickle ein Spiel“ allein bleibt beim Chat (kann ein Brettspiel sein); im Test steht jetzt
+„Entwickle ein Computerspiel“.
+
+**Mängel** – jeder zuerst mit einem neuen Test rot belegt, dann behoben:
+
+1. **mittel – der kurze Auftrag nahm Sätze anderer Gebiete** (`aac62fbd`). Er läuft vor allen Spuren und dem Chat und
+   nahm u. a. „Entwickle einen Test für die Klasse 2b“, „Entwickle ein Programm für die Weihnachtsfeier“, „Entwickle die
+   erste Seite der Präsentation“, „Entwickle eine Methode, um Vokabeln schneller zu lernen“, „Entwickle die Fotos als
+   Seite“, „Programmiere das Programm der Spülmaschine neu“, „Programmiere die Timer-Funktion am Backofen“ und
+   „Programmiere die App nicht neu“. Folge: GitHub lesen, bis zu 4 Minuten belegte Spur, Rückfrage – ohne Einrichtung
+   eine Absage statt einer Antwort. Probe vorher: 22 von 40 eigenen Sätzen eindeutig falsch genommen. Jetzt zählen Wörter, die
+   nur manchmal Software sind (Test, Programm, Spiel, Seite, Methode, Funktion, Modul, Klasse, Skript …), nach
+   „programmiere“; nach „entwickle“ nur mit Sprache als Mittel („in Kotlin“), Plattform, eindeutigem Software-Wort oder
+   genanntem erlaubtem Repository im Hauptsatz. Programm oder Funktion eines Geräts (Spülmaschine, Backofen, Heizung,
+   Auto, Fernseher …) behalten ihren Weg, außer ein eindeutiges Software-Wort steht dabei. Eine Verneinung im
+   Hauptsatz ist kein Auftrag („…, die nicht abstürzt“ bleibt einer). Test `CodingAgentProgramOrderCounterTest`.
+2. **mittel – „Stopp“ im Gesprächsmodus beendete die Vorbereitung nicht** (`da928b7a`). Dort erreicht „Stopp“ den
+   Sendeweg nicht (`Decision.STOP` hält nur Mission und Dokumentenpult an). GitHub-Lesen und Plan liefen weiter, die
+   Spur blieb bis zu 4 Minuten belegt, danach kam die Frage. Jetzt `codingAgents.stopPreparing()` nach
+   `endContinuousConversation`: beendet nur eine Vorbereitung, nie einen Lauf bei Anthropic, sagt ohne Vorbereitung
+   nichts. Test `theHandsFreeStopEndsAPreparationAndNothingElse` (Controller und Quelltext der Activity).
+3. **gering – Error im Planlauf** (`a3137fdd`). Der Plan-Auftrag verspricht, nie zu werfen, fing aber nur `Exception`.
+   Ein Error eines Durchgangs (Stapel, Speicher, native Bibliothek) wäre ungefangen aus dem Plan-Faden gelaufen (App-Ende,
+   Spur belegt). Jetzt `Throwable`, der Aufbau des Orchestrators steht mit im Schutz. Test mit `StackOverflowError`.
+4. **gering – Frage ohne Fragezeichen** (`d886bd7c`). „Programmiere ich die App richtig“, wie die Spracherkennung es
+   liefert, war ein Auftrag. „Programmiere du mir die App“ bleibt einer.
+
+**Offen, gering:** „Hey Jarvis, programmiere …“ und „Jarvis, programmier …“ gehen zum Coding-Agenten, nicht zum M8-Weg
+(der M8-Erkenner verlangt den Namen am Anfang und genau „programmiere“; vorher gingen sie in den Chat). Die
+Werkstatt-Seite und das Coding-Agent-Fenster werden in `onDestroy` nicht geschlossen (kein Absturz). Die Dateiliste
+bis 8 MB wird ganz mit org.json gelesen (device-ai: rund 20 000 Einträge, kurzzeitig einige zehn MB auf dem
+Hintergrund-Faden, Fehler aufgefangen). Fehlt das Fenster, wenn der Plan starten soll, sagt die Frage nach 4 Minuten
+„Zeitgrenze“ statt „kein Fenster“. Ein zweiter Auftrag während der Vorbereitung hört „Es läuft bereits ein
+Coding-Agent …“, obwohl erst vorbereitet wird.
+
+**Nachher** (`da928b7a`, dieselben Klassen wie beim Erbauer, Liste plus `CodingAgentProgramOrderCounterTest`), wörtlich:
+
+    ERGEBNIS tests=273 failures=0 errors=0 skipped=0
+    gradle rc=0
+
+21 Ergebnisdateien mit frischem Zeitstempel. `git merge-tree` gegen die Integration `0696e7df`, gegen akte `79034de3`
+(berührt denselben `Decision.STOP`-Zweig) und gegen stimme `779ded25`: je ohne Konflikt.
+
+**An den Koordinator:** Die Integration enthält `a17f8a39`; bitte die vier Commits nachziehen. Mit der
+Gesprächsführung von stimme geht ein gehörtes „Stopp“ über `stopDialogSideJobs`: dort gehört nach dem Zusammenführen
+ebenfalls `codingAgents.stopPreparing()` hinein (neben `stopOwnerAreaDeviceJob()` von akte, Brett 108).
+`OwnerIntentOrder.PROPOSED` setzt CODING hinter Telefon, Zuhause, Auto, Medien, Navigation, Akte und Dokument,
+`interceptCodingAgents` läuft aber vor allen Spuren (vorbestehend); mit Mangel 1 ist die Überschneidung klein.
+Schlusszeile der Commits: BAUEN.md (ohne Modellbezeichnung) und Prüfauftrag („Claude Opus 5.5“) widersprechen
+sich; ich bin dem Prüfauftrag gefolgt.
+
+**Nicht geprüft:** Gerät (WebView, echte Planung, Spracherkennung im Gesprächsmodus), echtes GitHub, echter Lauf bei
+Anthropic, gebauter Zusammenschluss mit der Integration, übrige Testklassen der App, Lint, APK.

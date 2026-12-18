@@ -433,3 +433,101 @@ Koordinator Gebietswerkzeuge sammelt. Keine Berechtigung, keine Bibliothek, kein
 Akte nur im Arbeitsspeicher; keine Texterkennung; kein Vollversions-Schalter; Umfang Zivilverfahren; keine Rechtsnormen.
 Neu dazu: Soll „Öffne die Akte Beispiel“ später eine gespeicherte, benannte Akte öffnen? Das hängt an Frage 2 und
 braucht eine Abgrenzung zu „Akte X“; bis dahin nimmt die Spur solche Sätze nicht an.
+
+### Gegenpruefung
+
+Prüfer `pruefung-akte`, 18.12.2026. Stand vorher d72f91d8, nachher **79034de3** (gepusht auf denselben Zweig, PR #911,
+kein Force; Commits e741b05d, 0a703e28, 6db114c6, 79034de3). Geändert nur `legal/casefile/` (Spur, Wünsche, Tests) und
+`AgentActivity.kt` (+20/−2 gegen d72f91d8: Stopp-Marke, zwei Zeilen in `runDeviceJob`, Stopp-Zweig des
+Gesprächsmodus); keine ToolRegistry, kein Manifest, keine Bühnen- oder Web-Datei, keine Signatur.
+
+**Angeschlossen: ja (nach Behebung). Kette selbst verfolgt:** Satz → `sendCurrentInput` (frühere Wege; der
+Bot-Adress-Umweg gibt einen Satz ohne Bot unverändert und ohne Zugzählung zurück) → `ownerAreaLanes.serve` (offene
+Frage der Spur: Einordnung bestätigen oder verbessern, Stelle für ein Zitat) bzw. `ownerAreaLanes.handle` →
+Registry-Zeile → `OwnerCaseFileLane` → Einordnung aus Name und Titel (UI-Thread, ohne Modell) → nach „Ja“
+`host.runDeviceJob`: eine Arbeitsspur (`localAgentExecutor`, `setBusy`, eigene Abbruchmarke), Seiten aus der Datei oder
+dem behaltenen Text, `generate` nur am Gerät (`streamTextOnly`; Claude gewählt → `CLOUD_REFUSED`, Modell nicht geladen
+→ `NOT_LOADED`, das Gehirn wird bei jedem Aufruf und im Aufruf selbst neu geprüft) → `runCatching` (fängt auch Errors)
+→ `runOnUiThread` mit Lebenszyklus-Prüfung → `replyPrivateWithDisplays` (Gerätestimme, FOREIGN, nicht gespeichert,
+`DeviceLocalOnlyText`) und Holo-Deck. Keine Berechtigung, kein `<queries>`, keine Laufzeitfrage nötig; kein Netz
+(weder `confirmWeb` noch `webRead`); keine Entwurfsvorschau der Aktentexte. `StatementLinking` hält die 11.500-Zeichen-
+Grenze des Orchestrators auch bei 16.000 Byte Prompt-Budget ein; Zahlen und Daten mit `Locale.ROOT`,
+`DateTimeException` abgefangen.
+
+**Bericht des Erbauers – bestätigt:**
+
+- 122 Tests grün auf d72f91d8 (eigener Lauf auf einer Kopie, s. u.).
+- Registry-Zeile, Privatweg, kein Netz, ehrliche Absage mit Claude als Gehirn oder ohne Modell, Zitatprüfung und
+  Daten ohne Modell, Behauptungen bleiben Behauptungen, jede Aussage mit Fundstelle.
+- Testfall erfunden (Lastenfahrrad 2031), keine echten Namen, keine Aktenzeichen.
+- Bild: `phone-Widersprüche.png` aus dem Bilder-Ordner des Erbauers selbst angesehen (D1 „2 Widersprüche · betroffen
+  4 von 5“, D2 Einstufung, Tafel mit beiden Widersprüchen und ihren Fundstellen, nichts läuft über). Bühnendateien
+  unverändert, daher kein `check-visual-source.mjs`.
+
+**Eingeschränkt:** „STOPP bricht ab“ stimmte nur für die Stopp-Taste, nicht für das gesprochene „Stopp“ im
+Gesprächsmodus (Mangel 2). Die offene Frage war nur an den Chat gebunden, nicht an den Zug (Mangel 1); der Bericht nannte
+das nicht. Der Probelauf 139/1 auf `9d40240f` wurde nicht nachgeprüft (Stand gelöscht).
+
+**Mängel** – jeder zuerst mit einem neuen Test am alten Code rot belegt (Kopie von d72f91d8 mit den neuen Tests:
+`ERGEBNIS tests=25 failures=3 errors=0 skipped=0`, `gradle rc=1`, nur OwnerCaseFileLaneTest und CaseFileWishesTest,
+genau die drei neuen Prüfungen rot), dann behoben:
+
+1. **mittel – offene Frage nicht an den Zug gebunden** (e741b05d). „Stimmt das?“ (Einordnung) und „Welches Zitat soll
+   ich prüfen?“ galten, bis die Spur selbst den nächsten Satz bekam. Nahm ein Weg vor `ownerAreaLanes.serve` den Zug (etwa die
+   offene Frage einer anderen Spur über `ownerOpenQuestions`) oder wechselte der Besitzer den Chat und kam zurück,
+   hätte ein späteres „Ja“, das etwas anderem galt, die Akte gebaut: das Modell liest dann alle Seiten, die Eingabe ist
+   so lange belegt. Jetzt gilt die Frage nur für den unmittelbar nächsten Zug im selben Chat (`host.ownerTurn`,
+   `host.sessionId`), wie bei Handy, Dokumente und Wächter; auch eine angenommene Verbesserung bindet die neue Frage an
+   den neuen Zug. Test `aTurnAnEarlierRouteTookEndsTheQuestionSoALaterYesBuildsNothing`.
+2. **mittel – „Stopp“ im Gesprächsmodus beendete die Gerätearbeit nicht** (0a703e28). Während die Akte gebaut wird,
+   hört das Mikrofon nicht zu; der Besitzer tippt und sagt „Stopp“. Dieser Zweig (`deliverConversationSpeech`,
+   `Decision.STOP`) hielt nur Mission und Dokumentenpult an; die Spur arbeitete weiter, die Eingabe blieb belegt. Jetzt
+   merkt sich `runDeviceJob` die Marke der laufenden Arbeit (`ownerAreaDeviceCancellation`), `stopOwnerAreaDeviceJob()`
+   bricht sie und ruft den allgemeinen STOPP (`cancelLocalRequest`, der Gesprächsmodus bleibt). Nach dem Ende des Arbeiters
+   sagt die Spur „Gestoppt – die Akte ist nicht angelegt.“ Quelltext-Test `theStopWordOfTheHandsFreeConversationEndsTheJobToo`.
+3. **gering – Wie-Fragen als Auftrag** (6db114c6). Mit Dokumenten im Gespräch startete etwa „Wie mache ich eine
+   Zeitleiste?“ oder „Wie erstelle ich eine Chronologie?“ die Spur. Jetzt nimmt sie
+   „wie … ich“ nur mit Akten- oder Dateiwort an („Wie finde ich die Widersprüche in der Akte?“ bleibt ein Auftrag).
+   Neue Gegenbeispiele (auch „Wie finde ich Widersprüche?“, „Was ist eine Zeitleiste?“, „Zeig mir die Widersprüche in deiner Antwort“, „Kannst du
+   Zitate prüfen?“, ein Zitat „aus dem Internet“) und sechs weitere eigene Sätze gegen die früheren Erkenner der
+   Activity (u. a. „Fass die Akte zusammen“, „Gibt es Widersprüche?“, „Zeig mir die Chronologie der Ereignisse“).
+4. **Zusammenführen** (79034de3): reine Verschiebung der Marke und von `stopOwnerAreaDeviceJob()` hinter
+   `ownerAreaPermissionResult`. Direkt hinter `ownerAreaLanes` fügt die Integration die Figuren-Bühne ein; dort gab
+   der Probe-Merge einen Konflikt. Jetzt `git merge-tree` gegen die Integration 0696e7df ohne Konflikt.
+
+**Offen, nicht behoben (gering):**
+
+- Berichte einer fertigen Akte (Widersprüche, Zeitleiste, Zusammenfassung) rechnet die Spur auf dem UI-Thread (linear,
+  bei Gesprächsmengen klein).
+- Fehlercodes der Laufzeit stehen roh in der Antwort (z. B. „(TIMEOUT)“).
+- `say(STARTED)` kommt vor einer möglichen Absage „Ein anderer Auftrag läuft bereits“; der BUSY-Text der Spur ist am
+  Gerät nicht erreichbar, weil `sendCurrentInput` bei belegter Eingabe vorher zurückkehrt.
+- „Kannst du mir bitte dieses Zitat prüfen?“ gilt als Auftrag (Höflichkeitsform, so gewollt).
+- Eine `RejectedExecutionException` beim Start des Arbeiters ließe die Eingabe belegt (nur beim Herunterfahren denkbar).
+
+**An den Koordinator (geteilte Datei, nicht weiter geändert):**
+
+- Zweig erneut zusammenführen (4 Commits; in der Integration steckt d72f91d8).
+- **Offen, mittel, nicht sicher – Gesprächsführung (`DialogConductor`, nur in der Integration bzw. stimme 779ded25):**
+  Mit eingeschalteter Gesprächsführung geht ein gehörtes „Stopp“ nicht an den klassischen Zweig. Je nach Runde endet
+  es bei `cancelWork()` (beendet die Arbeit), bei `haltJobs` → `stopDialogSideJobs(spoken)` (hält nur Mission und
+  Dokumentenpult an) oder gar nicht (106: beim Denken läuft keine Erkennerrunde, `CancelWork` sei unerreichbar). Nur im
+  Code gelesen, nicht am Gerät. Damit „Stopp“ überall gilt: nach dem Zusammenführen von stimme und akte in
+  `stopDialogSideJobs` dieselbe Regel wie im klassischen Zweig,
+  `if (!ownerMission.intercept(spoken.trim()) && !ownerDocumentDesk.stop(spoken.trim())) stopOwnerAreaDeviceJob()`.
+  Im Zweig der Akte geht das nicht, die Stelle gibt es dort nicht. Die Stopp-Taste beendet die Arbeit in jeder Art.
+- Verträgt sich mit 102 (Auto: `ownerAreaLanes.reset()` in `cancelLocalRequest`): `reset()` der Akte-Spur verwirft nur
+  die offene Frage, eine laufende Arbeit endet über ihre Marke.
+- Allgemein: Ein Chatwechsel bricht eine laufende Spur-Arbeit nicht ab (sie läuft zu Ende, die Eingabe bleibt so lange
+  belegt, das Ergebnis wird verworfen); scheitert die Bot-Suche im Bot-Adress-Umweg, ist der Satz weg (089/095).
+
+**Prüfläufe** (`bauen.sh /home/user/wt/a-akte /home/user/wt/a-akte/meine-tests.txt 'at.heinz.deviceai.legal.casefile.*'
+'at.heinz.deviceai.lanes.OwnerAreaLanesTest'`; Liste unverändert, 14 Testquellen):
+
+    vorher d72f91d8 (Kopie):          ERGEBNIS tests=122 failures=0 errors=0 skipped=0   gradle rc=0
+    neue Tests am alten Code (Kopie): ERGEBNIS tests=25 failures=3 errors=0 skipped=0    gradle rc=1
+    Zwischenstand 6db114c6:           ERGEBNIS tests=124 failures=0 errors=0 skipped=0   gradle rc=0
+    nachher 79034de3:                 ERGEBNIS tests=124 failures=0 errors=0 skipped=0   gradle rc=0
+
+**Nicht geprüft:** Fold7 mit echtem Modell (Dauer, Wärme, Antwortformat, „Stopp“ mitten im Modellaufruf), der ganze
+Sendepfad am Gerät, ein gebauter Zusammenschluss mit der Integration (nur `git merge-tree`), Lint, APK.

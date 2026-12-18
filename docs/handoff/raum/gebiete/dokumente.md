@@ -518,3 +518,117 @@ Registry-Zeile: `add(at.heinz.deviceai.documents.studio.OwnerDocumentLane(host))
       ToolSpec("studio_document", "Dokument gestalten", "Gestaltet genannte Zahlen als Diagramm oder Tabelle oder das letzte Ergebnis als Bericht/Präsentation und öffnet den Druckdialog von Android (Als PDF speichern oder drucken); ohne den Dialog wird nichts gespeichert.", Risk.CONFIRM, required = setOf("kind"), optional = setOf("title", "data", "template"))
 
   Die Ausführung ruft `StudioWishes`/`StudioCompose` wie die Spur auf. Der Vorschlag `create_document` + `template` aus Welle 1 bleibt gültig.
+
+### Gegenpruefung
+
+Prüfer `pruefung-dokumente`, 18.12.2026. Stand vorher `be28913c`, nachher **`6b74ddbc`** (gepusht auf denselben Zweig,
+kein Force, PR #910; Commits `9dd37951`, `e3835cfc`, `91ba1f84`, `0c92a805`, `6b74ddbc`). Geändert: nur
+`documents/studio/` (Spur, Erkenner, Wörter, Gestaltung, Geräteseite, Drucker), deren Tests und in `AgentActivity.kt` der
+Abschnitt `OwnerDocumentStudioAdapter` (+30). Gegen die Basis `e4ce6e93` weiter nur hinzugefügt: `AgentActivity.kt`
+75/0, `OwnerWorkTools.kt` 8/0, `OwnerAreaHost.kt` 6/0, `OwnerAreaRegistry.kt` 1/0. Keine Bühnendatei, keine
+ToolRegistry, keine Berechtigung, keine Bibliothek, keine Signatur.
+
+**Angeschlossen – Kette selbst verfolgt:** Satz → `ownerAreaLanes.serve` (offene Rückfrage der Spur) bzw.
+`ownerAreaLanes.handle` (DOCUMENT in `OwnerIntentOrder.PROPOSED`) → Zeile in `OwnerAreaRegistry` → `OwnerDocumentLane` →
+`host.documentStudio()` = `OwnerDocumentStudioAdapter`:
+
+- „das“ über `OwnerWorkTools.subjectFor`/`adoptDeliverable`;
+- Text über den Modellweg des Schreibtischs (`runJob` + `job.generate`, Rückruf auf dem UI-Thread, STOPP über
+  `cancelLocalRequest`);
+- Vorschau über die Holo-Anweisungen der Antwort;
+- PDF über `AndroidStudioPrinter`: unsichtbare WebView ohne JavaScript, Netz, Datei- und Content-Zugriff →
+  `PrintManager.print`.
+
+Das Gestalten läuft im Arbeitsfaden, alles andere auf dem UI-Thread. Kein Manifest-Eintrag, kein `<queries>`, kein
+Laufzeitrecht nötig: Den Ort wählt der Besitzer im Systemdialog.
+
+**Bericht des Erbauers – bestätigt:**
+
+- `ERGEBNIS tests=240 failures=0 errors=0 skipped=0`, `gradle rc=0` auf `be28913c` (eigener Lauf über `bauen.sh`,
+  dieselben 20 Testquellen).
+- Registry-Zeile; geteilte Dateien nur hinzugefügt wie angegeben; kein Eintrag in ToolRegistry, Manifest oder Gradle;
+  kein neuer Modellweg; nichts geht ins Netz (WebView `blockNetworkLoads`, die Spur ruft nie `confirmWeb`/`webRead`).
+- Erkenner: eigene Probe mit 96 Sätzen gegen die Spuren der Integration, jede einzeln. Fragen („Was ist ein
+  Balkendiagramm?“, „Kannst du Diagramme zeichnen?“, „Hast du den Bericht schon fertig?“) nimmt das Studio nicht, die
+  Sätze von Schreibtisch, Arbeitswerkzeugen, Akte, Zeichner/Hologramm, Mail, Zuhause und Coding auch nicht. Als
+  Gegenbeispiele festgehalten in `StudioWishesReviewTest`.
+
+**Widerlegt oder eingeschränkt:**
+
+- „Vorschau auf der Bühne → Druckdialog“: Der Dialog ging gleich mit der Antwort auf, während sie noch gesprochen wurde.
+  Android pausiert die App darunter; `onPause` stoppt die Stimme mitten im Satz, und der Dialog deckt die Vorschau zu
+  (Mangel 1).
+- „Den Text schreibt das lokale Modell“ und „Entwurf, geschrieben vom Sprachmodell auf dem Gerät“ stimmen nur ohne
+  Cloud-Gehirn. `job.generate` läuft über `SelectableModelRuntime`. Ist unter „Modelle → Gehirn“ Claude gewählt, schreibt
+  das Cloud-Gehirn, und Antwort wie Dokument sagten trotzdem „auf dem Gerät“ (Mangel 2).
+- „Gemeldet wird, was Android meldet … oder Dialog nicht verfügbar“: Gab `PrintManager.print` keinen Auftrag zurück, kam
+  nie eine Meldung, und jeder spätere Druck hieß „Ein Druckauftrag ist noch offen“ (Mangel 3).
+- „Rückfragen …, an das Gespräch gebunden, 3 Minuten lang“ stimmt, galt aber über fremde Züge hinweg (Mangel 4).
+
+**Mängel.** Behoben, jeder mit eigenem Test außer Mangel 3 (Android-Klasse):
+
+1. **mittel – Druckdialog mitten in der gesprochenen Antwort** (`9dd37951`).
+   - Jetzt wartet er wie der erste Schritt einer Auftragsfolge, bis die Antwort gesprochen ist
+     (`StudioDevice.afterSpeech`; im Adapter `voiceSpeaking`/`voiceUtteranceId` alle 300 ms, höchstens
+     `OWNER_MISSION_ANNOUNCEMENT_POLLS`, also etwa 12 s). Ohne Stimme sofort.
+   - Ein neuer Besitzer-Zug, ein anderer Chat, „Stopp“ oder das Schließen der App dazwischen: Der Dialog bleibt zu
+     („DOKUMENT · Druckdialog nicht geöffnet – inzwischen ein neuer Auftrag“). „Druck das aus“ öffnet ihn weiter.
+   - Ist Continuum nicht im Vordergrund, öffnet der Adapter den Dialog nicht über anderen Apps und sagt das, statt auf
+     einen Dialog zu warten, der nie endet.
+   - Tests `thePrintDialogOpensOnlyOnceTheAnswerHasBeenSpoken`, `aNewOrderOrAnotherChatWhileTheAnswerIsSpokenKeepsTheDialogClosed`.
+2. **mittel – Entwurf des Cloud-Gehirns als Gerätemodell ausgegeben** (`e3835cfc`).
+   - `StudioDevice.cloudBrain()` (Adapter: `claudeBrain?.claudeSelected == true`). Antwort, Arbeitsprotokoll,
+     Untertitel des Dokuments („Entwurf, geschrieben vom Cloud-Gehirn · vor der Verwendung prüfen“), die Absage ohne
+     Modell und „Thema zu lang“ nennen dann das Cloud-Gehirn, wie `OwnerPageSummary` und die Nachrichten.
+   - Ein Fehler des Cloud-Gehirns kam als roher Code an (`CLAUDE_OFFLINE` u. a.). Jetzt
+     `ClaudeBrainFailure.ownerMessage` und „Es wurde kein Dokument erstellt.“
+   - Test `withTheCloudBrainTheDraftNamesItAndNeverTheModelOnTheDevice`.
+3. **gering bis mittel – Drucker hing, wenn Android keinen Auftrag lieferte** (`91ba1f84`).
+   - `PrintManager.print` liefert null, wenn das Gerät keine Druckfunktion hat oder der Dialog nicht startet.
+   - Jetzt kommt die Absage „Android hat den Druckdialog nicht geöffnet.“, und der Drucker ist wieder frei.
+   - Ohne Unit-Test (Android-Klasse), nur gelesen; am Gerät nicht geprüft.
+4. **mittel – Rückfragen galten über fremde Züge hinweg** (`6b74ddbc`).
+   - „Worüber soll die Präsentation sein?“, „Welche Zahlen …?“ und „Soll ich ihn noch einmal öffnen?“ galten 3 min im
+     selben Chat, egal was dazwischen lag. Ein späterer Satz zum Modell („Ich bin müde“) wurde zum Thema eines Berichts,
+     den das Modell bis zu 2 min schrieb, danach ging der Druckdialog auf. Ein späteres „Ja“ öffnete den Dialog wieder.
+   - Jetzt gilt nur der unmittelbar nächste Zug (`host.ownerTurn`), wie in Zuhause, Handy, Medien und Wächter.
+   - Auch im nächsten Zug: „Moment“, „Warte kurz“, „Hm“, „Alles klar“, „Danke, passt schon“ sind kein Thema
+     (`SpokenControl` und Füllwörter). Eine Frage oder ein Auftrag einer anderen Spur mit einer Zahl („Stell einen Timer
+     auf 5 Minuten“, „Wie viel ist 3 mal 4?“) ist keine unlesbare Zahlenliste mehr, die das Studio schluckt. „Nimm drei,
+     fünf und vier“ bleibt ein Versuch mit Zahlen.
+   - Belegt vorher mit einer Probe gegen die Klassen der Integration (Stand des Erbauers): `topicAnswer` machte aus
+     „Moment“, „Warte kurz“, „Hm“, „Ich bin müde“ und „Alles klar“ ein Thema.
+   - Tests `aQuestionOfTheStudioIsAnsweredOnlyInTheVeryNextTurn`, `thinkingAloudOrAnotherLanesOrderIsNoAnswerToTheStudiosQuestion`,
+     `thinkingAloudOrAnotherTurnIsNoAnswerToAQuestion`.
+5. **gering – „Grafik/Schaubild von einem Sonnenuntergang“ fragte nach Zahlen** (`0c92a805`).
+   - Ein Ding mit unbestimmtem Artikel ist ein Bild, keine Werte; der Satz geht weiter an Zeichner und Modell.
+   - „Grafik von den Umsätzen: Q1 3, Q2 5“ und „Diagramm über die Bevölkerung von Wien“ bleiben Diagramme.
+   - Test `thePictureOfAThingIsNoChartToAskNumbersFor`.
+
+**Nachher:** eigener Lauf auf dem Stand von `6b74ddbc` über `bauen.sh` mit 21 Testquellen (die 20 des Erbauers und
+`StudioWishesReviewTest`): `ERGEBNIS tests=250 failures=0 errors=0 skipped=0` · `gradle rc=0`.
+
+- `git merge-tree` mit der Integration `0696e7df` (darin `be28913c`): konfliktfrei.
+
+**An den Koordinator:**
+
+- Zweig erneut zusammenführen: 5 neue Commits; in der Integration steckt `be28913c`.
+- `StudioDevice` hat zwei neue Methoden mit Vorgabe (`afterSpeech`, `cloudBrain`); nur `OwnerDocumentStudioAdapter`
+  überschreibt sie.
+
+**Offen, nicht behoben (gering):**
+
+- „Mach mir ein Diagramm vom Motor“, „Mach ein Schaubild vom Wasserkreislauf“, „Zeig mir eine Grafik vom Sonnensystem“,
+  „Zeichne eine Grafik“: Rückfrage nach Zahlen statt Zeichnung. Harmlos, es ist nur eine Frage. Mit bestimmtem Artikel
+  ist das nicht sicher von „Diagramm vom Umsatz“ zu trennen.
+- „Druck den Bericht aus“, „Drucke das Diagramm“, „Druck die Präsentation aus“ nimmt die Spur nicht, nur „Druck das aus“.
+- Verlässt der Besitzer die App in der halben Sekunde, in der die WebView lädt, startet `PrintManager.print` aus dem
+  Hintergrund. Android hält den Dialog dann zurück, und der Auftrag endet erst beim Schließen der Activity. Stirbt der
+  Druckdienst, gibt es keinen Wächter.
+- Lange Berichte: Die Ausgabegrenze des Modellwegs (4.000 Bytes) schneidet ab; das Dokument sagt es.
+- Allgemein, nicht Dokumente: „X: …“ läuft zuerst durch die Bot-Anrede; ein Chatwechsel ruft `ownerAreaLanes.reset()`
+  nicht; der Schreibtisch zeigt Fehlercodes des Cloud-Gehirns roh.
+
+**Nicht geprüft:** Gerät (Druckdialog und WebView-Druck, Schriften vor dem Druck, Folienformat 16:9, Bühne am Fold,
+Warten auf das Ende der Stimme, Vordergrundprüfung, Rückgabe null), echtes Modell und Cloud-Gehirn, Lint, APK. Keine
+Bühnendatei geändert, deshalb kein check-visual-source; die Bilder des Erbauers wurden nicht neu gerendert.

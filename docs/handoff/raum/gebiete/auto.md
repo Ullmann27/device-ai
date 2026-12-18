@@ -412,3 +412,103 @@ https://github.com/Ullmann27/device-ai/pull/906 gegen `claude/continuum-apk-inte
 **Offene Entscheidungen des Besitzers** (unverändert, Punkte 1–7 oben): Fehler löschen (nicht gebaut),
 Fahrgestellnummer ungekürzt, OBDb-Daten, Gerät im Auto / Android Auto, Stecker-Kauf, Voll- oder Kundenversion,
 Play-Konto.
+
+### Gegenprüfung
+
+Prüfer `pruefung-auto`, 18.12.2026. Stand vorher `323ef258`, nachher **`de983e15`** (gepusht auf denselben Zweig,
+PR #906, kein Force; Commits `e00412de`, `de983e15`). Behoben in `car/` und den Auto-Tests, dazu **eine geteilte
+Stelle**: `AgentActivity.kt` +2 im Besitzer-STOPP. Keine ToolRegistry, keine Berechtigung, keine Bibliothek, keine
+Bühnen-Datei, keine Signatur.
+
+**Angeschlossen – ja, Kette selbst verfolgt:** Satz → `sendCurrentInput` → `ownerAreaLanes.serve` (Antwort auf
+„Welchen soll ich nehmen?“) bzw. `ownerAreaLanes.handle` (nach Senden und Briefing, vor dem Computer-Weg) → Zeile
+`add(at.heinz.deviceai.car.OwnerCarLane(host))` in `OwnerAreaRegistry` → `OwnerCarLane` → Laufzeitfrage über
+`host.requestPermissions` (ActivityCompat, Code 2261, `onRequestPermissionsResult`) → `bondedDevices` auf dem UI-Thread
+→ `host.runJob` (Einzel-Thread `localAgentExecutor`) → `AndroidObdTransport.open` und `CarReadout` → zurück per
+`runOnUiThread` → `host.stage("carReport")`, Protokollzeile, `replyWithDisplays` (Holo-Weg wie eine Modell-Antwort:
+`presentHoloAnswer` → `reply` → `settleHoloAnswer`). Das Manifest genügt (BLUETOOTH_CONNECT, BLUETOOTH bis API 30,
+Feature optional); `<queries>` braucht es nicht. Kein früherer Weg der Activity nimmt die Auto-Sätze (eigene Probe
+über 26 Erkenner und Router); nur „Continuum, …“ geht zuerst durch `ChiefBotAddressRouter` und kommt ohne Bot-Treffer
+zurück (allgemein).
+
+**Bericht des Erbauers – bestätigt:**
+- `ERGEBNIS tests=180 failures=0 errors=0 skipped=0`, `gradle rc=0` auf `323ef258` (eigener Lauf).
+- Nur Lesen (01/02/03/07/09/0A), Löschen nicht gebaut, ehrliche Ein-Satz-Absagen, kein Netz, keine ToolRegistry, keine
+  Bühnen-Datei (Wärme-Vertrag unberührt). Transport nie im UI-Thread, Wächter beim Verbinden, Lesen begrenzt,
+  Verbindung im `finally` zu, Puffer begrenzt, Zahlen mit `Locale.ROOT`, JSON-Werte endlich, Erkenner höchstens 140
+  Zeichen, Fahrgestellnummer in Antwort und Bühne gekürzt.
+- `onDestroy` → `shutdownNow()` unterbricht ein Lesen (IOException „Unterbrochen“, Verbindung zu).
+- Nichts Fertiges gelöscht: die −12 Zeilen sind die Umstellung von `CarStageReport.render` auf `displays()`;
+  `render` liefert dasselbe.
+
+**Eingeschränkt:** STOPP nannte der Bericht nicht – ein laufendes Auslesen ließ sich nicht abbrechen (Mangel 2).
+
+**Mängel** – zuerst mit neuen Tests am alten Code rot (`ERGEBNIS tests=36 failures=4 errors=0 skipped=0`,
+`gradle rc=1`, CarWishesTest und OwnerCarLaneTest, genau die vier neuen Tests rot), dann behoben:
+
+1. **mittel – Wie-man-Fragen lösten ein Auslesen aus** (`e00412de`). „Kann man die Fehler vom Auto auslesen?“, „Wie
+   liest man die Fehler vom Auto aus?“ und „Wie lese ich die Fehler vom Auto aus?“ waren `CarWish.Faults`: die Spur
+   verband sich mit dem Stecker, statt die Wissensfrage dem Modell zu lassen. KNOWLEDGE nimmt jetzt „man“,
+   „Wie <Verb> ich …“ am Satzanfang und „wie oft“. „Kannst du die Fehler vom Auto auslesen?“, „Kann ich die Livewerte
+   vom Auto sehen?“ und „Wie viel Sprit habe ich noch?“ bleiben Aufträge. Test `questionsOfHowToStayWithTheModel`.
+2. **mittel – STOPP beendete kein laufendes Auslesen** (`de983e15`). `OwnerCarLane.reset()` warf nur die Frage weg, und
+   die Activity rief `ownerAreaLanes.reset()` nirgends. Nach STOPP (Knopf, „■“ bei belegter Spur, STOP der Bühne) gab
+   `cancelLocalRequest` die Eingabe frei, das Auslesen lief aber bis zu 90 s (+12 s Verbinden) weiter: Bluetooth offen,
+   der eine `localAgentExecutor` belegt (die nächste Modell-Antwort wartete dahinter), das späte Ende gab mit
+   `setBusy(false)` die Eingabe mitten in dieser Antwort frei, und der Befund kam noch als „Zum Auto: …“.
+   - Jetzt `CarReadStop` (`car/CarTransport.kt`): STOPP schließt, was gerade offen ist (den Socket während
+     `connect()`, danach den Link). `CarReadout` prüft zwischen den Schritten und meldet `STOPPED` statt „Verbindung
+     abgerissen“. `OwnerCarLane.reset()` stoppt den laufenden Auftrag; danach sagt und zeigt die Spur nichts, das
+     Protokoll hält „AUTO · mit STOPP beendet · keine Verbindung mehr offen · nichts geschrieben“ fest.
+   - **Geteilt:** `AgentActivity.cancelLocalRequest()` (Besitzer-STOPP) ruft `runCatching { ownerAreaLanes.reset() }`
+     neben `ownerMission.stopRequested()` und `deepClean.stop()`, wie es der Vertrag von `OwnerAreaLane.reset`
+     verlangt („the owner stopped“). Die `reset()` aller Spuren der Integration gelesen: navigation (Fragen und
+     Vorschau weg, eine laufende Fahrt bleibt), zuhause, medien, handy (Frage weg), weltblick (Standortabfrage aus),
+     dokumente, akte – nur Fragen und Wartendes.
+   - Tests: `theOwnersStopBeforeTheReadStartsSendsNothingToThePlug`,
+     `theOwnersStopDuringTheReadEndsItAndClosesTheConnection`, `theOwnersStopReachesTheAreaLanes` (Quelltext-Prüfung,
+     damit ein Merge die Zeile nicht verliert) und fünf in `CarReadoutTest` (vor dem Öffnen, beim Verbinden, gleich
+     danach, mitten im Lesen, der Stopp-Griff selbst).
+
+**Nachher** (`de983e15`, gleiche Auswahl wie der Erbauer, 12 Testquellen): `ERGEBNIS tests=189 failures=0 errors=0
+skipped=0`, `gradle rc=0`.
+
+**Weitere Prüfungen:**
+- `git merge-tree` gegen die Integration (origin `134a47a5` und lokal `44c1d194`): konfliktfrei. Probe-Zusammenführung
+  `44c1d194` + `de983e15` in einem Wegwerf-Klon (nicht gepusht, gelöscht), Auto-Tests, `AreaRecognizerOverlapTest`,
+  `OwnerIntentOrderTest`, `OwnerAreaLanesTest`, Manifest-Tests und zwei eigene Proben: `ERGEBNIS tests=211 failures=0
+  errors=0 skipped=0`, `gradle rc=0`.
+- Probe über alle 25 Gebiets-Erkenner der Integration: 30 Auto-Sätze nur bei CAR, die fünf Wie-man-Fragen bei keinem,
+  46 Sätze anderer Gebiete oder des Modells mit Auto-Wörtern („Koppel das Handy mit dem Auto“, „Spiel Musik im Auto“,
+  „Wie komme ich mit dem Auto zum Bahnhof?“, „Starte Android Auto“, „Lies die Fehler vom Fernseher aus“ …) nicht bei
+  CAR. Keine neue Überschneidung.
+- Bild: die fünf Auto-Antworten auf `index.android.html` (Chromium) bei 768×860 (Fold innen), 860×768 (innen quer),
+  412×915 (Handy) und 915×412 (Handy quer) selbst angesehen; keine Seitenfehler, kein Querscrollen, gut lesbar.
+  Gekürzt sind lange Titel und Wertnamen („MOTORKONTROLLLEU…“, „Spannung am St…“). Im Handy-Querformat zeigen D2/D3
+  nur die ersten Zeilen und die Tafel fehlt – Raumaufteilung der Bühne bei 412 px Höhe, nicht die Spur.
+  Bühnen-Dateien unverändert, daher kein check-visual-source.
+
+**Offen, nicht behoben (gering):**
+- Die ganze Fahrgestellnummer (nur auf ausdrückliche Frage) geht über `reply`: im Chatverlauf gespeichert und mit der
+  gewählten Stimme gesprochen, bei einer Cloud-Stimme also auch dorthin. In der Integration gibt es
+  `replyPrivateWithDisplays`; nach dem Zusammenführen sollte die ganze Nummer darüber gehen.
+- `carReport` bleibt über einen Chatwechsel im Bühnen-Zustand (gekürzte Nummer, Codes, Werte); die Seite zeichnet ihn
+  nicht.
+- Erkenner: „Zeig mir die Fehlercodes“ ohne Auto nimmt die Spur (Fachwort); „Lies mir den Fehlerspeicher vor“ und
+  „Was sagt der Fehlerspeicher?“ nicht. Eine Wissensfrage mit Vorwort („Ok, wie lese ich …“) geht am Satzanfang-Muster
+  vorbei.
+- „den OBD“ als Antwort wählt „OBDII“ nicht (genauer Namensvergleich).
+- Wartet schon eine Berechtigungsfrage einer anderen Spur, sagt die Auto-Spur „Ohne die Erlaubnis …“ statt „belegt“.
+- Ein Chatwechsel ruft `ownerAreaLanes.reset()` weiterhin nicht; das Auslesen läuft dann zu Ende, das Ergebnis wird
+  verworfen („Sitzung gewechselt“).
+
+**Für den Koordinator:**
+- Zweig erneut zusammenführen (2 Commits). Die Zeile in `cancelLocalRequest()` wirkt auf alle Spuren (reset bei
+  STOPP). Soll das nicht sein: Zeile weglassen und `theOwnersStopReachesTheAreaLanes` anpassen – dann bleibt Mangel 2
+  am Gerät offen.
+- `runJob` allgemein: eine Arbeit ohne Abbruch, die nach STOPP weiterläuft, gibt an ihrem Ende mit `setBusy(false)`
+  die Eingabe frei, auch wenn inzwischen eine andere Antwort läuft. Betrifft jede Spur mit langem `runJob`.
+- BAUEN.md verlangt `Co-Authored-By: Claude …` ohne Modellbezeichnung, der Prüfauftrag die Zeile mit
+  Modellbezeichnung; ich bin dem Prüfauftrag gefolgt (wie der Erbauer).
+- Nicht geprüft: Gerät, Stecker, Auto (auch nicht das Schließen des Sockets unter einem laufenden `connect()` am echten
+  Bluetooth-Stack), Lint, APK.
