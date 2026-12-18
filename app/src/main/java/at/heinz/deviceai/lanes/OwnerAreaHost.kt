@@ -89,6 +89,28 @@ internal interface OwnerAreaHost {
     fun documentStudio(): at.heinz.deviceai.documents.studio.StudioDevice? = null
 
     /**
+     * [replyPrivate] with display directives like [replyWithDisplays]: the case file's findings are words of others
+     * from the owner's papers, so they stay on the device (device voice, not kept, not in the model's context) while
+     * the deck shows them. The default (test hosts) only takes the directives out.
+     */
+    fun replyPrivateWithDisplays(request: String, text: String) =
+        replyPrivate(request, at.heinz.deviceai.ui.Command03HoloScript.parse(text).text)
+
+    /** The documents read in this conversation, oldest first (the conversation keeps at most six). Reading only. */
+    fun sessionDocuments(): List<OwnerAreaDocument> = emptyList()
+
+    /** Whether [OwnerAreaDeviceJob.generate] can answer now. */
+    fun deviceModel(): OwnerAreaDeviceModel = OwnerAreaDeviceModel.NOT_LOADED
+
+    /**
+     * A job on the single work lane that reads documents of this conversation page by page and may ask the model ON
+     * THE DEVICE ([OwnerAreaDeviceJob]); nothing of it goes online or to the cloud brain. STOP ends it. [done] is
+     * always called on the UI thread; a stop or a changed conversation is a CancellationException. Default: refused.
+     */
+    fun <T> runDeviceJob(request: String, label: String, work: (OwnerAreaDeviceJob) -> T, done: (Result<T>) -> Unit) =
+        done(Result.failure(IllegalStateException("Dieser Host hat keine Gerätearbeit")))
+
+    /**
      * Puts a named record into the stage snapshot (null removes it). Keys belong to the areas: "figure" (avatar),
      * "rest" (wärme), "worldPins"/"worldMarks" (weltblick), "carReport" (auto). The page reads them; a key the page
      * does not know is ignored there.

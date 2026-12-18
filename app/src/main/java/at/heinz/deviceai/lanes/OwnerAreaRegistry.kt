@@ -14,5 +14,6 @@ internal object OwnerAreaRegistry {
         add(at.heinz.deviceai.worldview.OwnerWorldLane(host))
         add(at.heinz.deviceai.car.OwnerCarLane(host))
         add(at.heinz.deviceai.documents.studio.OwnerDocumentLane(host))
+        add(at.heinz.deviceai.legal.casefile.OwnerCaseFileLane(host))
     }
 }
