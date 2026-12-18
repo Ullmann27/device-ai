@@ -452,6 +452,16 @@ class OwnerNavigationLaneTest {
         assertTrue(host.said.toString(), host.said.any { it.startsWith("Neue Route: ") })
     }
 
+    @Test fun aTooLargeRouteAnswerFallsBackToTheShortForm() {
+        // The app's reader refuses more than 256 kB; a long route with alternatives and texts can be bigger.
+        host.routeAnswer = { body ->
+            if (body.contains("\"directions_type\":\"maneuvers\"")) NavTestData.routeJson()
+            else throw IllegalArgumentException("Research response is too large.")
+        }
+        startDriving()
+        assertTrue(host.said.toString(), host.said.none { it.contains("large") })
+    }
+
     @Test fun leavingTheRouteLeadsToANewOneButNotToAFlood() {
         startDriving()
         driveTo(500.0, 0.0)

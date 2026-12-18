@@ -15,6 +15,7 @@ import at.heinz.deviceai.worldview.MapEndpoint
 import at.heinz.deviceai.worldview.OpenMapFormatException
 import at.heinz.deviceai.worldview.PlaceSearch
 import at.heinz.deviceai.worldview.RequestPacer
+import at.heinz.deviceai.worldview.WorldText
 import org.json.JSONObject
 import java.util.TimeZone
 import java.util.concurrent.CancellationException
@@ -755,8 +756,9 @@ internal class OwnerNavigationLane(
         for ((count, narrative) in attempts) {
             pause(routePacer.reserve(monotonic()))
             val body = ValhallaRoutes.routeBody(fix.point, heading, target.point, wishes, count, exclude, narrative)
-            val text = guarded { fetch("Route", ValhallaRoutes.routeUrl(endpoint, body)) }
             try {
+                // Too long is either too many characters for the reader (parse) or too many bytes (guarded).
+                val text = guarded { fetch("Route", ValhallaRoutes.routeUrl(endpoint, body)) }
                 return ValhallaRoutes.parse(text, wishes)
             } catch (error: RouteServiceException) {
                 if (error.kind != RouteServiceException.Kind.TOO_LONG) throw error
@@ -806,10 +808,19 @@ internal class OwnerNavigationLane(
         return compared[best ?: 0]
     }
 
-    /** An HTTP 400 of the route service means "no way found" (Valhalla error 442 and kin); it is named so. */
+    /**
+     * An HTTP 400 of the route service means "no way found" (Valhalla error 442 and kin); it is named so. An answer
+     * over the reader's byte limit (256 kB, [at.heinz.deviceai.lanes.ApprovedAreaReadRunner.MAX_BYTES]) is a route
+     * too long for one answer: the shorter forms (no alternatives, no texts) are tried next.
+     */
     private fun guarded(read: () -> String): String = try { read() } catch (error: IllegalArgumentException) {
-        if (error.message.orEmpty().contains("HTTP 400")) throw RouteServiceException(RouteServiceException.Kind.NO_ROUTE,
-            "Kein Weg gefunden") else throw error
+        val message = error.message.orEmpty()
+        when {
+            message.contains("HTTP 400") -> throw RouteServiceException(RouteServiceException.Kind.NO_ROUTE, "Kein Weg gefunden")
+            message.contains("response is too large") ->
+                throw RouteServiceException(RouteServiceException.Kind.TOO_LONG, "Antwort zu groß")
+            else -> throw error
+        }
     }
 
     private fun failureText(error: Throwable): String {
@@ -826,7 +837,11 @@ internal class OwnerNavigationLane(
                 "Der Routendienst nimmt gerade keine weiteren Anfragen an. Versuch es in einer Minute noch einmal."
             error is CancellationException || message.contains("abgebrochen") -> "Die Routenberechnung wurde abgebrochen."
             message.contains("Ein anderer Auftrag") -> BUSY
-            else -> "Der Routendienst war nicht erreichbar" + (message.take(80).takeIf { it.isNotBlank() }?.let { " ($it)" } ?: "") + "."
+            else -> {
+                // The transport's own words are English and technical: they go to the work log, not into the reply.
+                host.activity("NAVIGATION · Routendienst nicht erreichbar · " + WorldText.plain(message, 120))
+                "Der Routendienst war nicht erreichbar. Versuch es gleich noch einmal."
+            }
         }
     }
 
