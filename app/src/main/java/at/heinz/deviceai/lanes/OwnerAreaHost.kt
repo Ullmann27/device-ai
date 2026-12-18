@@ -33,8 +33,23 @@ internal interface OwnerAreaHost {
     /** A reply to the owner's turn that did not come from the model: shown and spoken. */
     fun reply(request: String, text: String)
 
+    /**
+     * A reply that repeats the owner's private device data or other people's words (call log, SMS): shown in the chat
+     * but not kept in its history, spoken only with the device voice, and never part of the model's context (only the
+     * owner's sentence with a fixed label is); the cloud brain refuses a later request that carries it. The default
+     * exists for test hosts only; the Activity overrides it.
+     */
+    fun replyPrivate(request: String, text: String) = reply(request, text)
+
     /** A later report of the lane (shown and spoken), e.g. when a background read is done. */
     fun say(text: String)
+
+    /**
+     * A [reply] whose text carries display directives of the holo deck, each on a line of its own ([[D1 zahl | …]],
+     * [[TAFEL | …]], see ui/Command03HoloScript): they become the deck's displays as the voice reaches the text after
+     * them; the rest is shown and spoken like [reply]. The default (test hosts) only takes the directives out.
+     */
+    fun replyWithDisplays(request: String, text: String) = reply(request, at.heinz.deviceai.ui.Command03HoloScript.parse(text).text)
 
     /** One line of the work log ("TELEFON · Wählfeld geöffnet"). */
     fun activity(line: String)
@@ -66,6 +81,28 @@ internal interface OwnerAreaHost {
 
     /** A short local job on the single work lane with a visible step; no model. [done] is always called. */
     fun <T> runJob(request: String, label: String, work: () -> T, done: (Result<T>) -> Unit)
+
+    /**
+     * [replyPrivate] with display directives like [replyWithDisplays]: the case file's findings are words of others
+     * from the owner's papers, so they stay on the device (device voice, not kept, not in the model's context) while
+     * the deck shows them. The default (test hosts) only takes the directives out.
+     */
+    fun replyPrivateWithDisplays(request: String, text: String) =
+        replyPrivate(request, at.heinz.deviceai.ui.Command03HoloScript.parse(text).text)
+
+    /** The documents read in this conversation, oldest first (the conversation keeps at most six). Reading only. */
+    fun sessionDocuments(): List<OwnerAreaDocument> = emptyList()
+
+    /** Whether [OwnerAreaDeviceJob.generate] can answer now. */
+    fun deviceModel(): OwnerAreaDeviceModel = OwnerAreaDeviceModel.NOT_LOADED
+
+    /**
+     * A job on the single work lane that reads documents of this conversation page by page and may ask the model ON
+     * THE DEVICE ([OwnerAreaDeviceJob]); nothing of it goes online or to the cloud brain. STOP ends it. [done] is
+     * always called on the UI thread; a stop or a changed conversation is a CancellationException. Default: refused.
+     */
+    fun <T> runDeviceJob(request: String, label: String, work: (OwnerAreaDeviceJob) -> T, done: (Result<T>) -> Unit) =
+        done(Result.failure(IllegalStateException("Dieser Host hat keine Gerätearbeit")))
 
     /**
      * Puts a named record into the stage snapshot (null removes it). Keys belong to the areas: "figure" (avatar),
