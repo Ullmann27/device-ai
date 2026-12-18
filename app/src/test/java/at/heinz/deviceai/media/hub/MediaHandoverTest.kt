@@ -34,12 +34,17 @@ class MediaHandoverTest {
         assertEquals(android.view.KeyEvent.KEYCODE_MEDIA_PAUSE, MediaWish.Command.PAUSE.keyCode)
         assertEquals(android.view.KeyEvent.KEYCODE_MEDIA_NEXT, MediaWish.Command.NEXT.keyCode)
         assertEquals(android.view.KeyEvent.KEYCODE_MEDIA_PREVIOUS, MediaWish.Command.PREVIOUS.keyCode)
+        assertEquals(android.view.KeyEvent.KEYCODE_MEDIA_STOP, MediaWish.Command.STOP.keyCode)
+        assertEquals(android.content.Intent.ACTION_MAIN, MediaHandover.ACTION_MAIN)
     }
 
     @Test fun servicesCarryTheAppsNamedByTheirAssetLinks() {
         assertEquals("com.google.android.youtube", MediaService.YOUTUBE.packageName)
         assertEquals("com.spotify.music", MediaService.SPOTIFY.packageName)
         assertEquals("com.netflix.mediaclient", MediaService.NETFLIX.packageName)
+        assertEquals("com.google.android.apps.youtube.music", MediaService.YOUTUBE_MUSIC.packageName)
+        assertEquals("at.orf.android.oe3", RadioStation.OE3.appPackage)
+        assertTrue(MediaText.isAppId(RadioStation.OE3.appPackage))
         MediaService.entries.forEach { assertTrue(it.packageName, MediaText.isAppId(it.packageName)) }
     }
 
@@ -47,7 +52,7 @@ class MediaHandoverTest {
         val launches = MediaHandover.open(MediaReference.YouTubeVideo(id))
         assertEquals(2, launches.size)
         assertEquals(MediaLaunch(MediaService.YOUTUBE, MediaHandover.ACTION_VIEW, "https://www.youtube.com/watch?v=$id",
-            "com.google.android.youtube", emptyMap(), MediaBasis.APP_LINK, "Video in YouTube öffnen"), launches[0])
+            "com.google.android.youtube", emptyMap(), MediaBasis.APP_LINK, "Das Video in YouTube öffnen"), launches[0])
         assertEquals(launches[0].copy(packageName = ""), launches[1])
         assertEquals("https://www.youtube.com/watch?v=$id&t=90s", MediaHandover.open(MediaReference.YouTubeVideo(id, 90))[0].uri)
         // A Shorts video opens by the same address.
@@ -62,7 +67,7 @@ class MediaHandoverTest {
         val byHandle = MediaHandover.open(MediaReference.YouTubeHandle("müller.tv"))
         assertEquals("https://www.youtube.com/@m%C3%BCller.tv", byHandle[0].uri)
         assertEquals(MediaBasis.UNCONFIRMED, byHandle[0].basis)
-        assertEquals("Kanal @müller.tv in YouTube öffnen", byHandle[0].summary)
+        assertEquals("Den Kanal @müller.tv in YouTube öffnen", byHandle[0].summary)
     }
 
     @Test fun opensSpotifyContentAsTheContentLinkingGuideDescribes() {
@@ -159,18 +164,52 @@ class MediaHandoverTest {
         }
     }
 
+    @Test fun youTubeMusicPlaysLikeSpotifyAndSearchesOnItsOwnSite() {
+        val search = MediaHandover.search(MediaService.YOUTUBE_MUSIC, "Radio Ga Ga")
+        assertEquals("https://music.youtube.com/search?q=Radio%20Ga%20Ga", search[0].uri)
+        assertEquals("com.google.android.apps.youtube.music", search[0].packageName)
+        assertEquals("", search[1].packageName)
+        val play = MediaHandover.play(MediaService.YOUTUBE_MUSIC, "Queen")
+        assertEquals(3, play.size)
+        assertEquals(MediaHandover.ACTION_PLAY_FROM_SEARCH, play[0].action)
+        assertEquals("com.google.android.apps.youtube.music", play[0].packageName)
+        assertEquals(MediaBasis.UNCONFIRMED, play[0].basis)
+        assertEquals("„Queen“ in YouTube Music abspielen", play[0].summary)
+        assertEquals("https://music.youtube.com/search?q=Queen", play[1].uri)
+    }
+
+    @Test fun theRadioIsItsOwnAppOrItsOwnWebsiteAndNoStreamAddress() {
+        val launches = MediaHandover.radio(RadioStation.OE3)
+        assertEquals(2, launches.size)
+        assertEquals(MediaHandover.ACTION_MAIN, launches[0].action)
+        assertEquals("", launches[0].uri)
+        assertEquals("at.orf.android.oe3", launches[0].packageName)
+        assertEquals("Die Ö3-App öffnen", launches[0].summary)
+        assertEquals(MediaHandover.ACTION_VIEW, launches[1].action)
+        assertEquals("https://oe3.orf.at/", launches[1].uri)
+        assertEquals("", launches[1].packageName)
+        assertEquals("oe3.orf.at öffnen", launches[1].summary)
+        // Nothing of it is a stream: no audio address, no extras for a player.
+        launches.forEach { launch ->
+            assertTrue(launch.extras.isEmpty())
+            assertFalse(launch.uri, Regex("\\.(?:mp3|aac|m3u8?|pls)|shoutcast|icecast", RegexOption.IGNORE_CASE).containsMatchIn(launch.uri))
+        }
+    }
+
     @Test fun everyLaunchIsAnHttpsAddressOrADatalessIntent() {
         val all = MediaHandover.open(MediaReference.YouTubeVideo(id)) + MediaHandover.open(MediaReference.NetflixTitle("1")) +
             MediaHandover.open(MediaReference.SpotifyItem(SpotifyKind.TRACK, spotify), own) +
-            MediaService.entries.flatMap { MediaHandover.search(it, "x y") + MediaHandover.play(it, "x y") } + MediaHandover.play(null, "x y")
+            MediaService.entries.flatMap { MediaHandover.search(it, "x y") + MediaHandover.play(it, "x y") } + MediaHandover.play(null, "x y") +
+            MediaHandover.radio(RadioStation.OE3)
         assertTrue(all.size >= 15)
         all.forEach { launch ->
             when (launch.action) {
                 MediaHandover.ACTION_VIEW -> assertTrue(launch.uri, launch.uri.startsWith("https://"))
-                MediaHandover.ACTION_PLAY_FROM_SEARCH -> assertEquals("", launch.uri)
+                MediaHandover.ACTION_PLAY_FROM_SEARCH, MediaHandover.ACTION_MAIN -> assertEquals("", launch.uri)
                 else -> throw AssertionError(launch.action)
             }
-            assertTrue(launch.packageName.isEmpty() || launch.packageName == launch.service?.packageName)
+            assertTrue(launch.packageName.isEmpty() || launch.packageName == launch.service?.packageName ||
+                (launch.action == MediaHandover.ACTION_MAIN && RadioStation.entries.any { it.appPackage == launch.packageName }))
             assertTrue(launch.summary.isNotBlank())
         }
     }

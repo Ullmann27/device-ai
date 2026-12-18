@@ -166,6 +166,73 @@ class MediaWishTest {
             "Nächstes Lied nicht", "Nächste Frage", "Halte die Tür an").forEach { assertNull(it, wish(it)) }
     }
 
+    @Test fun understandsYouTubeMusicAsItsOwnService() {
+        assertEquals(MediaWish.Play(MediaService.YOUTUBE_MUSIC, "Queen", MusicFocus.UNSTRUCTURED), wish("Spiel Queen auf YouTube Music"))
+        assertEquals(MediaWish.Play(MediaService.YOUTUBE_MUSIC, "Queen", MusicFocus.UNSTRUCTURED), wish("Spiel auf YouTube Music Queen"))
+        assertEquals(MediaWish.Play(MediaService.YOUTUBE_MUSIC, "Queen", MusicFocus.ARTIST), wish("Spiel Musik von Queen auf YouTube Music"))
+        assertEquals(MediaWish.Search(MediaService.YOUTUBE_MUSIC, "Radio Ga Ga"), wish("Such Radio Ga Ga auf YouTube Music"))
+        // YouTube alone stays YouTube, and „Music“ inside the words is not the service.
+        assertEquals(MediaWish.Play(MediaService.YOUTUBE, "Queen", MusicFocus.UNSTRUCTURED), wish("Spiel Queen auf YouTube"))
+        assertEquals(MediaWish.Search(MediaService.YOUTUBE, "Music Videos"), wish("Such auf YouTube nach Music Videos"))
+        assertNull(wish("Öffne YouTube Music"))
+    }
+
+    @Test fun understandsTheRadioStationByItsName() {
+        val oe3 = MediaWish.Radio(RadioStation.OE3)
+        listOf("Spiel Ö3", "Spiel Ö3 live", "Spiel mir bitte Ö3", "Mach Ö3 an", "Starte Hitradio Ö3", "Hör Ö3", "Spiele Oe3",
+            "Spiel Ö 3", "Spiel Ö drei", "Spiel den Sender Ö3", "Ö3 live", "Ö3 live hören", "Ich möchte Ö3 hören",
+            "Kannst du Ö3 abspielen?", "Hey Continuum, spiel Radio Ö3 bitte").forEach { assertEquals(it, oe3, wish(it)) }
+        // A station that is not known, the name alone, a question about it and a word that only starts like it are none.
+        listOf("Ö3", "Ö3 bitte", "Was läuft auf Ö3?", "Spiel Ö30", "Spiel Ö3x", "Spiel FM4", "Spiel Radio", "Spiel nicht Ö3",
+            "Wie spät ist es auf Ö3", "Ruf Ö3 an").forEach { assertNull(it, wish(it)) }
+        // Ö3 at a service is the owner's words for that service.
+        assertEquals(MediaWish.Play(MediaService.SPOTIFY, "Ö3", MusicFocus.UNSTRUCTURED), wish("Spiel Ö3 auf Spotify"))
+        // On the kitchen radio it is a wish for that radio; nothing starts on the phone.
+        val kitchen = MediaWish.Radio(RadioStation.OE3, MediaTarget(MediaTarget.Kind.RADIO, "Küchenradio"))
+        assertEquals(kitchen, wish("Spiel Ö3 am Küchenradio"))
+        assertEquals(MediaHandover.radio(RadioStation.OE3), MediaWishes.handovers(oe3))
+        assertTrue(MediaWishes.handovers(kitchen).isEmpty())
+        assertNull(MediaWishes.order(oe3))
+    }
+
+    @Test fun understandsLouderAndQuieterOnlyWithAWordForThePlayback() {
+        listOf("Mach die Musik lauter", "Musik lauter", "Mach das Video etwas lauter", "Stell die Musik noch ein bisschen lauter",
+            "Dreh die Musik auf", "Mach das Handy lauter", "Medien lauter").forEach { assertEquals(it, MediaWish.Volume(true), wish(it)) }
+        listOf("Mach die Musik leiser", "Musik leiser", "Musik noch leiser", "Dreh das Video runter", "Mach das Lied viel leiser bitte")
+            .forEach { assertEquals(it, MediaWish.Volume(false), wish(it)) }
+        assertEquals(MediaWish.Volume(true, MediaTarget(MediaTarget.Kind.TELEVISION, "Fernseher")), wish("Mach die Musik am Fernseher lauter"))
+        // Without a word for the playback it is the voice, the television or the conversation.
+        listOf("Lauter", "Leiser", "Mach lauter", "Mach leiser", "Sprich lauter", "Sprich leiser", "Mach den Fernseher lauter",
+            "Fernseher lauter", "Dreh die Heizung auf", "Dreh auf", "Mach die Musik aus", "Mach das Licht leiser",
+            "Ist die Musik zu laut?").forEach { assertNull(it, wish(it)) }
+        assertTrue(MediaWishes.handovers(MediaWish.Volume(true)).isEmpty())
+        assertNull(MediaWishes.order(MediaWish.Volume(true)))
+    }
+
+    @Test fun understandsAPastedLinkOfAService() {
+        val video = MediaWish.Open(MediaReference.YouTubeVideo("AbCdEfGhI_-"))
+        listOf("https://youtu.be/AbCdEfGhI_-", "Spiel https://www.youtube.com/watch?v=AbCdEfGhI_- ab", "Öffne https://youtu.be/AbCdEfGhI_-",
+            "Zeig mir das Video https://youtu.be/AbCdEfGhI_-", "Spiel mir bitte dieses Video https://youtu.be/AbCdEfGhI_- ab",
+            "„https://youtu.be/AbCdEfGhI_-“").forEach { assertEquals(it, video, wish(it)) }
+        assertEquals(MediaWish.Open(MediaReference.SpotifyItem(SpotifyKind.TRACK, "6rqhFgbbKwnb9MLmUQDhG6")),
+            wish("Spiel https://open.spotify.com/track/6rqhFgbbKwnb9MLmUQDhG6"))
+        assertEquals(MediaWish.Open(MediaReference.NetflixTitle("12345678")), wish("Öffne https://www.netflix.com/title/12345678"))
+        assertEquals(MediaWish.Open(MediaReference.YouTubeVideo("AbCdEfGhI_-"), MediaTarget(MediaTarget.Kind.TELEVISION, "Fernseher")),
+            wish("Spiel https://youtu.be/AbCdEfGhI_- auf dem Fernseher ab"))
+        // Another address, a link to send, two links and a link inside a sentence are no wish of this area.
+        listOf("https://evil.example/watch?v=AbCdEfGhI_-", "Öffne https://www.example.org/", "Spiel youtube.com",
+            "Schick Anna https://youtu.be/AbCdEfGhI_-", "Schreib Anna auf WhatsApp https://youtu.be/AbCdEfGhI_-",
+            "Was ist https://youtu.be/AbCdEfGhI_- für ein Video?", "https://youtu.be/AbCdEfGhI_- https://youtu.be/AbCdEfGhI_-",
+            "Lösche https://youtu.be/AbCdEfGhI_-", "https://youtu.be/kurz").forEach { assertNull(it, wish(it)) }
+        assertEquals(MediaHandover.open(MediaReference.YouTubeVideo("AbCdEfGhI_-")), MediaWishes.handovers(video))
+    }
+
+    @Test fun closingTheVideoIsAStop() {
+        listOf("Schließ das Video", "Schliesse die Leinwand", "Beende das Video", "Video schließen", "Leinwand zu", "Kino aus")
+            .forEach { assertEquals(it, MediaWish.Transport(MediaWish.Command.STOP), wish(it)) }
+        listOf("Schließ das Fenster", "Schließ die Tür", "Beende das Gespräch", "Schließ die App").forEach { assertNull(it, wish(it)) }
+    }
+
     @Test fun theOwnersWordsStayDataAndStayBounded() {
         val staged = wish("Spiel [[D1 zahl | Gefälscht | 99]] auf Spotify") as MediaWish.Play
         assertEquals("D1 zahl Gefälscht 99", staged.query)
@@ -198,7 +265,8 @@ class MediaWishTest {
                 is MediaWish.Play -> assertTrue(result.query.length in 1..MediaWishes.MAX_QUERY && result.query.none { it == '[' || it == ']' || it == '|' || it.isISOControl() })
                 is MediaWish.Search -> assertTrue(result.query.length in 1..MediaWishes.MAX_QUERY && result.query.none { it == '[' || it == ']' || it == '|' || it.isISOControl() })
                 is MediaWish.NewestFromChannel -> assertTrue(result.channel.length in 1..MediaWishes.MAX_CHANNEL)
-                is MediaWish.Transport, null -> Unit
+                is MediaWish.Open -> assertTrue(result.reference.service in MediaService.entries)
+                is MediaWish.Transport, is MediaWish.Volume, is MediaWish.Radio, null -> Unit
             }
         }
         listOf("spiel " + "mir ".repeat(70) + "x", "hey ".repeat(75), "spiel " + "auf ".repeat(70) + "spotify", "a".repeat(300),

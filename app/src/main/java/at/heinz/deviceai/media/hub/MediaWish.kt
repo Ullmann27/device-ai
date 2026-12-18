@@ -27,11 +27,20 @@ sealed interface MediaWish {
     /** A command for whatever is playing on [target] right now. */
     data class Transport(val command: Command, override val target: MediaTarget = MediaTarget.PHONE) : MediaWish
 
+    /** Louder ([up]) or quieter for what is playing on [target] ("Mach die Musik lauter"). */
+    data class Volume(val up: Boolean, override val target: MediaTarget = MediaTarget.PHONE) : MediaWish
+
+    /** A live radio station by its name ("Spiel Ö3", "Ich will Ö3 hören"). */
+    data class Radio(val station: RadioStation, override val target: MediaTarget = MediaTarget.PHONE) : MediaWish
+
+    /** A link of one of the services that the owner pasted or dictated ("Spiel https://youtu.be/… ab"). */
+    data class Open(val reference: MediaReference, override val target: MediaTarget = MediaTarget.PHONE) : MediaWish
+
     /**
      * [keyCode]: Android's media key for the command (`KeyEvent.KEYCODE_MEDIA_…`). It is for the phone only; for
      * another target the home area sends the device's own key for the command.
      */
-    enum class Command(val keyCode: Int) { PLAY(126), PAUSE(127), NEXT(87), PREVIOUS(88) }
+    enum class Command(val keyCode: Int) { PLAY(126), PAUSE(127), NEXT(87), PREVIOUS(88), STOP(86) }
 }
 
 /**
@@ -63,7 +72,9 @@ object MediaWishes {
     private fun pattern(service: MediaService): String = aliases.getValue(service).sortedByDescending { it.length }
         .joinToString("|") { alias -> alias.trim().split(Regex("\\s+")).joinToString("\\s+") { Regex.escape(it) } }
     private val YT = pattern(MediaService.YOUTUBE)
-    private val ANY = MediaService.entries.joinToString("|") { pattern(it) }
+    /** Longest names first: „auf YouTube Music Queen“ must not end as YouTube with the words „Music Queen“. */
+    private val ANY = aliases.values.flatten().distinct().sortedByDescending { it.length }
+        .joinToString("|") { alias -> alias.trim().split(Regex("\\s+")).joinToString("\\s+") { Regex.escape(it) } }
     private val keys: Map<String, MediaService> = aliases.flatMap { (service, names) ->
         names.map { OwnerUnderstandingLexicon.letters(it) to service }
     }.toMap()
@@ -103,7 +114,30 @@ object MediaWishes {
         form("spiele?\\s+(?:das\\s+nächste|den\\s+nächsten|das\\s+naechste|den\\s+naechsten)\\s+$THING") to MediaWish.Command.NEXT,
         form("(?:vorherige[sr]|vorige[sr])\\s+$THING") to MediaWish.Command.PREVIOUS,
         form("spiele?\\s+(?:das\\s+vorherige|den\\s+vorherigen|das\\s+vorige|den\\s+vorigen)\\s+$THING") to MediaWish.Command.PREVIOUS,
-        form("ein(?:en)?\\s+$THING\\s+(?:zurück|zurueck)") to MediaWish.Command.PREVIOUS)
+        form("ein(?:en)?\\s+$THING\\s+(?:zurück|zurueck)") to MediaWish.Command.PREVIOUS,
+        // Ending the video on the stage's screen (or, without one, the media key "stop").
+        form("(?:schließe?|schliesse?|schliess|beende)\\s+(?:das\\s+video|die\\s+leinwand|das\\s+kino)") to MediaWish.Command.STOP,
+        form("(?:video|leinwand|kino)\\s+(?:schließen|schliessen|beenden|aus|zu)") to MediaWish.Command.STOP)
+
+    /** Only with a word for the playback: a bare „lauter“ can mean the voice, the television or the conversation. */
+    private const val SOUNDING = "(?:die\\s+musik|das\\s+video|das\\s+lied|den\\s+song|die\\s+wiedergabe|das\\s+handy|die\\s+medien)"
+    private const val BIT = "(?:(?:noch\\s+)?(?:etwas|ein\\s+bisschen|ein\\s+wenig|ein\\s+stück|ein\\s+stueck|viel)\\s+|noch\\s+)?"
+    private val volume: List<Regex> = listOf(
+        form("(?:mach|mache|stell|stelle|dreh|drehe)\\s+$SOUNDING\\s+$BIT(?<dir>lauter|leiser)"),
+        form("(?:musik|video|lied|wiedergabe|handy|medien)\\s+$BIT(?<dir>lauter|leiser)"),
+        form("(?:dreh|drehe)\\s+$SOUNDING\\s+$BIT(?<dir>auf|rauf|hoch|ab|runter|herunter)"))
+    private val upwards = setOf("lauter", "auf", "rauf", "hoch")
+
+    /** „Ö3“ as dictation writes it: „Ö3“, „Oe3“, „Ö 3“, „Ö drei“, with or without „Hitradio“. */
+    private const val OE3 = "(?:hitradio\\s+|radio\\s+|den\\s+sender\\s+)?(?:ö|oe)\\s?(?:3|drei)(?![\\p{L}\\p{N}])"
+    private val radio: List<Regex> = listOf(
+        form("(?:spiele?|starte?|mach|mache)\\s+$POLITE$OE3(?:\\s+live)?(?:\\s+(?:an|ab|ein))?"),
+        form("(?:hör|höre|hoer|hoere)\\s+$POLITE$OE3(?:\\s+live)?"),
+        form("$OE3\\s+live(?:\\s+(?:hören|hoeren|spielen|abspielen|anmachen))?"))
+
+    /** A pasted or dictated link: alone, or behind „spiel“, „zeig“, „öffne“. */
+    private val linkForm = form("(?:(?:$PLAY_VERB|$SHOW_VERB|öffne|oeffne|starte?)\\s+$POLITE" +
+        "(?:(?:das|dieses|den|diesen)\\s+(?:video|lied|song|link|titel)\\s+)?)?(?<link>\\S+?)(?:\\s+(?:ab|an))?")
 
     private val negated = Regex("^(?:nicht|kein|keine|keinen|keins|nie|niemals|bloß\\s+nicht|bloss\\s+nicht)(?![\\p{L}\\p{N}])", options)
     private val searchLead = Regex("^(?:nach\\s+)?(?:(?:ein|das|die|ein\\s+paar)\\s+)?(?:(?:$YT)[-\\s]?)?videos?\\s+" +
@@ -143,12 +177,18 @@ object MediaWishes {
         if (whole.isEmpty()) return null
         val (text, target) = placed(whole) ?: return null
         transport.firstOrNull { it.first.matches(text) }?.let { return MediaWish.Transport(it.second, target) }
+        volume.firstNotNullOfOrNull { it.matchEntire(text) }?.let { match ->
+            return MediaWish.Volume(match.groups["dir"]!!.value.lowercase() in upwards, target)
+        }
         val wish = direct(text) ?: reworded(text)?.let(::direct) ?: return null
         return if (target.isPhone) wish else when (wish) {
             is MediaWish.Search -> wish.copy(target = target)
             is MediaWish.Play -> wish.copy(target = target)
             is MediaWish.NewestFromChannel -> wish.copy(target = target)
             is MediaWish.Transport -> wish.copy(target = target)
+            is MediaWish.Volume -> wish.copy(target = target)
+            is MediaWish.Radio -> wish.copy(target = target)
+            is MediaWish.Open -> wish.copy(target = target)
         }
     }
 
@@ -184,6 +224,10 @@ object MediaWishes {
     }
 
     private fun direct(text: String): MediaWish? {
+        linkForm.matchEntire(text)?.let { match ->
+            MediaReferences.parse(clean(match.groups["link"]!!.value))?.let { return MediaWish.Open(it) }
+        }
+        if (radio.any { it.matches(text) }) return MediaWish.Radio(RadioStation.OE3)
         newest.matchEntire(text)?.let { match ->
             var channel = clean(match.groups["ch"]!!.value)
             channelLead.matchEntire(channel)?.let { channel = clean(it.groups["rest"]!!.value) }
@@ -207,7 +251,7 @@ object MediaWishes {
         var focus = MediaHandover.MusicFocus.UNSTRUCTURED
         if (service == MediaService.YOUTUBE) searchLead.matchEntire(query)?.let { query = clean(it.groups["rest"]!!.value) }
         if (show) afterWord.matchEntire(query)?.let { query = clean(it.groups["rest"]!!.value) }
-        if (service == null || service == MediaService.SPOTIFY) {
+        if (service == null || service == MediaService.SPOTIFY || service == MediaService.YOUTUBE_MUSIC) {
             focusLeads.firstNotNullOfOrNull { (lead, kind) -> lead.matchEntire(query)?.let { it to kind } }?.let { (match, kind) ->
                 query = clean(match.groups["rest"]!!.value); focus = kind
             }
@@ -229,10 +273,12 @@ object MediaWishes {
      * video of a channel that is not known by its id: finding it needs the channel's id, so the caller resolves the
      * channel first and only then opens a [MediaReference].
      */
-    fun handovers(wish: MediaWish): List<MediaLaunch> = if (!wish.target.isPhone) emptyList() else when (wish) {
+    fun handovers(wish: MediaWish, ownPackage: String = ""): List<MediaLaunch> = if (!wish.target.isPhone) emptyList() else when (wish) {
         is MediaWish.Search -> MediaHandover.search(wish.service, wish.query)
         is MediaWish.Play -> MediaHandover.play(wish.service, wish.query, wish.focus)
-        is MediaWish.NewestFromChannel, is MediaWish.Transport -> emptyList()
+        is MediaWish.Radio -> MediaHandover.radio(wish.station)
+        is MediaWish.Open -> MediaHandover.open(wish.reference, ownPackage)
+        is MediaWish.NewestFromChannel, is MediaWish.Transport, is MediaWish.Volume -> emptyList()
     }
 
     /**
@@ -244,7 +290,8 @@ object MediaWishes {
         val content = when (wish) {
             is MediaWish.Search -> MediaOrders.query(wish.service, wish.query, play = false)
             is MediaWish.Play -> MediaOrders.query(wish.service, wish.query, play = true, focus = wish.focus)
-            is MediaWish.NewestFromChannel, is MediaWish.Transport -> null
+            is MediaWish.Open -> MediaContent.Item(wish.reference)
+            is MediaWish.NewestFromChannel, is MediaWish.Transport, is MediaWish.Volume, is MediaWish.Radio -> null
         } ?: return null
         return MediaOrders.of(wish.target, content, ownPackage)
     }
