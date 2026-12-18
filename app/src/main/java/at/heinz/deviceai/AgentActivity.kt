@@ -642,9 +642,12 @@ class AgentActivity : Activity() {
             refreshDashboard()
             refreshSendButtonPresentation()
             botRosterDialog?.refreshRuntimeStatus()
-            // Heat/W4: a resting stage needs no five-second readouts; waking it re-arms this at once.
+            // Heat/W4: a resting stage needs no five-second readouts; waking it re-arms this at once. A dialog in
+            // front (the bot roster reads its live status from this tick) keeps them: touches in a dialog never
+            // reach onUserInteraction, so the stage behind it rests although the owner is busy in front of it.
             mainHandler.postDelayed(this,
-                if (stageRest.level == at.heinz.deviceai.heat.StageRestPolicy.Level.AWAKE) 5_000L else 30_000L)
+                if (stageRest.level == at.heinz.deviceai.heat.StageRestPolicy.Level.AWAKE || !hasWindowFocus()) 5_000L
+                else 30_000L)
         }
     }
 
