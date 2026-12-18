@@ -163,6 +163,21 @@ class ThinkAlongTurnTest {
         assertFalse(gate.contains("mayUseLocalOnlyMemory"))
     }
 
+    @Test fun aPausedChainCountsOnlyWhileItsOwnResumePathTakesAnAnswer() {
+        // A chain paused more than 10 minutes ago (or in another chat) takes no answer any more: it must not keep the
+        // question back and the think-along off for the rest of the Activity's life.
+        val activity = activitySource()
+        val waiting = activity.substringAfter("private fun pausedTaskChainWaiting(): Boolean =").substringBefore("\n\n")
+        assertTrue(waiting.contains("it.first == sessionId"))
+        assertTrue(waiting.contains("android.os.SystemClock.elapsedRealtime() - pausedTaskChainAt <= 10 * 60_000L"))
+        assertTrue(activity.contains("pausedTaskChain?.takeIf { it.first == sessionId &&\n" +
+            "            android.os.SystemClock.elapsedRealtime() - pausedTaskChainAt <= 10 * 60_000L }"))
+        val mayAsk = activity.substringAfter("private fun ownerClarityMayAsk(): Boolean =").substringBefore("\n\n")
+        assertTrue(mayAsk.contains("!pausedTaskChainWaiting()") && !mayAsk.contains("pausedTaskChain =="))
+        val moment = activity.substringAfter("private fun readThinkAlongMoment(text: String) =").substringBefore("\n\n")
+        assertTrue(moment.contains("running = ownerMission.active || pausedTaskChainWaiting()"))
+    }
+
     @Test fun fitsIntoTheExistingPromptFrame() {
         val body = "You are Device AI running on-device.\nAktueller Auftrag:\nWie funktioniert ein Motor?\n"
         val tail = "\nAntworte direkt und ausführlich als Text.\n"

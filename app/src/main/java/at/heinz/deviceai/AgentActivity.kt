@@ -13685,9 +13685,16 @@ class AgentActivity : Activity() {
     private val ownerClarity = at.heinz.deviceai.understanding.OwnerClarityDialogue()
     private val thinkAlong = at.heinz.deviceai.understanding.ThinkAlongLedger()
 
+    /**
+     * A paused task chain still waits for the owner's answer: the same chat and the same 10-minute window in which its
+     * own resume path takes an answer. An older one takes none, so it must not silence the question back for good.
+     */
+    private fun pausedTaskChainWaiting(): Boolean = pausedTaskChain?.let { it.first == sessionId &&
+        android.os.SystemClock.elapsedRealtime() - pausedTaskChainAt <= 10 * 60_000L } == true
+
     /** Nothing else waits for the owner's answer and nothing runs: only then the app may ask a question of its own. */
     private fun ownerClarityMayAsk(): Boolean = ownerOpenQuestions.waiting() == null && !ownerMission.active &&
-        pausedTaskChain == null && pendingConversationSelection == null && selectedBot == null &&
+        !pausedTaskChainWaiting() && pendingConversationSelection == null && selectedBot == null &&
         !neuralCoach.isActive() && computerController?.active != true
 
     /**
@@ -13742,7 +13749,7 @@ class AgentActivity : Activity() {
     /** The moment of a plain owner model turn for the think-along budget, read once on the UI thread. */
     private fun readThinkAlongMoment(text: String) = at.heinz.deviceai.understanding.ThinkAlongMoment(
         initiativeActive = ownerInitiative.level == at.heinz.deviceai.cognitive.OwnerInitiativeLevel.ACTIVE,
-        running = ownerMission.active || pausedTaskChain != null,
+        running = ownerMission.active || pausedTaskChainWaiting(),
         driveMode = driveMode.active,
         // The owner's quiet hours (one setting, kept with the incoming messages; default 22–7).
         quietHours = runCatching {
