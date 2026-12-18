@@ -426,6 +426,22 @@ class AgentActivity : Activity() {
     private val bargeInMonitor by lazy { AndroidBargeInMonitor(this) { onVoiceBargeIn() } }
     private fun voiceBargeInEnabled(): Boolean =
         getSharedPreferences("continuum-voice", MODE_PRIVATE).getBoolean("voice_barge_in", false)
+    /**
+     * Dialogue course of the hands-free conversation (voice/dialog/DialogConductor): thinking pause, spoken controls,
+     * asking back and the moment for announcements, inside the existing mode. Switchable in the conversation settings.
+     */
+    private val dialogConductor by lazy { at.heinz.deviceai.voice.dialog.DialogConductor(DialogHostAdapter()) }
+    private val dialogTick = Runnable { if (!isFinishing && !isDestroyed) dialogConductor.tick(dialogNow()) }
+    /** The recogniser round of this speech scope generation belongs to the dialogue course while [dialogRoundOpen]. */
+    private var dialogRoundGeneration = -1L
+    private var dialogRoundOpen = false
+    private var dialogRoundConfidence: Float? = null
+    private var dialogPromptUtteranceId: String? = null
+    /** A failed round is re-armed by the existing recovery; the dialogue starts none of its own before this time. */
+    private var dialogRetryUntilMs = 0L
+    /** The microphone tap in progress comes from the level monitor over the own voice (interrupting by voice). */
+    private var dialogBargeInTap = false
+    private fun dialogFlowEnabled(): Boolean = at.heinz.deviceai.voice.DialogCourseAndroid.flowEnabled(this)
 
     /** Drive mode: voice-first use while driving. A policy object; every effect is applied explicitly here. */
     private val driveMode = at.heinz.deviceai.cognitive.DriveMode()
@@ -7035,13 +7051,14 @@ class AgentActivity : Activity() {
                         it.value.mode != at.heinz.deviceai.notifications.AnnouncementMode.OFF
                     }.let { count -> if (count == 1) "an · 1 App" else "an · $count Apps" }
                 }
-            )) { _, choice ->
+            ) + at.heinz.deviceai.voice.DialogCourseAndroid.items(this)) { _, choice ->
                 when (choice) {
                     0 -> showConversationSilenceWindowPicker()
                     1 -> {
                         val enable = !voiceBargeInEnabled()
                         if (!enable) bargeInMonitor.stop()
                         voicePrefs.edit().putBoolean("voice_barge_in", enable).apply()
+                        dialogConductor.settingsChanged(dialogNow())
                         Toast.makeText(this, if (enable)
                             "Unterbrechen per Stimme ist an. Sprich im Gesprächsmodus einfach dazwischen. " +
                                 "Löst es falsch aus, schalte es hier wieder ab."
@@ -7050,6 +7067,9 @@ class AgentActivity : Activity() {
                     }
                     2 -> setDriveMode(!driveMode.active, announce = true)
                     3 -> showNotificationAnnouncementSettings()
+                    // Dialogue course (voice/DialogCourseAndroid): course, thinking pause, asking back, fixed voice.
+                    else -> at.heinz.deviceai.voice.DialogCourseAndroid.choose(this, choice - 4,
+                        changed = { dialogConductor.settingsChanged(dialogNow()) }, flowOff = { dialogConductor.end() })
                 }
             }.setNegativeButton("Schließen", null).show()
     }
@@ -7157,10 +7177,13 @@ class AgentActivity : Activity() {
                     .putInt("conversation_silence_window_s", seconds).apply()
                 // An already running session adopts the new window with its next silent result.
                 continuousConversation.silenceWindowMs = seconds * 1_000L
+                dialogConductor.settingsChanged(dialogNow())
                 dialog.dismiss()
                 Toast.makeText(this, "Gesprächspause: " +
                     at.heinz.deviceai.cognitive.ContinuousConversationMode.silenceWindowLabel(seconds) +
-                    ". Das Mikrofon bleibt in dieser Zeit sichtbar aktiv; „Stopp“ oder langes Drücken beendet das Gespräch.",
+                    ". Das Mikrofon bleibt in dieser Zeit sichtbar aktiv; " + (if (dialogFlowEnabled())
+                        "„Gespräch beenden“ oder langes Drücken beendet das Gespräch." else
+                        "„Stopp“ oder langes Drücken beendet das Gespräch."),
                     Toast.LENGTH_LONG).show()
             }.setNegativeButton("Schließen", null).show()
     }
@@ -12297,6 +12320,9 @@ class AgentActivity : Activity() {
         } else if (voiceEngine?.speak(chunk.approvedText, queueMode, null, id) != TextToSpeech.SUCCESS) return false
         // Rebinding keeps hands-free listening closed until the last piece of this reply has finished.
         continuousConversation.assistantSpeechQueued(id)
+        if (dialogConductor.active &&
+            continuousConversation.state == at.heinz.deviceai.cognitive.ContinuousConversationMode.State.SPEAKING)
+            dialogConductor.replySpeechStarted(dialogNow())
         return true
     }
 
@@ -13890,7 +13916,7 @@ class AgentActivity : Activity() {
             pendingConversationSelection == null && selectedBot == null && !neuralCoach.isActive() &&
             computerController?.active != true && !ownerSend.awaitingAnswer && !ownerMission.active &&
             centerDialog?.isShowing != true && readinessDialog?.isShowing != true && input.text.isNullOrBlank() &&
-            !voiceSpeaking && voiceUtteranceId == null &&
+            !voiceSpeaking && voiceUtteranceId == null && dialogAllowsAnnouncement() &&
             !(incomingQuestionTurn == ownerReplyRevision && nowMillis() - incomingQuestionAt < INCOMING_QUESTION_GUARD_MS)
 
         override fun announce(title: String, detail: String, spoken: String): Boolean {
@@ -19391,6 +19417,9 @@ class AgentActivity : Activity() {
         voiceListening=false
         onDeviceSpeech?.shutdown()
         if (preserveContinuousMode) {
+            // The dialogue course starts afresh with the next round of the (suspended or corrected) conversation.
+            dialogRoundOpen = false
+            dialogConductor.end()
             mainHandler.removeCallbacks(conversationListen)
             mainHandler.removeCallbacks(conversationResume)
             mainHandler.removeCallbacks(conversationIdleCheck)
@@ -19401,6 +19430,8 @@ class AgentActivity : Activity() {
 
     private fun stopConversationState() {
         keepCockpitDuringHandsFree = false
+        dialogRoundOpen = false
+        dialogConductor.end()
         mainHandler.removeCallbacks(conversationListen)
         mainHandler.removeCallbacks(conversationResume)
         mainHandler.removeCallbacks(conversationIdleCheck)
@@ -19448,6 +19479,10 @@ class AgentActivity : Activity() {
                 mainHandler.removeCallbacks(conversationIdleCheck)
                 mainHandler.removeCallbacks(conversationListen)
                 mainHandler.removeCallbacks(conversationForegroundRecovery)
+                // Dialogue course: the own voice stops and the window opens anew (an interruption by voice keeps
+                // "weiter" on offer when it brings no words).
+                if (dialogFlowEnabled() && !(dialogBargeInTap && dialogConductor.bargeIn(dialogNow())))
+                    dialogConductor.ownerTap(dialogNow())
                 startVoiceInput()
             }
             else -> endContinuousConversation("Gesprächsmodus beendet: neue Chat-Sitzung.")
@@ -19466,7 +19501,10 @@ class AgentActivity : Activity() {
         continuousConversation.silenceWindowMs = conversationSilenceWindowSeconds() * 1_000L
         if (!continuousConversation.start(sessionId)) return
         refreshConversationMicPresentation()
-        Toast.makeText(this, "Gesprächsmodus an: Nach jeder Antwort höre ich wieder zu. " +
+        Toast.makeText(this, if (dialogFlowEnabled()) "Gesprächsmodus an: Ich höre durchgehend zu und warte deine " +
+            "Denkpause ab, bevor ich antworte. „Stopp“ bricht ab, „Warte“ gibt dir Zeit, „Gespräch beenden“ oder langes " +
+            "Drücken auf das Mikrofon beendet ihn. Geräteaktionen brauchen weiterhin deine ausdrückliche Bestätigung."
+            else "Gesprächsmodus an: Nach jeder Antwort höre ich wieder zu. " +
             "Nach deiner Sprechpause sende ich automatisch. „Stopp“ sagen oder lange auf das Mikrofon drücken beendet ihn. " +
             "Geräteaktionen brauchen weiterhin deine ausdrückliche Bestätigung.", Toast.LENGTH_LONG).show()
         startVoiceInput()
@@ -19481,6 +19519,8 @@ class AgentActivity : Activity() {
     }
 
     private fun pauseContinuousConversationNotice(reason: String) {
+        dialogRoundOpen = false
+        dialogConductor.end()
         refreshConversationMicPresentation()
         if (!isFinishing && !isDestroyed) Toast.makeText(this,
             "Gesprächsmodus pausiert: $reason Mikrofon antippen zum Weitersprechen, lange drücken beendet.",
@@ -19489,6 +19529,8 @@ class AgentActivity : Activity() {
 
     private fun listenForConversationTurn() {
         if (continuousConversation.listeningTurn(sessionId) == null) return
+        // The dialogue course starts its rounds itself: never twice, never while it speaks a question or waits for work.
+        if (dialogConductor.active && (dialogRoundActive() || !dialogConductor.microphoneOpen(dialogNow()))) return
         if (!foregroundLearningActive || isFinishing || isDestroyed) { stopConversationState(); return }
         startVoiceInput()
     }
@@ -19503,6 +19545,15 @@ class AgentActivity : Activity() {
     /** A recognized hands-free utterance becomes one ordinary chat turn via the Send path. */
     private fun applyConversationSpeech(turnToken: Long, recognized: String) {
         if (isFinishing || isDestroyed) return
+        if (dialogRoundActive()) {
+            dialogRoundOpen = false
+            // Dialogue course: one recogniser round is one piece of the owner's turn; the thinking pause decides the end.
+            if (dialogFlowEnabled()) {
+                if (continuousConversation.listeningTurn(sessionId) == turnToken)
+                    dialogConductor.recognized(dialogNow(), recognized, dialogRoundConfidence)
+                return
+            }
+        }
         // A thinking pause is not the end of a turn: an audibly unfinished fragment is kept and joined with
         // what the owner says next, instead of being answered as half a request.
         val spoken = if (continuousConversation.listeningTurn(sessionId) != turnToken) recognized
@@ -19579,6 +19630,17 @@ class AgentActivity : Activity() {
     private fun onConversationListenFailed(turnToken: Long, failure: at.heinz.deviceai.cognitive.LocalSpeechInputPolicy.Failure) {
         val silence = at.heinz.deviceai.cognitive.ContinuousConversationMode.isSilence(failure)
         val recoverable = at.heinz.deviceai.cognitive.ContinuousConversationMode.isRecoverable(failure)
+        if (dialogRoundActive()) {
+            dialogRoundOpen = false
+            if (dialogFlowEnabled() && continuousConversation.listeningTurn(sessionId) == turnToken) {
+                val now = dialogNow()
+                // A round without words is the dialogue's: it waits out its own window and re-arms the recogniser.
+                if (silence) { dialogConductor.roundSilent(now); return }
+                // Any other failure keeps the existing bounded recovery below.
+                dialogConductor.roundFailed(now)
+                dialogRetryUntilMs = now + at.heinz.deviceai.voice.dialog.DialogConductor.RECOVERY_GUARD_MS
+            }
+        }
         // The owner stopped after an unfinished fragment: it is everything that was said, so it is sent now.
         if (silence) ownerTurnAssembler.onSilence()?.let { fragment ->
             deliverConversationSpeech(turnToken, fragment)
@@ -19663,7 +19725,8 @@ class AgentActivity : Activity() {
         if (isFinishing || isDestroyed || !foregroundLearningActive) return
         if (!continuousConversation.active || !(voiceSpeaking || voiceUtteranceId != null)) return
         addToolActivity("Gespräch · Antwort per Stimme unterbrochen")
-        onChatMicrophoneTap()
+        dialogBargeInTap = true
+        try { onChatMicrophoneTap() } finally { dialogBargeInTap = false }
     }
 
     private fun checkConversationReplyIdle() {
@@ -19677,9 +19740,16 @@ class AgentActivity : Activity() {
     }
 
     private fun onConversationSpeechFinished(utteranceId: String, interrupted: Boolean) {
+        if (utteranceId == dialogPromptUtteranceId) {
+            // A question of the dialogue course ("Wie bitte?"), never the reply the existing mode waits for.
+            dialogPromptUtteranceId = null
+            dialogConductor.promptFinished(dialogNow())
+            return
+        }
         when (continuousConversation.assistantSpeechFinished(utteranceId, interrupted)) {
             at.heinz.deviceai.cognitive.ContinuousConversationMode.Decision.LISTEN -> {
                 mainHandler.removeCallbacks(conversationResume)
+                if (dialogConductor.active) dialogConductor.replySpeechFinished(dialogNow())
                 // A waiting announcement is spoken first; the microphone reopens after it.
                 if (speakQueuedNotifications()) return
                 // Short gap so the microphone does not capture the end of our own voice.
@@ -19689,6 +19759,164 @@ class AgentActivity : Activity() {
                 pauseContinuousConversationNotice("Die Antwort wurde unterbrochen.")
             else -> Unit
         }
+    }
+
+    // ------------------------------------------------------------------
+    // Dialogue course of the hands-free conversation (voice/dialog/DialogConductor). The existing mode keeps the
+    // session, the recognizer recovery and the reply; the conductor decides when the owner's turn is over (thinking
+    // pause), takes the spoken controls, asks back and picks the moment for announcements. It grants nothing: a
+    // finished turn takes the normal send path with every confirmation it has today.
+    // ------------------------------------------------------------------
+    private fun dialogNow() = android.os.SystemClock.elapsedRealtime()
+
+    /** The running recognizer round belongs to the dialogue course. */
+    private fun dialogRoundActive() = dialogRoundOpen && dialogRoundGeneration == speechScopeGeneration
+
+    private fun dialogSettings() = at.heinz.deviceai.voice.DialogCourseAndroid.settings(this,
+        continuousConversation.silenceWindowMs, voiceBargeInEnabled(),
+        at.heinz.deviceai.cognitive.LocalAssistantIdentity.safeName(continuumState?.archive?.identityState?.chosenName))
+
+    /** In the dialogue course an unasked announcement waits until nobody talks (DialogFlow.announceSlot). */
+    private fun dialogAllowsAnnouncement(): Boolean {
+        if (!continuousConversation.active || !dialogConductor.active) return true
+        return continuousConversation.state == at.heinz.deviceai.cognitive.ContinuousConversationMode.State.LISTENING &&
+            dialogConductor.announceSlot(dialogNow()) == at.heinz.deviceai.voice.dialog.DialogFlow.AnnounceSlot.NOW
+    }
+
+    private fun dialogRoundEvents(generation: Long) = object : at.heinz.deviceai.cognitive.LocalSpeechSession.RoundEvents {
+        private fun current() = dialogRoundOpen && dialogRoundGeneration == generation && speechScopeGeneration == generation
+        override fun began() { if (current()) dialogConductor.speechBegan(dialogNow()) }
+        override fun ended() { if (current()) dialogConductor.speechEnded(dialogNow()) }
+        override fun scored(confidence: Float?) { if (current()) dialogRoundConfidence = confidence }
+    }
+
+    /**
+     * One short sentence of the dialogue course („Wie bitte?“, a read-back, „Okay, lauter.“) in the offline device
+     * voice: no network voice, no cost. False when it cannot be spoken; it is shown then.
+     */
+    private fun speakDialogPrompt(text: String): Boolean {
+        addToolActivity("Gespräch · " + text.take(160))
+        if (!voiceEnabled || !voiceReady || !foregroundLearningActive || isFinishing || isDestroyed ||
+            !at.heinz.deviceai.cognitive.LocalSpeechInputPolicy.maySpeak(voiceEngine?.voice?.isNetworkConnectionRequired)) {
+            if (!isFinishing && !isDestroyed) Toast.makeText(this, text, Toast.LENGTH_SHORT).show()
+            return false
+        }
+        voiceEngine?.stop()
+        stopVoiceAnimation()
+        val id = "device-ai-dialog-" + UUID.randomUUID()
+        dialogPromptUtteranceId = id
+        voiceUtteranceId = id
+        voiceSignal.activate(id)
+        voiceAvatarText = text
+        val prosody = at.heinz.deviceai.voice.VoiceProfiles.prosody(voiceTestOverride ?: voiceProfileStore.load())
+        voiceEngine?.setPitch(prosody.devicePitch)
+        voiceEngine?.setSpeechRate(prosody.deviceRate)
+        if (voiceEngine?.speak(text, TextToSpeech.QUEUE_FLUSH, null, id) != TextToSpeech.SUCCESS) {
+            dialogPromptUtteranceId = null
+            stopVoiceAnimation(false)
+            return false
+        }
+        return true
+    }
+
+    private inner class DialogHostAdapter : at.heinz.deviceai.voice.dialog.DialogConductor.Host {
+        override fun settings() = dialogSettings()
+
+        override fun listen(cold: Boolean) {
+            if (dialogRoundActive() || isFinishing || isDestroyed || !foregroundLearningActive) return
+            if (cold) onDeviceSpeech?.resetRecognizer()
+            // After a reply the existing mode reopens the microphone itself (conversationResume).
+            if (continuousConversation.state != at.heinz.deviceai.cognitive.ContinuousConversationMode.State.LISTENING) return
+            mainHandler.removeCallbacks(conversationListen)
+            mainHandler.postDelayed(conversationListen,
+                maxOf(CONVERSATION_RETRY_DELAY_MS, dialogRetryUntilMs - dialogNow()))
+        }
+
+        override fun stopListening() {
+            mainHandler.removeCallbacks(conversationListen)
+            if (!dialogRoundActive()) return
+            dialogRoundOpen = false
+            speechScopeGeneration++
+            voiceListening = false
+            onDeviceSpeech?.cancel()
+            refreshHologramState()
+        }
+
+        override fun handOver(text: String) {
+            val turn = continuousConversation.listeningTurn(sessionId)
+            if (turn == null) {
+                // The conversation is no longer listening (paused, ended): nothing is sent, the dialogue listens on.
+                mainHandler.post { if (!isFinishing && !isDestroyed) dialogConductor.replyWithoutSpeech(dialogNow()) }
+                return
+            }
+            deliverConversationSpeech(turn, text)
+        }
+
+        override fun speakPrompt(text: String) {
+            if (!speakDialogPrompt(text)) mainHandler.post {
+                if (!isFinishing && !isDestroyed) dialogConductor.promptFinished(dialogNow())
+            }
+        }
+
+        override fun stopSpeaking() {
+            voiceEngine?.stop()
+            stopVoiceAnimation()
+        }
+
+        override fun cancelWork() {
+            ownerMission.stopRequested()
+            cancelLocalRequest(preserveContinuousMode = continuousConversation.active, announceDraftStop = false)
+        }
+
+        override fun changeVolume(louder: Boolean): String {
+            val step = at.heinz.deviceai.voice.DialogCourseAndroid.stepVolume(this@AgentActivity, louder)
+            addToolActivity("Gespräch · Stimme " + (if (louder) "lauter" else "leiser") + (step.level?.let { " · Stufe $it" } ?: ""))
+            return step.sentence
+        }
+
+        // As the classic stop word: a mission takes it first, otherwise a running document-desk job ends.
+        override fun haltJobs(spoken: String) {
+            if (!ownerMission.intercept(spoken.trim())) ownerDocumentDesk.stop(spoken.trim())
+        }
+
+        override fun offerResume() {
+            if (resumableSpeech.canResume(sessionId) && !isFinishing && !isDestroyed)
+                Toast.makeText(this@AgentActivity, "Sag „weiter“, dann rede ich weiter.", Toast.LENGTH_SHORT).show()
+        }
+
+        override fun acknowledge() {
+            chatMicButton?.performHapticFeedback(android.view.HapticFeedbackConstants.KEYBOARD_TAP)
+            addToolActivity("Gespräch · Ich höre zu")
+        }
+
+        override fun endConversation(spoken: String) {
+            haltJobs(spoken)
+            endContinuousConversation("Gesprächsmodus beendet.")
+        }
+
+        override fun restConversation(reason: at.heinz.deviceai.voice.dialog.DialogFlow.Reason) {
+            if (continuousConversation.rest() != at.heinz.deviceai.cognitive.ContinuousConversationMode.Decision.PAUSE) {
+                dialogConductor.end()
+                return
+            }
+            pauseContinuousConversationNotice(when (reason) {
+                at.heinz.deviceai.voice.dialog.DialogFlow.Reason.OWNER_PAUSE_WORD -> "Auf deinen Wunsch."
+                at.heinz.deviceai.voice.dialog.DialogFlow.Reason.SILENCE_WINDOW_USED_UP -> "Ich habe eine Weile nichts gehört."
+                else -> "Das Gespräch ruht."
+            })
+        }
+
+        override fun offerAnnouncement() {
+            speakQueuedNotifications(recognizerRoundEnded = true)
+        }
+
+        override fun wakeAt(atMs: Long?) {
+            mainHandler.removeCallbacks(dialogTick)
+            if (atMs != null) mainHandler.postDelayed(dialogTick, (atMs - dialogNow()).coerceAtLeast(0L))
+        }
+
+        override fun effectOf(text: String) = at.heinz.deviceai.voice.dialog.SpokenEffect.of(text,
+            at.heinz.deviceai.cognitive.LocalAssistantIdentity.safeName(continuumState?.archive?.identityState?.chosenName))
     }
 
     // ------------------------------------------------------------------
@@ -19710,8 +19938,10 @@ class AgentActivity : Activity() {
         val state = announcementState(
             speaking = voiceSpeaking || voiceUtteranceId != null || busy, listening = voiceListening)
         when (val decision = notificationPolicy.decide(notification, settings, state)) {
+            // In the dialogue course only when nobody talks (DialogFlow.announceSlot); otherwise it waits in the queue.
             is at.heinz.deviceai.notifications.AnnouncementDecision.Announce ->
-                if (!presentNotificationAnnouncement(decision)) queueNotification(notification, state.nowMs)
+                if (!dialogAllowsAnnouncement() || !presentNotificationAnnouncement(decision))
+                    queueNotification(notification, state.nowMs)
             is at.heinz.deviceai.notifications.AnnouncementDecision.Defer -> queueNotification(notification, state.nowMs)
             is at.heinz.deviceai.notifications.AnnouncementDecision.Suppress -> Unit
         }
@@ -19752,7 +19982,7 @@ class AgentActivity : Activity() {
         if (voiceEngine?.speak(announcement.spokenText, TextToSpeech.QUEUE_FLUSH, null, id) != TextToSpeech.SUCCESS) {
             announcementUtteranceId = null
             stopVoiceAnimation(false)
-        }
+        } else if (dialogConductor.active) dialogConductor.announcementStarted(dialogNow())
         return true
     }
 
@@ -19782,6 +20012,7 @@ class AgentActivity : Activity() {
 
     /** Speaks what waited while the owner or the assistant was talking. True when an announcement started. */
     private fun speakQueuedNotifications(recognizerRoundEnded: Boolean = false): Boolean {
+        if (!dialogAllowsAnnouncement()) return false
         if (offerIncomingMessage(recognizerRoundEnded)) return true
         if (isFinishing || isDestroyed || !foregroundLearningActive || notificationQueue.size == 0) return false
         // A model turn in progress keeps the channel: its reply comes first.
@@ -19805,6 +20036,7 @@ class AgentActivity : Activity() {
     /** After an announcement the hands-free session continues exactly where it was. */
     private fun afterNotificationAnnouncement() {
         if (isFinishing || isDestroyed) return
+        if (dialogConductor.active) dialogConductor.announcementFinished(dialogNow())
         if (speakQueuedNotifications()) return
         if (!continuousConversation.active) return
         when (continuousConversation.state) {
@@ -19825,6 +20057,7 @@ class AgentActivity : Activity() {
         if (active) {
             if (!driveMode.enter(now)) return
             driveMode.effects?.let { continuousConversation.silenceWindowMs = it.silenceWindowMs }
+            dialogConductor.settingsChanged(now)
             window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
             if (announce) addAssistantMessage("Fahrmodus ist an. Ich halte mich kurz, sage freigegebene " +
                 "Benachrichtigungen an und merke mir alles, was einen Blick aufs Display braucht.",
@@ -19832,6 +20065,7 @@ class AgentActivity : Activity() {
         } else {
             if (!driveMode.exit()) return
             continuousConversation.silenceWindowMs = conversationSilenceWindowSeconds() * 1_000L
+            dialogConductor.settingsChanged(now)
             window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
             val noted = driveMode.takeDeferredRequests()
             if (announce) addAssistantMessage(if (noted.isEmpty()) "Fahrmodus ist aus."
@@ -19904,6 +20138,11 @@ class AgentActivity : Activity() {
         if (conversationTurn != null) applyColdRecognizerIfRecommended()
         val route=at.heinz.deviceai.cognitive.LocalSpeechInputPolicy.route(internetConsent.mode,
             offlineVeto=true,onDeviceAvailable=speech.available(),microphoneGranted=speech.microphoneGranted())
+        // Dialogue course: this round is one piece of the owner's turn; the thinking pause ends the turn, not the round.
+        val dialogRound = conversationTurn != null && dialogFlowEnabled() &&
+            route == at.heinz.deviceai.cognitive.LocalSpeechInputPolicy.Route.ON_DEVICE
+        dialogRoundOpen = dialogRound
+        if (dialogRound) { dialogRoundGeneration = scopeGeneration; dialogRoundConfidence = null }
         when(route){
             at.heinz.deviceai.cognitive.LocalSpeechInputPolicy.Route.REQUEST_MICROPHONE -> {
                 if (requestCode == READINESS_SPEECH_REQUEST) {
@@ -19941,7 +20180,9 @@ class AgentActivity : Activity() {
                         }
                         Toast.makeText(this,message,Toast.LENGTH_LONG).show()
                     }
-                }) }.onFailure {
+                },
+                events = if (dialogRound) dialogRoundEvents(scopeGeneration) else null,
+                endSilenceMs = if (dialogRound) dialogSettings().timing.thinkPauseMs else SENTENCE_END_SILENCE_MS) }.onFailure {
                     speech.cancel()
                     if (conversationTurn != null && speechScopeGeneration == scopeGeneration &&
                         sessionId == scopeSession) {
@@ -19960,6 +20201,8 @@ class AgentActivity : Activity() {
                     Toast.LENGTH_LONG).show()
             }
         }
+        // Only a round that really runs (a start can fail at once) is reported to the dialogue course.
+        if (dialogRound && dialogRoundActive()) dialogConductor.roundStarted(dialogNow())
     }
 
     private fun applyLocalSpeechText(requestCode:Int,spoken:String){
