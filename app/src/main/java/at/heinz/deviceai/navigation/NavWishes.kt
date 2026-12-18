@@ -167,6 +167,18 @@ internal object NavWishes {
         "brauch\\s+ich|braucht\\s+man|fährt\\s+man|faehrt\\s+man)\\s+(?:noch\\s+)?(?:mit\\s+dem\\s+auto\\s+)?" +
         "(?:von\\s+hier\\s+(?:aus\\s+)?)?$PREP\\s+(.+)$")
     private val whereIs = Regex("(?iu)^wo\\s+(?:ist|sind|liegt|liegen|befindet|befinden|gibt|bin|war|habe|hab)\\b")
+    private val howLongUntil = Regex("(?iu)^wie\\s+lange\\s+(?:ist|sind)\\s+es\\b")
+
+    /** Times and events: "bis Mitternacht", "bis Dezember", "bis 18 Uhr", "bis zum Geburtstag" ask for time, not a route. */
+    private val timeWords = setOf("mitternacht", "neujahr", "heiligabend", "pfingsten", "fasching", "karneval",
+        "muttertag", "vatertag", "valentinstag", "uebermorgen", "sonnenaufgang", "sonnenuntergang", "fruehling", "sommer",
+        "herbst", "winter", "januar", "jaenner", "februar", "feber", "maerz", "april", "mai", "juni", "juli", "august",
+        "september", "oktober", "november", "dezember", "ferien", "rente", "pension", "pruefung", "hochzeit", "geburtstag",
+        "monatsende", "jahresende", "zeugnis", "weihnachten", "ostern", "silvester", "wochenende", "feierabend", "urlaub",
+        "uhr", "minuten", "stunden", "tage", "wochen", "monate", "jahre")
+    /** The end of a clause after "bis" ("bis Anna kommt", "bis der Film anfängt"): a time question. */
+    private val clauseEnds = setOf("kommt", "kommen", "ist", "sind", "beginnt", "anfaengt", "losgeht", "endet",
+        "aufhoert", "faehrt", "landet", "startet", "fertig", "da", "zurueck", "wach")
 
     /** Cuts route wishes and fillers off the end of a destination ("Graz auf der schnellsten Route" → "Graz"). */
     private val destinationTail = Regex("(?iu)\\s+(?:(?:auf|über|ueber|mit|via|per)\\s+(?:der|die|dem|den)\\s+\\p{L}+\\s+" +
@@ -193,7 +205,9 @@ internal object NavWishes {
         "youtube", "spotify", "netflix", "whatsapp", "instagram", "facebook", "telegram", "signal", "gmail", "chrome",
         "browser", "outlook", "tiktok", "play store", "google maps", "maps", "waze", "app", "apps", "anfangszeit",
         "wochenende", "feierabend", "urlaub", "geburtstag", "weihnachten", "ostern", "silvester", "morgen", "heute",
-        "montag", "dienstag", "mittwoch", "donnerstag", "freitag", "samstag", "sonntag", "mittag", "abend")
+        "montag", "dienstag", "mittwoch", "donnerstag", "freitag", "samstag", "sonntag", "mittag", "abend",
+        // Talk and other things that only sound like a destination ("Bring mich zum Lächeln", "Wie komme ich ins Internet?").
+        "laecheln", "einschlafen", "aufwachen", "internet", "wlan", "mond", "sonne", "mars", "weltall", "himmel")
     private val blockedWords = setOf("datei", "pdf", "ordner", "akte", "akten", "dokument", "kapitel", "funktion", "klasse",
         "methode", "branch", "repository", "repo", "app", "apps", "youtube", "spotify", "netflix", "whatsapp", "instagram",
         "playlist", "song", "lied", "einstellungen", "startseite", "chat", "termin", "zeile", "absatz", "abschnitt", "seite")
@@ -228,6 +242,7 @@ internal object NavWishes {
         if (OwnerInternalNavigationIntent.resolve(text, assistantName) != null) return null
         howFar.matchEntire(text)?.let { match ->
             val target = destination(match.groupValues[1], match.groupValues[2]) ?: return null
+            if (target is Target.Place && asksForTime(text, match.groupValues[1], target.name)) return null
             return when (target) {
                 is Target.Home -> NavWish.Home
                 is Target.Place -> NavWish.HowFar(target.name, target.region, null)
@@ -288,6 +303,19 @@ internal object NavWishes {
     }
 
     private fun changeOnly(text: String): Boolean = !Regex("(?iu)\\s$PREP\\s").containsMatchIn(text)
+
+    /**
+     * "Wie lange ist es noch bis …" asks for time far more often than for a route. A time word, a clock time or a
+     * clause ("bis Anna kommt") is never a destination; and for this form only "nach …" or a place name right after
+     * "bis" counts – "bis zur Prüfung" is a time question ("bis zur nächsten Tankstelle" never gets here: a kind).
+     */
+    private fun asksForTime(text: String, preposition: String, place: String): Boolean {
+        val words = WorldText.fold(place).split(' ')
+        if (words.any { it in timeWords } || words.last() in clauseEnds || place.none { it.isLetter() }) return true
+        if (!howLongUntil.containsMatchIn(text)) return false
+        val prep = preposition.lowercase().replace(Regex("\\s+"), " ")
+        return !(prep == "nach" || prep == "bis nach" || (prep == "bis" && place.first().isUpperCase()))
+    }
 
     private sealed interface Target {
         data class Place(val name: String, val region: String?) : Target

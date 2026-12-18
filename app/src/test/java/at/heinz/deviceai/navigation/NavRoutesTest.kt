@@ -150,4 +150,27 @@ class NavRoutesTest {
             assertEquals(RouteServiceException.Kind.UNREADABLE, expected.kind)
         }
     }
+
+    @Test fun onlyARoughAreaOfThePositionGoesToThePlaceSearch() {
+        val endpoint = MapEndpoint.of(MapEndpoint.PUBLIC_NOMINATIM)!!
+        val here = GeoPoint(47.07123, 15.43987)
+        fun center(url: String): GeoPoint {
+            val box = URLDecoder.decode(url.substringAfter("viewbox=").substringBefore('&'), "UTF-8")
+                .split(',').map { it.toDouble() }
+            return GeoPoint((box[1] + box[3]) / 2, (box[0] + box[2]) / 2)
+        }
+        val request = at.heinz.deviceai.worldview.PlaceSearch.request("Testdorf", null)!!
+        // The named search only prefers close matches: about 10 km are enough.
+        val named = center(NavPlaces.placeUrl(endpoint, request, here))
+        assertEquals(47.1, named.latitude, 1e-6)
+        assertEquals(15.4, named.longitude, 1e-6)
+        // The nearest search is bounded to a box of a few kilometres: about 1 km.
+        val nearest = center(NavPlaces.nearestUrl(endpoint, PoiKind.FUEL, here, NavPlaces.NEAR_BOX_DEGREES))
+        assertEquals(47.07, nearest.latitude, 1e-6)
+        assertEquals(15.44, nearest.longitude, 1e-6)
+        // What the owner is asked names what goes out.
+        assertTrue(OwnerNavigationLane.PLACE_SEARCH_QUESTION.contains("Bereich um deinen Standort"))
+        assertFalse(OwnerNavigationLane.PLACE_SEARCH_QUESTION.contains("nur der Zielname"))
+        assertTrue(OwnerNavigationLane.WEB_EXPLANATION.contains("Bereich um deinen Standort"))
+    }
 }

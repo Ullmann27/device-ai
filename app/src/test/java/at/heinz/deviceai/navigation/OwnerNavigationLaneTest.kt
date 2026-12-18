@@ -55,6 +55,9 @@ class OwnerNavigationLaneTest {
         val fetched = ArrayList<Pair<String, String>>()
         val waited = ArrayList<Long>()
         var confirms = 0
+        /** Like the app's consent dialog in the mode "Fragen": the answer does not come at once. */
+        var holdConsent = false
+        private var heldConsent: ((ApprovedWebResearchSession?) -> Unit)? = null
         var answer: (String) -> String = ::respond
         var routeAnswer: (String) -> String = { NavTestData.routeJson() }
         var placeAnswer: String = NavTestData.NOMINATIM_TESTDORF
@@ -89,12 +92,19 @@ class OwnerNavigationLaneTest {
         val panel: JSONObject? get() = panels.lastOrNull()?.second
         fun routeReads() = fetched.count { it.first == "Route" }
 
+        /**
+         * The app closes an open consent without calling back: another sentence or a plain "Ja" (only "Ja, mach"
+         * counts), the screen left, another web question. @return the callback that will never be called there.
+         */
+        fun dropConsent(): ((ApprovedWebResearchSession?) -> Unit)? = heldConsent.also { heldConsent = null }
+
         override fun nowMillis() = now
         override fun acceptOwnerTurn(request: String) { accepted += request }
         override fun reply(request: String, text: String) { replies += text }
         override fun say(text: String) { said += text }
         override fun activity(line: String) { activities += line }
-        override fun idle() = idle
+        /** An open consent dialog keeps the app from being idle, as in the app. */
+        override fun idle() = idle && heldConsent == null
         override fun later(action: () -> Unit) = action()
         override fun afterMillis(millis: Long, action: () -> Unit) = schedule(millis, action)
         override fun internetMode() = mode
@@ -103,8 +113,12 @@ class OwnerNavigationLaneTest {
                                 completed: (ApprovedWebResearchSession?) -> Unit) {
             confirms++
             if (refuseWeb || mode == InternetAccessMode.OFF) { completed(null); return }
-            completed(ApprovedWebToolGate(InternetConsentPolicy(InternetAccessMode.ALWAYS_ON)).authorizeAlwaysOn(call, ResearchMode.STANDARD))
+            if (holdConsent) { heldConsent = completed; return }
+            completed(grant(call))
         }
+
+        fun grant(call: WebToolRequest = WebToolRequest.Search(OwnerNavigationLane.GRANT_LABEL)) =
+            ApprovedWebToolGate(InternetConsentPolicy(InternetAccessMode.ALWAYS_ON)).authorizeAlwaysOn(call, ResearchMode.STANDARD)
 
         override fun <T> webRead(session: ApprovedWebResearchSession, request: String, label: String, allowedHosts: Set<String>,
                                  read: (fetch: (String, String) -> String) -> T, done: (Result<T>) -> Unit) {
@@ -372,6 +386,80 @@ class OwnerNavigationLaneTest {
         host.advance(OwnerNavigationLane.BUSY_RETRY_MILLIS * (OwnerNavigationLane.BUSY_RETRIES + 1))
         assertEquals(OwnerNavigationLane.BUSY, host.said.single())
         assertEquals(0, host.confirms)
+    }
+
+    @Test fun aWebQuestionClosedWithoutAnswerLetsTheLaneGo() {
+        host.mode = InternetAccessMode.ASK
+        host.holdConsent = true
+        lane.handle("Navigiere nach Testdorf")
+        positions.push(fixAt(0.0))
+        host.advance(0)
+        assertEquals(1, host.confirms)
+        assertTrue(positions.running)
+        // In the mode "Fragen" the owner hears how to grant by voice: a plain "Ja" would close the question.
+        assertEquals(OwnerNavigationLane.WEB_ASK_HINT, host.said.single())
+        // The owner says something else (or only "Ja"): the app closes the dialog and never answers.
+        val late = host.dropConsent()!!
+        host.advance(5_000)
+        assertFalse(positions.running)
+        assertNull(host.panel)
+        // A late answer to the forgotten question reads nothing and is given back.
+        val grant = host.grant()!!
+        late(grant)
+        host.advance(0)
+        assertTrue(host.fetched.isEmpty())
+        assertFalse(grant.isAuthorized())
+        // The next wish is served at once, not with "I am already computing".
+        host.holdConsent = false
+        assertTrue(lane.handle("Navigiere nach Testdorf"))
+        assertEquals("Ich suche Testdorf und berechne die schnellste Route.", host.replies.last())
+        positions.push(fixAt(0.0))
+        host.advance(0)
+        assertTrue(lane.guiding)
+    }
+
+    @Test fun stoppingWhileTheWebQuestionIsOpenFreesTheLane() {
+        host.holdConsent = true
+        lane.handle("Navigiere nach Testdorf")
+        positions.push(fixAt(0.0))
+        host.advance(0)
+        host.dropConsent()
+        assertTrue(lane.handle("Navigation beenden"))
+        assertEquals("Navigation beendet.", host.replies.last())
+        host.holdConsent = false
+        assertTrue(lane.handle("Navigiere nach Testdorf"))
+        assertEquals("Ich suche Testdorf und berechne die schnellste Route.", host.replies.last())
+    }
+
+    @Test fun aRecalculationWhoseQuestionIsLostIsTriedAgain() {
+        startDriving()
+        driveTo(500.0, 0.0)
+        host.holdConsent = true
+        for (i in 1..5) {
+            positions.push(fixAt(500.0 + i * 14, northMeters = 200.0))
+            host.advance(1_000)
+        }
+        assertTrue(host.said.contains("Route wird neu berechnet."))
+        val asked = host.confirms
+        assertEquals("Route wird neu berechnet", host.panel!!.optString("status"))
+        host.dropConsent()
+        host.holdConsent = false
+        for (i in 6..60) {
+            positions.push(fixAt(500.0 + i * 14, northMeters = 200.0))
+            host.advance(1_000)
+        }
+        assertTrue(host.confirms > asked)
+        assertTrue(host.said.toString(), host.said.any { it.startsWith("Neue Route: ") })
+    }
+
+    @Test fun aTooLargeRouteAnswerFallsBackToTheShortForm() {
+        // The app's reader refuses more than 256 kB; a long route with alternatives and texts can be bigger.
+        host.routeAnswer = { body ->
+            if (body.contains("\"directions_type\":\"maneuvers\"")) NavTestData.routeJson()
+            else throw IllegalArgumentException("Research response is too large.")
+        }
+        startDriving()
+        assertTrue(host.said.toString(), host.said.none { it.contains("large") })
     }
 
     @Test fun leavingTheRouteLeadsToANewOneButNotToAFlood() {

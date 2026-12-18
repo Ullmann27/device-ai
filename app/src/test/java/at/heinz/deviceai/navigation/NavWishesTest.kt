@@ -110,6 +110,23 @@ class NavWishesTest {
         for (text in others) assertNull(text, read(text))
     }
 
+    @Test fun timeQuestionsAndTalkStartNoPlaceSearch() {
+        // "Wie lange ist es noch bis …" mostly asks for time; such questions must not go to the map service.
+        for (text in listOf("Wie lange ist es noch bis Mitternacht?", "Wie lange ist es noch bis zum Geburtstag von Anna?",
+            "Wie lange ist es bis zur Prüfung?", "Wie lange sind es noch bis zum Ende des Monats?",
+            "Wie lange ist es noch bis 18 Uhr?", "Wie lange ist es noch bis Dezember?", "Wie weit ist es bis zum Mond?",
+            "Wie komme ich ins Internet?", "Bring mich zum Lächeln", "Bring mich zum Einschlafen")) {
+            assertNull(text, read(text))
+            assertNull(text, read(text, guiding = true))
+        }
+        // Route questions stay route questions.
+        assertEquals(NavWish.HowFar("Graz", null, null), read("Wie lange ist es noch nach Graz?"))
+        assertEquals(NavWish.HowFar("Graz", null, null), read("Wie lange ist es noch bis Graz?"))
+        assertEquals(NavWish.HowFar(null, null, PoiKind.FUEL), read("Wie lange ist es bis zur nächsten Tankstelle?"))
+        assertEquals(NavWish.HowFar("Hauptbahnhof", null, null), read("Wie weit ist es bis zum Hauptbahnhof?"))
+        assertEquals(NavWish.HowFar("Linz", null, null), read("Wie lange fahre ich bis Linz?"))
+    }
+
     @Test fun answersToWhereTo() {
         assertEquals(NavWish.Drive("Graz", null, RouteWishes(), false), NavWishes.destinationAnswer("Graz"))
         assertEquals(NavWish.Drive("Wien", null, RouteWishes(), false), NavWishes.destinationAnswer("Nach Wien."))

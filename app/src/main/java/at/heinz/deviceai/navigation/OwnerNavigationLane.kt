@@ -2,6 +2,7 @@ package at.heinz.deviceai.navigation
 
 import android.Manifest
 import at.heinz.deviceai.briefing.ContinuumNextSteps
+import at.heinz.deviceai.cognitive.ApprovedWebResearchSession
 import at.heinz.deviceai.cognitive.InternetAccessMode
 import at.heinz.deviceai.cognitive.WebToolRequest
 import at.heinz.deviceai.lanes.OwnerAreaHost
@@ -14,6 +15,7 @@ import at.heinz.deviceai.worldview.MapEndpoint
 import at.heinz.deviceai.worldview.OpenMapFormatException
 import at.heinz.deviceai.worldview.PlaceSearch
 import at.heinz.deviceai.worldview.RequestPacer
+import at.heinz.deviceai.worldview.WorldText
 import org.json.JSONObject
 import java.util.TimeZone
 import java.util.concurrent.CancellationException
@@ -72,6 +74,9 @@ internal class OwnerNavigationLane(
     private class Plan(val target: NavTarget, val main: PlannedRoute, val layer: RouteLayer,
                        val alternatives: List<Pair<PlannedRoute, RouteLayer>>)
 
+    /** A web grant that was asked for and whose answer has not come yet; [lost] lets go when it never will. */
+    private class ConsentWait(val lost: () -> Unit)
+
     private class Session(val target: NavTarget, plan: Plan) {
         var route: PlannedRoute = plan.main
         var layer: RouteLayer = plan.layer
@@ -106,6 +111,7 @@ internal class OwnerNavigationLane(
     private var switchWishes: RouteWishes? = null
     private var session: Session? = null
     private var computing = false
+    private var consent: ConsentWait? = null
     private var generation = 0
     private var positionsOn = false
     private var latest: NavFix? = null
@@ -359,6 +365,7 @@ internal class OwnerNavigationLane(
 
     private fun begin(start: Start) {
         if (host.internetMode() == InternetAccessMode.OFF) { host.reply(start.request, NO_INTERNET); return }
+        settleConsent()
         if (computing) { host.reply(start.request, "Ich berechne gerade schon eine Route; einen Moment."); return }
         if (!settings.placeSearchAccepted) {
             pending = start
@@ -432,20 +439,61 @@ internal class OwnerNavigationLane(
         val place = settings.placeEndpoint
         val route = settings.routeEndpoint
         host.activity("NAVIGATION · ${start.goal.label} · Route wird berechnet")
-        host.confirmWeb(WebToolRequest.Search(GRANT_LABEL), WEB_EXPLANATION, WEB_REFUSED) { grant ->
-            if (grant == null) {
-                computing = false
-                if (gen == generation && session == null) { stopPositions(); clearPanel() }
-                return@confirmWeb
-            }
+        val letGo = {
+            computing = false
+            if (gen == generation && session == null) { stopPositions(); clearPanel() }
+        }
+        askWeb(lost = letGo) { grant ->
+            if (grant == null) { letGo(); return@askWeb }
             host.webRead(grant, start.request, "Route berechnen", setOf(place.host, route.host),
                 read = { fetch -> plan(fetch, start.goal, start.wishes, fix, start.mode, place, route) },
                 done = done@{ result ->
-                    computing = false
+                    // finish() has already let go of an older computation; a newer one keeps its flag.
                     if (gen != generation) return@done
+                    computing = false
                     result.fold({ planned(start, it) }, { failed(it) })
                 })
         }
+    }
+
+    /**
+     * Asks for the web grant. The app's consent can end without any answer: another sentence or a plain "Ja" closes
+     * the dialog (only "Ja, mach" counts there), the screen is left, another web question replaces it, or the app is
+     * busy when the grant comes. Then the app is idle again and [answered] never comes; the lane notices that and
+     * calls [lost] instead of "computing" for ever. A late answer to a question given up is cancelled.
+     */
+    private fun askWeb(lost: () -> Unit, answered: (ApprovedWebResearchSession?) -> Unit) {
+        val wait = ConsentWait(lost)
+        consent = wait
+        if (host.internetMode() == InternetAccessMode.ASK) host.say(WEB_ASK_HINT)
+        host.confirmWeb(WebToolRequest.Search(GRANT_LABEL), WEB_EXPLANATION, WEB_REFUSED) { grant ->
+            if (consent !== wait) {
+                grant?.cancel()
+                return@confirmWeb
+            }
+            consent = null
+            answered(grant)
+        }
+        if (consent === wait) watchConsent(wait)
+    }
+
+    private fun watchConsent(wait: ConsentWait) {
+        host.afterMillis(CONSENT_CHECK_MILLIS) {
+            if (consent !== wait) return@afterMillis
+            if (host.idle()) giveUpConsent(wait) else watchConsent(wait)
+        }
+    }
+
+    /** Lets go at once of a question that is gone (a new wish must not hear "einen Moment"). */
+    private fun settleConsent() {
+        val wait = consent ?: return
+        if (host.idle()) giveUpConsent(wait)
+    }
+
+    private fun giveUpConsent(wait: ConsentWait) {
+        consent = null
+        host.activity("NAVIGATION · Internetfreigabe ohne Antwort beendet")
+        wait.lost()
     }
 
     private fun planned(start: Start, plan: Plan) {
@@ -515,7 +563,10 @@ internal class OwnerNavigationLane(
             positions.stop()
             positionsOn = false
             session = null
+            waiter = null
             NavPositionBoard.clear()
+            // The drive voice holds a speech engine of its own; nobody else would release it.
+            backgroundVoice.release()
             return
         }
         host.later { fixesSinceAlive = 0 }
@@ -551,6 +602,7 @@ internal class OwnerNavigationLane(
     private fun reroute(s: Session, wishes: RouteWishes, exclude: List<GeoPoint> = emptyList(),
                         announce: String?, ownerAsked: Boolean,
                         traffic: Pair<TrafficReport, TrafficVerdict>? = null): Boolean {
+        settleConsent()
         val now = host.nowMillis()
         if (!s.gate.mayStart(now, ownerAsked)) return false
         if (host.internetMode() == InternetAccessMode.OFF) {
@@ -569,12 +621,13 @@ internal class OwnerNavigationLane(
         val endpoint = settings.routeEndpoint
         val remainingBefore = s.view?.remainingSeconds
         host.activity("NAVIGATION · Neuberechnung · ${wishes.label}")
-        host.confirmWeb(WebToolRequest.Search(GRANT_LABEL), WEB_EXPLANATION, WEB_REFUSED) { grant ->
-            if (grant == null) {
-                s.gate.finish(host.nowMillis(), false)
-                s.status = null
-                return@confirmWeb
-            }
+        val letGo = {
+            s.gate.finish(host.nowMillis(), false)
+            s.status = null
+            if (gen == generation && session === s) s.view?.let { showPanel(s, it) }
+        }
+        askWeb(lost = letGo) { grant ->
+            if (grant == null) { letGo(); return@askWeb }
             host.webRead(grant, "Neuberechnung der Route", "Route neu berechnen", setOf(endpoint.host),
                 read = { fetch -> reroutePlan(fetch, endpoint, fix, s.target, wishes, exclude) },
                 done = done@{ result ->
@@ -652,6 +705,9 @@ internal class OwnerNavigationLane(
 
     private fun finish() {
         generation++
+        // An open web question and a running computation belong to what ends here; their late answers are dropped.
+        computing = false
+        consent = null
         session = null
         preview = null
         pending = null
@@ -712,8 +768,9 @@ internal class OwnerNavigationLane(
         for ((count, narrative) in attempts) {
             pause(routePacer.reserve(monotonic()))
             val body = ValhallaRoutes.routeBody(fix.point, heading, target.point, wishes, count, exclude, narrative)
-            val text = guarded { fetch("Route", ValhallaRoutes.routeUrl(endpoint, body)) }
             try {
+                // Too long is either too many characters for the reader (parse) or too many bytes (guarded).
+                val text = guarded { fetch("Route", ValhallaRoutes.routeUrl(endpoint, body)) }
                 return ValhallaRoutes.parse(text, wishes)
             } catch (error: RouteServiceException) {
                 if (error.kind != RouteServiceException.Kind.TOO_LONG) throw error
@@ -763,10 +820,19 @@ internal class OwnerNavigationLane(
         return compared[best ?: 0]
     }
 
-    /** An HTTP 400 of the route service means "no way found" (Valhalla error 442 and kin); it is named so. */
+    /**
+     * An HTTP 400 of the route service means "no way found" (Valhalla error 442 and kin); it is named so. An answer
+     * over the reader's byte limit (256 kB, [at.heinz.deviceai.lanes.ApprovedAreaReadRunner.MAX_BYTES]) is a route
+     * too long for one answer: the shorter forms (no alternatives, no texts) are tried next.
+     */
     private fun guarded(read: () -> String): String = try { read() } catch (error: IllegalArgumentException) {
-        if (error.message.orEmpty().contains("HTTP 400")) throw RouteServiceException(RouteServiceException.Kind.NO_ROUTE,
-            "Kein Weg gefunden") else throw error
+        val message = error.message.orEmpty()
+        when {
+            message.contains("HTTP 400") -> throw RouteServiceException(RouteServiceException.Kind.NO_ROUTE, "Kein Weg gefunden")
+            message.contains("response is too large") ->
+                throw RouteServiceException(RouteServiceException.Kind.TOO_LONG, "Antwort zu groß")
+            else -> throw error
+        }
     }
 
     private fun failureText(error: Throwable): String {
@@ -783,21 +849,30 @@ internal class OwnerNavigationLane(
                 "Der Routendienst nimmt gerade keine weiteren Anfragen an. Versuch es in einer Minute noch einmal."
             error is CancellationException || message.contains("abgebrochen") -> "Die Routenberechnung wurde abgebrochen."
             message.contains("Ein anderer Auftrag") -> BUSY
-            else -> "Der Routendienst war nicht erreichbar" + (message.take(80).takeIf { it.isNotBlank() }?.let { " ($it)" } ?: "") + "."
+            else -> {
+                // The transport's own words are English and technical: they go to the work log, not into the reply.
+                host.activity("NAVIGATION · Routendienst nicht erreichbar · " + WorldText.plain(message, 120))
+                "Der Routendienst war nicht erreichbar. Versuch es gleich noch einmal."
+            }
         }
     }
 
     companion object {
         const val GRANT_LABEL = "Route und Ziel (FOSSGIS-Valhalla und Nominatim, OpenStreetMap)"
         const val STAGE_KEY = "navigation"
-        const val WEB_EXPLANATION = "Für die Route gehen dein Standort und das Ziel an den öffentlichen Routendienst " +
-            "FOSSGIS-Valhalla und der Zielname an die Ortssuche Nominatim, beide OpenStreetMap, kostenlos und ohne Konto."
+        const val WEB_EXPLANATION = "Für die Route gehen dein genauer Standort und das Ziel an den öffentlichen " +
+            "Routendienst FOSSGIS-Valhalla, der Zielname und ein gerundeter Bereich um deinen Standort (auf etwa einen " +
+            "Kilometer) an die Ortssuche Nominatim, beide OpenStreetMap, kostenlos und ohne Konto."
         const val WEB_REFUSED = "Ohne Internetfreigabe berechne ich keine Route."
+        /** In the mode "Fragen" only "Ja, mach" or the button grants; a plain "Ja" closes the question unanswered. */
+        const val WEB_ASK_HINT = "Für die Route brauche ich einmal deine Internetfreigabe: Tippe auf „Einmal erlauben“ " +
+            "oder sag „Ja, mach“."
         const val NO_INTERNET = "Für eine Route brauche ich das Internet, der Internetzugang ist aber ausgeschaltet. " +
             "Schalte ihn in den Einstellungen ein, dann berechne ich sie."
         const val PLACE_SEARCH_QUESTION = "Für die Zielsuche würde ich den öffentlichen Dienst Nominatim von " +
-            "OpenStreetMap nutzen: kostenlos und ohne Konto, höchstens eine Anfrage pro Sekunde, gesendet wird nur der " +
-            "Zielname; die Regeln stehen unter operations.osmfoundation.org/policies/nominatim. Soll ich ihn dafür verwenden?"
+            "OpenStreetMap nutzen: kostenlos und ohne Konto, höchstens eine Anfrage pro Sekunde. Gesendet werden der " +
+            "Zielname und ein gerundeter Bereich um deinen Standort (auf etwa einen Kilometer), damit nahe Treffer " +
+            "zuerst kommen; die Regeln stehen unter operations.osmfoundation.org/policies/nominatim. Soll ich ihn dafür verwenden?"
         const val HOME_UNKNOWN = "Deine Heimadresse habe ich nicht gespeichert. Sag mir Ort oder Adresse, zum Beispiel: " +
             "Navigiere nach Musterstraße 1, Graz."
         const val NO_PERMISSION = "Ohne Freigabe für den genauen Standort kann ich dich nicht führen. Du kannst sie in " +
@@ -814,6 +889,8 @@ internal class OwnerNavigationLane(
         const val FIRST_FIX_TIMEOUT_MILLIS = 45_000L
         const val BUSY_RETRIES = 15
         const val BUSY_RETRY_MILLIS = 2_000L
+        /** How often an open web question is looked at: gone without an answer once the app is idle again. */
+        const val CONSENT_CHECK_MILLIS = 2_000L
         const val ARRIVED_CLOSE_MILLIS = 15_000L
         const val ALTERNATIVES_SHOWN_MILLIS = 60_000L
         const val ALIVE_FIXES = 30
