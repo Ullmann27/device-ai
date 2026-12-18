@@ -7237,7 +7237,8 @@ class AgentActivity : Activity() {
                     3 -> showNotificationAnnouncementSettings()
                     // Dialogue course (voice/DialogCourseAndroid): course, thinking pause, asking back, fixed voice.
                     else -> at.heinz.deviceai.voice.DialogCourseAndroid.choose(this, choice - 4,
-                        changed = { dialogConductor.settingsChanged(dialogNow()) }, flowOff = { dialogConductor.end() })
+                        changed = { dialogConductor.settingsChanged(dialogNow()) },
+                        flowOff = { dialogConductor.end(); rearmConversationAfterDialogEnded() })
                 }
             }.setNegativeButton("Schließen", null).show()
     }
@@ -20393,6 +20394,41 @@ class AgentActivity : Activity() {
         return true
     }
 
+    /** As the classic stop word: a mission takes it first, otherwise a running document-desk job ends. */
+    private fun stopDialogSideJobs(spoken: String) {
+        if (!ownerMission.intercept(spoken.trim())) ownerDocumentDesk.stop(spoken.trim())
+    }
+
+    /**
+     * After „Stopp“ the dialogue listens on (the classic stop word ended the conversation). A side job that took the
+     * word answers at once („In Ordnung, ich mache nichts davon.“): that answer becomes the reply the existing mode
+     * waits for, so no recogniser round starts over it (the next round would stop the voice mid-sentence) and
+     * listening comes back after it. [before]: the utterance current before the side jobs were asked; an older one is
+     * never taken for their answer. Without an answer the dialogue re-arms itself, or – when a stopped job ended the
+     * speech scope – a round is re-armed here.
+     */
+    private fun bindDialogSideAnswer(before: String?) {
+        val answer = voiceUtteranceId
+        if (answer != null && answer != before && continuousConversation.listeningTurn(sessionId) != null &&
+            continuousConversation.ownerCorrection(sessionId)) {
+            continuousConversation.assistantSpeechQueued(answer)
+            if (dialogConductor.active) dialogConductor.replySpeechStarted(dialogNow())
+        } else rearmConversationAfterDialogEnded()
+    }
+
+    /**
+     * The dialogue course ended while the conversation listens on (a stopped job closed the speech scope, or the
+     * classic course was chosen during a question or the short gap of the dialogue): nothing would open the
+     * microphone again. One round is re-armed as after a silent round – never over a running one, never while the
+     * dialogue still runs, never outside the foreground.
+     */
+    private fun rearmConversationAfterDialogEnded() {
+        if (dialogConductor.active || dialogRoundActive() || voiceListening || !foregroundLearningActive ||
+            isFinishing || isDestroyed || continuousConversation.listeningTurn(sessionId) == null) return
+        mainHandler.removeCallbacks(conversationListen)
+        mainHandler.postDelayed(conversationListen, CONVERSATION_RETRY_DELAY_MS)
+    }
+
     private inner class DialogHostAdapter : at.heinz.deviceai.voice.dialog.DialogConductor.Host {
         override fun settings() = dialogSettings()
 
@@ -20448,9 +20484,12 @@ class AgentActivity : Activity() {
             return step.sentence
         }
 
-        // As the classic stop word: a mission takes it first, otherwise a running document-desk job ends.
+        // As the classic stop word: a mission takes it first, otherwise a running document-desk job ends. Unlike
+        // after the classic stop word the conversation listens on, so an immediate answer is bound as the reply.
         override fun haltJobs(spoken: String) {
-            if (!ownerMission.intercept(spoken.trim())) ownerDocumentDesk.stop(spoken.trim())
+            val before = voiceUtteranceId
+            stopDialogSideJobs(spoken)
+            bindDialogSideAnswer(before)
         }
 
         override fun offerResume() {
@@ -20464,7 +20503,8 @@ class AgentActivity : Activity() {
         }
 
         override fun endConversation(spoken: String) {
-            haltJobs(spoken)
+            // The conversation ends: a side job's answer is spoken to the end, nothing needs to be bound.
+            stopDialogSideJobs(spoken)
             endContinuousConversation("Gesprächsmodus beendet.")
         }
 
