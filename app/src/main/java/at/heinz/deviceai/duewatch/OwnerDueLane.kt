@@ -54,7 +54,8 @@ internal class OwnerDueLane(
      * the request of a lane's answer as an owner turn of the model's context (AgentActivity.addNonModelReply →
      * LocalContextRetentionPolicy: the request with a fixed label), and a deadline or a plan is said in the owner's own
      * words. With an empty request nothing of it is kept there. His line in the chat still shows what he said
-     * ([OwnerAreaHost.acceptOwnerTurn] and [OwnerAreaHost.runJob] get his sentence as it is).
+     * ([OwnerAreaHost.acceptOwnerTurn] and [OwnerAreaHost.runJob] get his sentence as it is), and an answer with
+     * displays keeps it as the holo deck's heading ([OwnerAreaHost.replyWithDisplaysUnrecorded]: screen only).
      */
     private val host: OwnerAreaHost = Unrecorded(owner)
 
@@ -938,11 +939,15 @@ internal class OwnerDueLane(
     private fun normal(text: String): String =
         text.lowercase(Locale.GERMAN).replace(Regex("[,;:.!?]"), " ").replace(Regex("\\s+"), " ").trim()
 
-    /** [OwnerAreaHost] with every answer handed over as [NO_CONTEXT] (see [host]); everything else as it is. */
+    /**
+     * [OwnerAreaHost] with every answer handed over as [NO_CONTEXT] (see [host]); an answer with displays keeps the
+     * owner's sentence only as the deck's heading. Everything else as it is.
+     */
     private class Unrecorded(private val inner: OwnerAreaHost) : OwnerAreaHost by inner {
         override fun reply(request: String, text: String) = inner.reply(NO_CONTEXT, text)
         override fun replyPrivate(request: String, text: String) = inner.replyPrivate(NO_CONTEXT, text)
-        override fun replyWithDisplays(request: String, text: String) = inner.replyWithDisplays(NO_CONTEXT, text)
+        override fun replyWithDisplays(request: String, text: String) = inner.replyWithDisplaysUnrecorded(request, text)
+        override fun replyPrivateWithDisplays(request: String, text: String) = inner.replyPrivateWithDisplays(NO_CONTEXT, text)
     }
 
     companion object {

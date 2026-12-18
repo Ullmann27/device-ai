@@ -13401,6 +13401,17 @@ class AgentActivity : Activity() {
             scheduleCommand03HtmlState()
         }
 
+        // Area wächter: the deck keeps the owner's sentence as its heading (on the screen only, like his own chat line);
+        // the reply goes with an empty request, so nothing of the turn enters the model's context.
+        override fun replyWithDisplaysUnrecorded(heading: String, text: String) {
+            val script = at.heinz.deviceai.ui.Command03HoloScript.parse(text.take(8_000), command03Holo.standingIds(this@AgentActivity.sessionId))
+            if (script.cues.isEmpty()) { reply("", script.text); return }
+            presentHoloAnswer(heading, script.text, script.cues)
+            reply("", script.text)
+            settleHoloAnswer()
+            scheduleCommand03HtmlState()
+        }
+
         override fun activity(line: String) = addToolActivity(line)
         override fun idle(): Boolean = !busy && !botLookupPending && pendingResearchChatApproval == null &&
             !ownerMission.active && computerController?.active != true && foregroundLearningActive && !isFinishing && !isDestroyed

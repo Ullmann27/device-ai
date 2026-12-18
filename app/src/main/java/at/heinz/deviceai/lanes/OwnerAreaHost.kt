@@ -51,6 +51,14 @@ internal interface OwnerAreaHost {
      */
     fun replyWithDisplays(request: String, text: String) = reply(request, at.heinz.deviceai.ui.Command03HoloScript.parse(text).text)
 
+    /**
+     * [replyWithDisplays] for an area whose owner sentence must stay out of the model's context (area wächter, see
+     * duewatch/OwnerDueLane): [heading] only titles the holo deck, as the request does in [replyWithDisplays]; the
+     * reply goes without a request, so the app records nothing of the turn. The default (test hosts) is
+     * [replyWithDisplays] with an empty request.
+     */
+    fun replyWithDisplaysUnrecorded(heading: String, text: String) = replyWithDisplays("", text)
+
     /** One line of the work log ("TELEFON · Wählfeld geöffnet"). */
     fun activity(line: String)
 

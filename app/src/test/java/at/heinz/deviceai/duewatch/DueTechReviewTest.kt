@@ -181,6 +181,11 @@ class DueTechReviewTest {
             keep(request)
             inner.replyWithDisplays(request, text)
         }
+        // As AgentActivity: the heading only titles the deck, the reply goes with an empty request.
+        override fun replyWithDisplaysUnrecorded(heading: String, text: String) {
+            keep("")
+            inner.replyWithDisplaysUnrecorded(heading, text)
+        }
     }
 
     @Test fun theOwnersWordsOfADeadlineOrAPlanDoNotEnterTheModelsContext() {
@@ -200,8 +205,9 @@ class DueTechReviewTest {
         val prompt = context.modelContext.render(inner.sessionId)
         assertTrue("Im Modellkontext steht: $prompt", words.none { prompt.contains(it, ignoreCase = true) })
         assertEquals(emptyList<String>(), context.modelContext.sessionEvidence(inner.sessionId).orEmpty())
-        // The owner's own line in the chat still shows what he said.
+        // The owner's own line in the chat still shows what he said, and the deck's heading too (screen only).
         assertEquals(sentences, inner.accepted)
+        assertTrue(inner.headings.toString(), inner.headings.isNotEmpty() && inner.headings.all { it in sentences })
     }
 
     // ---------------------------------------------------------------------------------------------------------------
