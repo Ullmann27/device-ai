@@ -490,12 +490,19 @@
       svgEl.appendChild(svg('line', {x1: laneX(i / N, 0), y1: Hbot, x2: laneX(i / N, 1), y2: Htop,
         stroke: 'rgba(150,215,240,0.55)', 'stroke-width': 1.4, 'stroke-dasharray': '7 8'}));
     }
-    const dir = /links/.test(display.maneuver) ? 'left' : /rechts/.test(display.maneuver) ? 'right'
-      : display.maneuver === 'wenden' ? 'uturn' : display.maneuver === 'ziel' ? 'ziel' : 'straight';
+    // Slight and sharp turns keep their angle (a slight right at an exit is not drawn as a right-angle turn).
+    const dir = {'leicht-rechts': 'slightRight', 'leicht-links': 'slightLeft', 'scharf-rechts': 'sharpRight',
+      'scharf-links': 'sharpLeft'}[display.maneuver] ?? (/links/.test(display.maneuver) ? 'left'
+      : /rechts/.test(display.maneuver) ? 'right' : display.maneuver === 'wenden' ? 'uturn'
+      : display.maneuver === 'ziel' ? 'ziel' : 'straight');
     const arrows = {
       straight: {d: 'M150,168 L150,96', head: '150,78 139,98 161,98'},
       right: {d: 'M150,168 L150,120 Q150,106 164,106 L198,106', head: '214,106 194,96 194,116'},
       left: {d: 'M150,168 L150,120 Q150,106 136,106 L102,106', head: '86,106 106,96 106,116'},
+      slightRight: {d: 'M150,168 L150,128 Q150,116 158,108 L182,84', head: '193.3,72.7 174.9,76.9 189.1,91.1'},
+      slightLeft: {d: 'M150,168 L150,128 Q150,116 142,108 L118,84', head: '106.7,72.7 125.1,76.9 110.9,91.1'},
+      sharpRight: {d: 'M150,168 L150,118 Q150,98 160,108 L184,132', head: '195.3,143.3 191.1,124.9 176.9,139.1'},
+      sharpLeft: {d: 'M150,168 L150,118 Q150,98 140,108 L116,132', head: '104.7,143.3 108.9,124.9 123.1,139.1'},
       uturn: {d: 'M166,170 L166,116 A20,20 0 0 0 126,116 L126,150', head: '126,166 116,148 136,148'}};
     if (dir === 'ziel') {
       svgEl.appendChild(svg('circle', {cx: 150, cy: 110, r: 16, fill: 'none', stroke: '#6ff0ff', 'stroke-width': 3}));
