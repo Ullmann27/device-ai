@@ -49,7 +49,12 @@ internal class OwnerPhoneLane(
         class Control(val command: PhoneCallCommand) : Question
     }
 
-    private class Asked(val question: Question, val session: String, val atMillis: Long)
+    /**
+     * A question waits for the owner's very next turn in the same chat, for [MAX_ANSWER_MILLIS] at most – the app's
+     * rule for open questions. A turn that an earlier lane takes (capabilities, a routine, an incoming message, another
+     * lane's question) ends it: a later „Ja“ belongs to something else and must never call or send.
+     */
+    private class Asked(val question: Question, val session: String, val turn: Long, val atMillis: Long)
 
     private var asked: Asked? = null
     /** Raised by [reset] and by every new order: a read or lookup that finishes later belongs to an old order. */
@@ -77,7 +82,8 @@ internal class OwnerPhoneLane(
 
     override fun awaitingAnswer(): Boolean {
         val open = asked ?: return false
-        if (open.session != host.sessionId || host.nowMillis() - open.atMillis !in 0..MAX_ANSWER_MILLIS) {
+        if (open.session != host.sessionId || open.turn != host.ownerTurn ||
+            host.nowMillis() - open.atMillis !in 0..MAX_ANSWER_MILLIS) {
             asked = null
             return false
         }
@@ -99,6 +105,9 @@ internal class OwnerPhoneLane(
             is Question.Send -> confirmed(request, said, question) { send(request, question) }
             is Question.Control -> confirmed(request, said, question) { controlConfirmed(request, question.command) }
             is Question.Recipient -> {
+                // An order or a question to Continuum („Starte YouTube“, „Fass das zusammen“, „Wie spät ist es“ without
+                // its question mark) is no name: it keeps its own route, as in the sending lane.
+                if (OwnerSendIntentParser.addressesContinuum(said)) return false
                 val (name, number) = PhoneWishes.recipientAnswer(said, host.assistantName) ?: return false
                 take(request)
                 if (number != null) target(request, Target(null, number), Purpose.SMS, question.text)
@@ -336,13 +345,16 @@ internal class OwnerPhoneLane(
         val to = who(question.target)
         host.activity("TELEFON · SMS an Android übergeben")
         host.reply(request, "Ich sende die SMS an $to.")
-        // The report comes whatever the owner does meanwhile: the message has left the app.
+        // The report comes whatever the owner does meanwhile: the message has left the app. It goes through [later], so
+        // a report that arrives after the Activity is gone is dropped instead of reaching a closed screen.
         device.sendSms(question.action.number, question.action.text) { outcome ->
-            host.say(when (outcome) {
-                PhoneSmsOutcome.Sent -> "Die SMS an $to ist gesendet."
-                is PhoneSmsOutcome.Failed -> "Die SMS an $to wurde nicht gesendet: ${outcome.reason}."
-                PhoneSmsOutcome.Unknown -> "Ob die SMS an $to gesendet wurde, hat Android nicht gemeldet. Schau bitte in der SMS-App nach."
-            })
+            host.later {
+                host.say(when (outcome) {
+                    PhoneSmsOutcome.Sent -> "Die SMS an $to ist gesendet."
+                    is PhoneSmsOutcome.Failed -> "Die SMS an $to wurde nicht gesendet: ${outcome.reason}."
+                    PhoneSmsOutcome.Unknown -> "Ob die SMS an $to gesendet wurde, hat Android nicht gemeldet. Schau bitte in der SMS-App nach."
+                })
+            }
         }
     }
 
@@ -437,7 +449,8 @@ internal class OwnerPhoneLane(
     }
 
     private fun ask(request: String, question: Question, sentence: String) {
-        asked = Asked(question, host.sessionId, host.nowMillis())
+        // Recorded after the turn was accepted ([handle] and [take] accept first), so the next turn is the answer.
+        asked = Asked(question, host.sessionId, host.ownerTurn, host.nowMillis())
         host.reply(request, sentence)
     }
 

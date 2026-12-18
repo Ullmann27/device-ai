@@ -9,6 +9,8 @@ import android.content.pm.PackageManager
 import android.media.AudioManager
 import android.net.Uri
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.provider.CallLog
 import android.provider.ContactsContract
 import android.provider.Telephony
@@ -124,12 +126,16 @@ internal class AndroidPhoneDevice(private val host: OwnerAreaHost) : PhoneDevice
         val manager = runCatching { smsManager() }.getOrElse { done(PhoneSmsOutcome.Failed("der SMS-Dienst ist nicht verfügbar")); return }
         val parts = runCatching { manager.divideMessage(text) }.getOrNull()?.takeIf { it.isNotEmpty() }
             ?: run { done(PhoneSmsOutcome.Failed("Android konnte die Nachricht nicht aufteilen")); return }
-        val watch = SentWatch(app, parts.size, done)
-        val sent = parts.indices.map { part ->
-            PendingIntent.getBroadcast(app, part, Intent(watch.action).setPackage(app.packageName).putExtra(EXTRA_PART, part),
-                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_ONE_SHOT)
+        // Without a way to hear Android's report nothing is sent (fail closed, no crash on the UI thread).
+        val watch = try { SentWatch(app, parts.size, done) } catch (_: RuntimeException) {
+            done(PhoneSmsOutcome.Failed("Android ließ die Sendemeldung nicht zu"))
+            return
         }
         try {
+            val sent = parts.indices.map { part ->
+                PendingIntent.getBroadcast(app, part, Intent(watch.action).setPackage(app.packageName).putExtra(EXTRA_PART, part),
+                    PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_ONE_SHOT)
+            }
             if (parts.size == 1) manager.sendTextMessage(number.dial, null, parts[0], sent[0], null)
             else manager.sendMultipartTextMessage(number.dial, null, parts, ArrayList(sent), null)
         } catch (_: SecurityException) {
@@ -139,7 +145,8 @@ internal class AndroidPhoneDevice(private val host: OwnerAreaHost) : PhoneDevice
             watch.finish(PhoneSmsOutcome.Failed("Android meldet ${error.javaClass.simpleName}"))
             return
         }
-        host.afterMillis(SEND_WAIT_MILLIS) { watch.finish(PhoneSmsOutcome.Unknown) }
+        // Android's own timer, not the Activity's: the receiver is removed also when the Activity is gone meanwhile.
+        watch.giveUpAfter(SEND_WAIT_MILLIS)
     }
 
     @Suppress("DEPRECATION")
@@ -198,12 +205,15 @@ internal class AndroidPhoneDevice(private val host: OwnerAreaHost) : PhoneDevice
 
     /**
      * Waits for Android's report on every part of one SMS: all parts sent = sent, the first failure = failed. The
-     * receiver is the app's own (not exported) and is removed after the report or the waiting time.
+     * receiver is the app's own (not exported) and is removed after the report or the waiting time. Everything runs on
+     * the main thread (receiver, timer, send).
      */
     private class SentWatch(private val app: Context, parts: Int, private val done: (PhoneSmsOutcome) -> Unit) {
         val action = app.packageName + ".PHONE_SMS_SENT." + UUID.randomUUID()
         private val results = IntArray(parts) { PENDING }
         private var finished = false
+        private val timer = Handler(Looper.getMainLooper())
+        private val giveUp = Runnable { finish(PhoneSmsOutcome.Unknown) }
         private val receiver = object : BroadcastReceiver() {
             override fun onReceive(context: Context, intent: Intent) {
                 val part = intent.getIntExtra(EXTRA_PART, -1)
@@ -220,9 +230,14 @@ internal class AndroidPhoneDevice(private val host: OwnerAreaHost) : PhoneDevice
             else app.registerReceiver(receiver, filter)
         }
 
+        fun giveUpAfter(millis: Long) {
+            if (!finished) timer.postDelayed(giveUp, millis)
+        }
+
         fun finish(outcome: PhoneSmsOutcome) {
             if (finished) return
             finished = true
+            timer.removeCallbacks(giveUp)
             runCatching { app.unregisterReceiver(receiver) }
             done(outcome)
         }

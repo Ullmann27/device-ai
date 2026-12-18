@@ -48,13 +48,16 @@ class OwnerPhoneLaneTest {
         val timers = mutableListOf<Pair<Long, () -> Unit>>()
 
         override fun nowMillis() = clock
-        override fun acceptOwnerTurn(request: String) { accepted += request }
+        // As in the Activity: accepting the owner's sentence shows it as his turn and counts the turn.
+        override fun acceptOwnerTurn(request: String) { accepted += request; ownerTurn++ }
         override fun reply(request: String, text: String) { replies += text }
         override fun replyPrivate(request: String, text: String) { privateReplies += text }
         override fun say(text: String) { said += text }
         override fun activity(line: String) { activities += line }
         override fun idle() = true
-        override fun later(action: () -> Unit) = action()
+        /** false: the Activity is gone, so [later] runs nothing (as the Activity's own check does). */
+        var alive = true
+        override fun later(action: () -> Unit) { if (alive) action() }
         override fun afterMillis(millis: Long, action: () -> Unit) { timers += millis to action }
         override fun internetMode() = InternetAccessMode.OFF
         override fun confirmWeb(call: WebToolRequest, explanation: String?, notGranted: String?,
@@ -336,6 +339,16 @@ class OwnerPhoneLaneTest {
             host.said.last())
     }
 
+    @Test fun aReportAfterTheScreenIsGoneReachesNoClosedScreen() {
+        full()
+        say("Schick eine SMS an 0660 1234567: Bin gleich da")
+        answer("Ja")
+        assertEquals(1, phone.sent.size)
+        host.alive = false
+        phone.report!!(PhoneSmsOutcome.Sent)
+        assertTrue(host.said.isEmpty())
+    }
+
     @Test fun aLongSmsSaysIntoHowManyPartsItGoes() {
         full()
         phone.parts = 3
@@ -398,6 +411,20 @@ class OwnerPhoneLaneTest {
         assertTrue(answer("Nein"))
         assertEquals("Gut, ich schreibe keine SMS.", host.last())
         assertFalse(lane.awaitingAnswer())
+    }
+
+    @Test fun anOrderOrQuestionToContinuumIsNoRecipient() {
+        phone.contacts = listOf(anna)
+        say("Schreib eine SMS")
+        val asked = host.replies.size
+        // Spoken without a question mark, or an order of another lane: never looked up as a name.
+        for (other in listOf("Starte YouTube", "Fass das zusammen", "Such Pizzerien in der Nähe", "Lösche den Entwurf",
+            "Speichere das Dokument", "Sag Hallo", "Wie spät ist es", "Was gibt es Neues"))
+            assertFalse(other, answer(other))
+        assertTrue(host.requested.isEmpty())
+        assertEquals(asked, host.replies.size)
+        assertTrue(answer("Anna"))
+        assertEquals("Was soll in der SMS an Anna Beispiel (+436601234567) stehen?", host.last())
     }
 
     // ── Call log and SMS inbox ──────────────────────────────────────────────────────────────────────────────────
@@ -569,6 +596,36 @@ class OwnerPhoneLaneTest {
         lane.reset()
         assertFalse(answer("Ja"))
         assertTrue(phone.started.isEmpty())
+    }
+
+    @Test fun aTurnAnEarlierLaneTookEndsTheQuestionSoALaterYesDoesNothing() {
+        full()
+        // „Soll ich … anrufen?“, then the owner's next turn went elsewhere (capabilities, a routine, an incoming
+        // message, another lane's question): his following „Ja“ is not the answer and must never call.
+        say("Wähl 0660 1234567")
+        assertTrue(lane.awaitingAnswer())
+        host.ownerTurn++
+        assertFalse(lane.awaitingAnswer())
+        assertFalse(answer("Ja"))
+        // The same for sending an SMS and for answering a call.
+        say("Schick eine SMS an 0660 1234567: Bin gleich da")
+        host.ownerTurn++
+        assertFalse(answer("Ja, schick sie ab"))
+        phone.state = PhoneCallState.RINGING
+        say("Geh ran")
+        host.ownerTurn++
+        assertFalse(answer("Ja"))
+        assertTrue(phone.started.isEmpty())
+        assertTrue(phone.sent.isEmpty())
+        assertEquals(0, phone.answered)
+        // The owner's own next turn is the answer, also across several questions of one order.
+        phone.contacts = listOf(anna, annaTwo)
+        say("Schreib eine SMS")
+        assertTrue(answer("Anna"))
+        assertTrue(answer("Die erste"))
+        assertTrue(answer("Bin gleich da"))
+        assertTrue(answer("Ja"))
+        assertEquals(listOf("+436601234567" to "Bin gleich da"), phone.sent)
     }
 
     @Test fun theSwitchHandsTheAnswerToTheLaneAndAnOtherSentenceDropsTheQuestion() {
