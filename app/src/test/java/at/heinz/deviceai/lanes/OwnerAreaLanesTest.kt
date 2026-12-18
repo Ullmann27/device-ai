@@ -69,6 +69,25 @@ class OwnerAreaLanesTest {
         assertTrue(log.single().contains("CAR"))
     }
 
+    @Test fun aLaneThatThrowsOnResetDoesNotKeepTheOthersOpen() {
+        // STOP and a change of conversation reset every lane: one broken lane must not leave the lanes after it with
+        // their question or their read under way. Logged like a throwing recogniser.
+        val broken = object : OwnerAreaLane {
+            override val lane = OwnerIntentLane.CAR
+            override fun accepts(request: String) = false
+            override fun handle(request: String) = false
+            override fun reset() { error("kaputt") }
+        }
+        val media = Fake(OwnerIntentLane.MEDIA, setOf("spiel"), asks = true)
+        val log = mutableListOf<String>()
+        val lanes = OwnerAreaLanes(listOf(media, broken), log = { log += it })
+        assertEquals(listOf(OwnerIntentLane.CAR, OwnerIntentLane.MEDIA), lanes.lanes)
+        lanes.reset()
+        assertEquals(1, media.resets)
+        assertFalse(media.awaitingAnswer())
+        assertEquals("Spur CAR warf beim Zurücksetzen: IllegalStateException", log.single())
+    }
+
     @Test(expected = IllegalArgumentException::class)
     fun twoLanesOfOneAreaAreRefused() {
         OwnerAreaLanes(listOf(Fake(OwnerIntentLane.MEDIA, setOf("a")), Fake(OwnerIntentLane.MEDIA, setOf("b"))))

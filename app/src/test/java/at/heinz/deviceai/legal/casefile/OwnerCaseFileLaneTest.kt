@@ -472,15 +472,17 @@ class OwnerCaseFileLaneTest {
     /**
      * With the dialogue course (voice/dialog, on by default) the stop word does not reach the classic branch: it ends
      * the side jobs through stopDialogSideJobs (haltJobs while the dialogue listens on, endConversation when it ends).
-     * The area job on the device ends there as well, after a mission and a desk job, exactly as in the classic branch.
+     * The area job on the device ends there as well, after a mission and a desk job, as in the classic branch – since
+     * the coordinator's decision (Spur-Freigabe 18.12.2026, voice/DialogSideJobStop) only on a classic stop word, not on
+     * „Ruhe“ or „Sei still“; this check was adapted to that (DialogSideJobStopTest has the words and counterexamples).
      */
     @Test
     fun theStopWordOfTheDialogueCourseEndsTheJobToo() {
         val activity = listOf(File("src/main/java/at/heinz/deviceai/AgentActivity.kt"),
             File("app/src/main/java/at/heinz/deviceai/AgentActivity.kt")).first { it.isFile }.readText()
         val sideJobs = activity.substringAfter("private fun stopDialogSideJobs(spoken: String) {").substringBefore("\n    }")
-        assertTrue(sideJobs, sideJobs.contains("if (!ownerMission.intercept(spoken.trim()) && " +
-            "!ownerDocumentDesk.stop(spoken.trim())) stopOwnerAreaDeviceJob()"))
+        assertTrue(sideJobs, sideJobs.contains("val answered = ownerMission.intercept(word) || ownerDocumentDesk.stop(word)"))
+        assertTrue(sideJobs, sideJobs.contains("val area = classic && !answered && stopOwnerAreaDeviceJob()"))
         val halt = activity.substringAfter("override fun haltJobs(spoken: String) {").substringBefore("\n        }")
         assertTrue(halt, halt.contains("stopDialogSideJobs(spoken)"))
         val end = activity.substringAfter("override fun endConversation(spoken: String) {").substringBefore("\n        }")
