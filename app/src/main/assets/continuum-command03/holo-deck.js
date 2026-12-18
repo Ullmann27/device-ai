@@ -760,11 +760,12 @@
     layoutFrame = requestAnimationFrame(() => {layoutFrame = 0; layout();});
   }
   function layout() {
-    if (!isOpen() || !stage) return;
+    // Every way out still reports the screen: a closed or set-aside room must take Android's player away with it.
+    if (!isOpen() || !stage) {reportScreen(); return;}
     const system = stage.querySelector('.presence-system');
-    if (!system) return;
+    if (!system) {reportScreen(); return;}
     const cell = system.getBoundingClientRect();
-    if (cell.width < 40 || cell.height < 40) return;
+    if (cell.width < 40 || cell.height < 40) {reportScreen(); return;}
     // The head keeps its proportions; the sphere is a little larger and may reach behind the displays.
     const narrow = window.innerWidth < 700;
     const avatarHeight = Math.min(cell.height * (narrow ? 1.02 : .7), cell.width * (narrow ? .95 : 1.66));
@@ -841,8 +842,8 @@
   /** Tells Android where the cinema screen is (CSS pixels of this page), so that its player can sit exactly on it. */
   function reportScreen() {
     if (!host?.screen) return;
-    const cinema = isOpen() && stage.dataset.holoMode === 'cinema';
-    const box = cinema ? parts.screenBox.getBoundingClientRect() : null;
+    const cinema = isOpen() && stage?.dataset.holoMode === 'cinema';
+    const box = cinema && parts?.screenBox ? parts.screenBox.getBoundingClientRect() : null;
     const value = box && box.width > 40 ? [box.left, box.top, box.width, box.height].map(Math.round).join(',') : '';
     if (value === reportedScreen) return;
     reportedScreen = value; host.screen(value);
