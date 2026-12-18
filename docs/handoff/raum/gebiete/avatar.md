@@ -470,3 +470,91 @@ den Figur-Zeichner; Körper auf dem schmalen Bildschirm (gebaut: nein) und bei l
 Mund am Körper; Kundenversion mit oder ohne Körper; soll der Wunsch einen Neustart überdauern (gebaut: nein).
 
 **Vorschlag ToolRegistry:** keiner nötig – die Spur hat kein Werkzeug und keine Wirkung nach außen.
+
+### Gegenpruefung
+
+Prüfer `pruefung-avatar`, 18.12.2026. Stand vorher c7c52085, nachher **ef5485ae** (gepusht auf denselben Zweig, PR #912;
+Commits cd5b1123, c209eca3, ef5485ae). Geändert: `avatar/stagecraft/FigureWishes.kt`, `FigureWishesTest` (+4 Fälle),
+neu `FigureLaneRouteTest`, eine Bedingung in `native-bridge.js` (`renderFigure`). Keine ToolRegistry, keine Signatur,
+kein Manifest, keine Gradle-Datei, nichts gelöscht.
+
+**Angeschlossen – Kette selbst verfolgt:** Satz → `sendCurrentInput` → (die reinen Erkenner davor lassen die
+Figur-Wünsche durch, jetzt mit `FigureLaneRouteTest` belegt) → `ownerAreaLanes.handle` → Zeile in `OwnerAreaRegistry`
+→ `OwnerFigureLane` (Reihenfolge FIGURE nach CODING, vor WORLDVIEW) → Wunsch, `acceptOwnerTurn`, Regisseur,
+`reply` (READ_ONLY_TOOL, auf 8 000 Zeichen begrenzt) und `activity`. Bühne: `host.stage("figure", wire())` nur bei
+Änderung → `ownerAreaStage` → Takt nach 150 ms → `syncCommand03HtmlState` → `stage.present` → `renderFigure`; danach
+`ownerFigureStage.presented(data)` → `watch` → neu entscheiden. Alles auf dem UI-Thread, `afterMillis` prüft
+`isFinishing/isDestroyed`, der Zuhörer läuft in `runCatching`. Keine Berechtigung, keine `<queries>`, kein Netz, kein
+Meshy-Aufruf. Zahlenformat locale-fest (`Locale.ROOT`, java.time mit festem Muster, minSdk 26).
+
+**Bericht des Erbauers – bestätigt:**
+
+- Registry-Zeile, Reihenfolge, Spur nimmt genau `FigureWishes`; `host.stage` nur bei Änderung; Nachfrage über
+  `afterMillis`, kein eigener Takt; Figur-Ordner, heute `NO_FIGURE`; Kosten 36/15/51, nach Ablauf 41/56; Ablauf des
+  Skeletts 21.12.2026 06:22 UTC (von Hand nachgerechnet); keine ToolRegistry, kein Manifest, kein Gradle.
+- Anschluss 7 zu Recht nicht gebaut: `Command03HoloDeckTest` hält fest, dass die Tafel keine Anzeige zum Zeigen ist.
+- Die 144 Tests des Erbauers liegen in meinen Läufen und sind grün. `check-visual-source.mjs` PASS,
+  `native-bridge-behavior.test.mjs` 111/111 – selbst gelaufen, vor und nach meiner Änderung.
+- Bild: eigener Playwright-Lauf (Chromium/swiftshader, Skript nur im Scratch) 1280×900 und 412×915 mit echtem
+  Deck-Schnappschuss: „body“ ohne Zeichner → Kopf bleibt; Prüfstand-Zeichner → Kopf weg (opacity 0, visibility hidden,
+  keine Transition), „head“ → Kopf zurück, `hide()` genau einmal; werfender Zeichner und Unsinn-Einträge → Kopf; keine
+  Seitenfehler; bei Ruhe (`light`) bewegt sich nichts. Bilder selbst angesehen.
+- Überschneidung: auf den kompilierten Klassen der Integration (71a28347) nimmt keiner der 25 Erkenner und Spuren
+  einen der 33 Figur-Sätze außer `FigureWishes`/Spur FIGURE. `AreaRecognizerOverlapTest`, `StudioWishesTest` und
+  `PhoneWishesTest` der Integration (41 Fälle) sind mit dem neuen `FigureWishes` grün (lesend gestartet, Bericht in den
+  Scratch geschrieben, nichts in der Integration verändert).
+
+**Eingeschränkt:** „Neu entschieden bei jedem Bühnenbild“ gilt erst, wenn die Spur besteht: `ownerAreaLanes` ist
+`by lazy` und entsteht beim ersten Besitzer-Satz, der die Weiche erreicht. Fragen und Bemerkungen nannte der Bericht
+„beim Modell“ – das stimmte nur für Sätze mit Fragewort am Anfang (Mangel 1).
+
+**Mängel – behoben:**
+
+1. **mittel – Bemerkungen und Fragen wurden Befehle, teils mit dem Gegenteil** (cd5b1123). Am alten Erkenner (gleich
+   in der Integration) nahm die Spur: „Ich entscheide selbst, wie du dich zeigst“ → „entscheide wieder selbst“; „Ich
+   kann nur deinen Kopf sehen“, „Man kann nur deinen Kopf sehen“, „Wir sehen nur deinen Kopf“, „Du zeigst immer nur
+   deinen Kopf“, „Zeigst du immer nur deinen Kopf?“, „Ich gehe wieder zurück zu deinem Kopf“, „Bisher kannst du nur
+   deinen Kopf zeigen“, „Ob du nur deinen Kopf zeigen kannst“, „Kannst du dich ganz zeigen oder nur als Kopf?“, „Zeig
+   mir nur den Kopf deiner Statue“ → Kopf festgeheftet bis zum Neustart; „Ich kann dich ganz sehen“, „Du zeigst dich
+   ganz“, „Zeigst du dich ganz?“ → die lange Kostenliste. Jetzt zählt nur ein Befehl oder Wunsch: Imperativ (überall,
+   auch „Jarvis zeig dich ganz“), Infinitiv am Satzteil-Ende hinter „ich will/möchte“, „kannst du“/„kann ich“ am Anfang
+   oder „lass mich“, und „Nur dein Kopf reicht“. Kein Wunsch: Nebensatz (dass, wenn, ob …), „ich“ ohne Wunschwort,
+   „kann/kannst“ mitten im Satzteil, „oder“, „zeigst“ als Verb, „entscheide“ direkt hinter „ich“, Kopf ohne
+   „dich/dein…“ davor. Alle bisher genommenen Testsätze bleiben genommen. Rot-Beleg am alten Erkenner: `ERGEBNIS
+   tests=18 failures=3 errors=0 skipped=0`, `gradle rc=1` (genau die drei neuen Ablehn-Tests).
+2. **gering – Bühne gab „body“ auch bei geschlossenem Deck an den Zeichner** (ef5485ae). Der Kopf weicht nur im offenen
+   Deck; ein Eintrag, der beim Schließen noch im Schnappschuss steht, oder ein vom Besitzer auf der Seite geschlossenes
+   Deck hätte mit einem künftigen Zeichner Kopf und Körper nebeneinander gezeigt (im Bild nachgestellt). Jetzt fragt
+   `renderFigure` den Zeichner nur bei `body.holo-on`. Heute ohne Wirkung.
+3. Ergänzt (kein Mangel, eine Lücke des Berichts): `FigureLaneRouteTest` – Stimme, Korrektur, Werkzeuge, Internet,
+   Meldungen, Coding-Agenten, Speicher, Fähigkeiten, Rollen-Schutz, Chief, Routinen, Systemprüfung, Bot-Adresse,
+   Gesprächston, Gruß, Smalltalk, Mission, Dokumenten-Tisch, Senden, Briefing nehmen keinen der 26 Figur-Wünsche.
+
+**Offen, nicht behoben:**
+
+4. **mittel, schlafend (erst mit eingebauter Figur) – Rückkopplung mit der Wärme-Ruhe, nur in der Integration.** Der
+   Adapter der Integration ruft in `stage()` für jeden Eintrag `stageRestChanged()`: das zählt als Bühnen-Ereignis und
+   weckt eine ruhende Bühne. Mit Figur ändert die Spur ihren Eintrag gerade *weil* die Bühne ruht (Grund RESTING; mit
+   Wunsch „ganz“ Körper → Kopf). Dieser Eintrag weckt die Bühne, die Spur schreibt wieder um, 20 s später beginnt es
+   von vorn: die Bühne käme nie zu „still“, mit Wunsch „ganz“ wechselte die Figur etwa alle 22,5 s (20 s Ruhe-Frist +
+   2,5 s Mindestzeit Kopf). Heute ohne Wirkung: ohne Figur steht der Grund fest auf NO_FIGURE, der Eintrag ändert sich
+   nur auf ein Wort des Besitzers. In diesem Zweig nicht behebbar (den Haken gibt es nur in der Integration).
+   Vorschlag an die Koordination: in `OwnerAreaAdapter.stage` für `key == "figure"` kein `stageRestChanged()` – die
+   Figur folgt der Ruhe, sie weckt sie nicht.
+5. gering – Spur entsteht erst mit dem ersten Satz an der Weiche (`by lazy`); davor gibt es kein Feld `figure` und
+   keinen selbsttätigen Körper. Heute ohne Wirkung.
+6. gering – die Antwort auf „Zeig dich ganz“ hat rund 1 650 Zeichen und wird ganz vorgelesen (mit „Nr.“, „–“, „·“).
+   Der Auftrag verlangte die Liste; besser: kurz sprechen, Liste nur zeigen. Braucht ein „nur zeigen“ am Host.
+7. gering – „Gekauft sind bisher nur … (Gehen, Laufen)“ steht fest im Text, nicht aus `MeshyClipCatalog.BOUGHT`;
+   heute richtig.
+8. gering, erst mit Figur – die Antwort beim Wort liest das letzte Bühnenbild; beim Zuhören ist die Bühne in der
+   Integration „calm“, die Antwort kann also „Gerade ruht die Bühne“ sagen, obwohl danach beim Sprechen der Körper kommt.
+9. Hinweis – lieber verweigern als raten: „Hey Jarvis kannst du dich ganz zeigen“ ohne Komma und „Ich will, dass du nur
+   deinen Kopf zeigst“ gehen jetzt ans Modell; „Jarvis zeig dich ganz“ und „Kannst du dich ganz zeigen?“ werden genommen.
+   Zwei Figur-Zeichner zugleich bleibt offen (vom Erbauer erklärt); der Zeigestrahl beginnt mit Prüfstand-Zeichner
+   weiter an der Stelle des Kopfes – Sache des künftigen Zeichners.
+
+**Tests nachher:** `bauen.sh` mit 12 Testquellen (Klassen `at.heinz.deviceai.avatar.stagecraft.*`,
+`at.heinz.deviceai.lanes.OwnerAreaLanesTest`, `at.heinz.deviceai.heat.StageRestPolicyTest`) auf ef5485ae:
+`ERGEBNIS tests=175 failures=0 errors=0 skipped=0`, `gradle rc=0`. `git merge-tree` mit Integration 71a28347:
+konfliktfrei. Nicht geprüft: Gerät, ganze Testsuite, Lint.
