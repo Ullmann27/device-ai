@@ -129,6 +129,51 @@ class FigureWishesTest {
         all(null, "Zeig dıch ganz", "Zeig dich gаnz", "Zeig d\u200Bich ganz")
     }
 
+    // Cross-check 18.12.2026: remarks and questions about the figure were taken as orders – some with the opposite
+    // meaning („Ich entscheide selbst …“ became „decide yourself again“, „Ich kann nur deinen Kopf sehen“ pinned the head).
+    @Test fun refusesWhatTheOwnerSaysAboutTheFigureInsteadOfOrderingIt() = all(null,
+        "Ich entscheide selbst, wie du dich zeigst",
+        "Ich bestimme selbst, ob du Kopf oder Körper zeigst",
+        "Ich wähle selbst, wie du erscheinst",
+        "Du zeigst immer nur deinen Kopf",
+        "Bisher zeigst du nur deinen Kopf",
+        "Du zeigst dich ganz",
+        "Ich kann nur deinen Kopf sehen",
+        "Man kann nur deinen Kopf sehen",
+        "Schade, dass man nur deinen Kopf sehen kann",
+        "Er kann dich ganz sehen",
+        "Wir sehen nur deinen Kopf",
+        "Die Leute sehen dich ganz",
+        "Die Bilder zeigen nur deinen Kopf",
+        "Ich gehe wieder zurück zu deinem Kopf",
+        "Ich kann dich ganz sehen",
+        "Jetzt kann ich dich ganz sehen",
+        "Bisher kannst du nur deinen Kopf zeigen",
+        "Du kannst nur deinen Kopf zeigen")
+
+    @Test fun refusesQuestionsThatDoNotStartWithAQuestionWord() = all(null,
+        "Zeigst du immer nur deinen Kopf?",
+        "Zeigst du dich ganz?",
+        "Kannst du dich ganz zeigen oder nur als Kopf?",
+        "Zeigst du dich ganz oder bleibst du beim Kopf?",
+        "Ob du nur deinen Kopf zeigen kannst",
+        "Wenn du nur deinen Kopf zeigen willst",
+        "Falls du dich ganz zeigen kannst")
+
+    @Test fun refusesTheHeadOfSomethingElseEvenWhenItIsTheAssistants() = all(null,
+        "Zeig mir nur den Kopf deiner Statue",
+        "Zeig mir nur den Kopf von deinem Modell")
+
+    @Test fun keepsTheWishesThatAreSaidAsAWishOrARequest() {
+        all(OwnerWish.BODY, "Lass mich dich ganz sehen", "Kann ich dich ganz sehen?", "Ich würde gern deinen ganzen Körper sehen",
+            "Könntest du dich ganz zeigen?", "Bitte kannst du dich ganz zeigen", "Jarvis zeig dich ganz",
+            "Zeig dich ganz, damit ich dich sehen kann", "Ich bitte dich, zeig dich ganz")
+        all(OwnerWish.HEAD, "Darf ich nur deinen Kopf sehen?", "Kannst du mir nur deinen Kopf zeigen?",
+            "Hey Continuum zeig nur deinen Kopf", "Continuum schalte zurück auf deinen Kopf", "Ich will nur deinen Kopf sehen bitte",
+            "Wenn du willst, zeig nur deinen Kopf")
+        all(OwnerWish.AUTO, "Also entscheide wieder selbst, wie du dich zeigst", "Wähle selbst, wie du erscheinst")
+    }
+
     @Test fun writingAndPunctuationDoNotMatter() {
         all(OwnerWish.BODY, "  zeig   dich\tganz  ", "Zeig dich – ganz", "zeig dich in voller grösse", "Zeig dich in voller Groeße")
         all(OwnerWish.HEAD, "NUR DEIN KOPF REICHT", "nur dein kopf reicht…")
