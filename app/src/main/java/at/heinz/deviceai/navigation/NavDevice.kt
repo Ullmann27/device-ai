@@ -98,11 +98,14 @@ internal class AndroidNavPosition(private val context: Context) : NavPositionSou
 
     private fun fix(location: Location): NavFix? {
         val point = GeoPoint.of(location.latitude, location.longitude) ?: return null
+        // A mock-location app can hand over NaN or negative values; rounding them for the display would throw.
+        fun usable(present: Boolean, value: Float): Double? =
+            value.toDouble().takeIf { present && it.isFinite() && it >= 0.0 }
         return NavFix(
             point = point,
-            accuracyMeters = if (location.hasAccuracy()) location.accuracy.toDouble() else 50.0,
-            speedMps = if (location.hasSpeed()) location.speed.toDouble() else null,
-            bearing = if (location.hasBearing()) location.bearing.toDouble() else null,
+            accuracyMeters = usable(location.hasAccuracy(), location.accuracy) ?: 50.0,
+            speedMps = usable(location.hasSpeed(), location.speed),
+            bearing = usable(location.hasBearing(), location.bearing),
             atMillis = location.elapsedRealtimeNanos / 1_000_000)
     }
 

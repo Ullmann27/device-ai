@@ -554,7 +554,10 @@ internal class OwnerNavigationLane(
             positions.stop()
             positionsOn = false
             session = null
+            waiter = null
             NavPositionBoard.clear()
+            // The drive voice holds a speech engine of its own; nobody else would release it.
+            backgroundVoice.release()
             return
         }
         host.later { fixesSinceAlive = 0 }
