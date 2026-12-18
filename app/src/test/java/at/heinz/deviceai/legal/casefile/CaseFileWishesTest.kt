@@ -42,6 +42,13 @@ class CaseFileWishesTest {
         "Leg die Akte neu an",
         "Zeig mir die Akte",
         "Was steht in der Akte?",
+        // Counter-check: the other overview, contradiction, time line and quote sentences of this area as well.
+        "Fass die Akte zusammen",
+        "Wie sieht die Akte aus?",
+        "Gibt es Widersprüche?",
+        "Wo widersprechen sich die Parteien?",
+        "Zeig mir die Chronologie der Ereignisse",
+        "Kannst du mir bitte dieses Zitat prüfen?",
         "Zeig mir die Widersprüche",
         "Gibt es Widersprüche in der Akte?",
         "Such in der Akte nach Widersprüchen",
@@ -153,8 +160,14 @@ class CaseFileWishesTest {
             "Prüf das Zitat von Einstein", "Prüf dieses Zitat von Einstein: „Phantasie ist wichtiger als Wissen“",
             "Prüf, ob das Zitat „Phantasie ist wichtiger als Wissen“ wirklich von Einstein stammt",
             "Ich widerspreche dir", "Leg einen Widerspruch gegen den Bescheid ein", "Widersprüche in der Relativitätstheorie",
-            "Zeig mir die Widersprüche in der Relativitätstheorie", "Was sind Widersprüche?", "Wie spät ist es?", "Ja", "Stopp", ""
+            "Zeig mir die Widersprüche in der Relativitätstheorie", "Was sind Widersprüche?", "Wie spät ist es?", "Ja", "Stopp", "",
+            // Counter-check: questions about how to do it or about the assistant's own words are no orders.
+            "Wie mache ich eine Zeitleiste?", "Wie finde ich Widersprüche?", "Wie erstelle ich eine Chronologie?",
+            "Was ist eine Zeitleiste?", "Zeig mir die Widersprüche in deiner Antwort", "Kannst du Zitate prüfen?",
+            "Prüf das Zitat aus dem Internet: „Phantasie ist wichtiger als Wissen“"
         ).forEach { assertNull(it, parse(it)) }
+        // A named file or paper keeps the question a wish of this area.
+        assertEquals(CaseFileWish.Contradictions(explicit = true), parse("Wie finde ich die Widersprüche in der Akte?"))
     }
 
     /**

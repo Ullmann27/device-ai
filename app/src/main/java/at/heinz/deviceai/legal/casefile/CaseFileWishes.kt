@@ -48,6 +48,8 @@ internal object CaseFileWishes {
         // „Was sind Widersprüche?“ asks what the word means, not what the papers hold.
         if (words.size >= 2 && words[0] == "was" && words[1] in setOf("ist", "sind", "bedeutet", "heißt", "heisst") &&
             words.none { it in CASE_WORDS || it in FILE_NOUNS }) return null
+        // „Wie mache ich eine Zeitleiste?“ asks how to do it; only a named file or paper makes it a wish of this area.
+        if (words[0] == "wie" && "ich" in words && words.none { it in CASE_WORDS || it in FILE_NOUNS }) return null
         return build(words) ?: overview(words) ?: contradictions(words) ?: timeline(words)
     }
 
