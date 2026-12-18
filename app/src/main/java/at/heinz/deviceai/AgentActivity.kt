@@ -2668,6 +2668,8 @@ class AgentActivity : Activity() {
         // Code73: one work scene at a time, from the records above (mailWork too, once the mail lane puts it).
         data.put("scene", visualWorkstation.decide(data, android.os.SystemClock.elapsedRealtime()) ?: org.json.JSONObject.NULL)
         stage.present(data)
+        // Avatar: the figure lane decides head or body from this snapshot; its record "figure" comes with the next one.
+        ownerFigureStage.presented(data)
         if (command03HtmlBoundView != scope) {
             command03HtmlBoundView = scope
             val entries = org.json.JSONArray()
@@ -13113,6 +13115,19 @@ class AgentActivity : Activity() {
         at.heinz.deviceai.lanes.OwnerAreaLanes(at.heinz.deviceai.lanes.OwnerAreaRegistry.lanes(host),
             log = { line -> android.util.Log.i("ContinuumAreaLanes", line) })
     }
+    /** Avatar: what the figure lane reads of the stage (snapshot, narrow layout, installed figure in the assets). */
+    private val ownerFigureStage = at.heinz.deviceai.avatar.stagecraft.FigureStageRelay(
+        shown = { command03MainStage != null },
+        narrowNow = {
+            // The page's own rule (holo-deck.js): narrow below 700 CSS pixels; the page is as wide as the stage view.
+            val width = command03MainStage?.width ?: 0
+            val density = resources.displayMetrics.density
+            // Not measured yet: the window's width; an unknown one (0) counts as narrow, which only keeps the head.
+            if (width > 0 && density > 0f) width / density < 700f else resources.configuration.screenWidthDp < 700
+        },
+        open = { name -> assets.open(at.heinz.deviceai.avatar.stagecraft.FigureStage.FOLDER + "/" + name) },
+        list = { assets.list(at.heinz.deviceai.avatar.stagecraft.FigureStage.FOLDER) },
+        log = { line -> android.util.Log.w("ContinuumAreaLanes", line) })
 
     private fun ownerAreaPermissionResult(requestCode: Int, grantResults: IntArray): Boolean {
         if (requestCode != OWNER_AREA_PERMISSION_CODE) return false
@@ -13234,6 +13249,8 @@ class AgentActivity : Activity() {
         override fun hasPermission(permission: String): Boolean =
             androidx.core.content.ContextCompat.checkSelfPermission(this@AgentActivity, permission) ==
                 android.content.pm.PackageManager.PERMISSION_GRANTED
+
+        override fun figureStage(): at.heinz.deviceai.avatar.stagecraft.FigureStage = ownerFigureStage
     }
 
     private inner class OwnerWorkToolsAdapter : OwnerWorkToolsHost {
