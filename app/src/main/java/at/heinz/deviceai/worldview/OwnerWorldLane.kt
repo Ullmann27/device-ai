@@ -5,6 +5,7 @@ import at.heinz.deviceai.cognitive.InternetAccessMode
 import at.heinz.deviceai.cognitive.WebToolRequest
 import at.heinz.deviceai.lanes.OwnerAreaHost
 import at.heinz.deviceai.lanes.OwnerAreaLane
+import at.heinz.deviceai.lanes.PermissionAnswer
 import at.heinz.deviceai.media.hub.MediaHandover
 import at.heinz.deviceai.media.hub.MediaLaunch
 import at.heinz.deviceai.media.hub.MediaService
@@ -283,13 +284,19 @@ internal class OwnerWorldLane(
             return
         }
         host.activity("WELT-BLICK · Freigabe für den ungefähren Standort erbeten")
-        host.requestPermissions(arrayOf(COARSE_LOCATION)) { granted ->
+        host.askPermissions(arrayOf(COARSE_LOCATION)) { answer ->
             // Android answers before the screen is in the foreground again (onRequestPermissionsResult comes before
             // onResume): a web consent asked inside the answer would be refused at once. Carried on after it.
             host.later {
                 if (!ticket.current) return@later
-                if (granted) locate(request, question, ticket)
-                else askForPlace(request, question, "Ohne Freigabe für den ungefähren Standort weiß ich nicht, wo du bist.")
+                when (answer) {
+                    PermissionAnswer.GRANTED -> locate(request, question, ticket)
+                    // Another question of the app is open in Android: this one was not asked, nothing was refused.
+                    PermissionAnswer.BUSY -> askForPlace(request, question, "Android fragt gerade schon nach einer anderen " +
+                        "Freigabe; nach deinem ungefähren Standort habe ich deshalb nicht gefragt.")
+                    PermissionAnswer.REFUSED ->
+                        askForPlace(request, question, "Ohne Freigabe für den ungefähren Standort weiß ich nicht, wo du bist.")
+                }
             }
         }
     }

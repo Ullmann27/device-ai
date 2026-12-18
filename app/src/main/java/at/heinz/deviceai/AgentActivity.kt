@@ -2562,14 +2562,15 @@ class AgentActivity : Activity() {
     /**
      * Navigation – Bild: the stage's local map channel for the drive's live map. It fetches only while a navigation
      * with a map stands and follows the owner's internet switch (OFF nothing, ALWAYS_ON yes, ASK: only for a drive whose
-     * route question also named the live map – the display's "mapGrant", see panel()); only its one fixed tile host,
-     * bounded per minute.
+     * route question also named the live map – the display's "mapGrant", see panel() – and only until the owner switches
+     * the mode); only its one fixed tile host, bounded per minute.
      */
     private val command03MapTiles by lazy {
         at.heinz.deviceai.navigation.bild.MapTileChannel(
             mode = { internetConsent.mode },
             fetch = at.heinz.deviceai.navigation.bild.MapTileFetcher::fetch,
-            now = android.os.SystemClock::elapsedRealtime)
+            now = android.os.SystemClock::elapsedRealtime,
+            modeRevision = { internetConsent.modeRevision() })
     }
     /** Navigation – Bild: the standing drive asked for the camera view (the page may then ask for the rear camera). */
     @Volatile private var command03NavigationCamera = false
@@ -12972,6 +12973,8 @@ class AgentActivity : Activity() {
         invalidated:()->Unit = {},
         // Work tools (news feeds): what this grant is used for, and the notice when it is not given.
         explanation: String? = null,
+        // How long the yes holds when longer than this one request (the drive's route and live map); null: this request.
+        scope: String? = null,
         notGranted: String? = null,
         completed:(at.heinz.deviceai.cognitive.ApprovedWebResearchSession?)->Unit) {
         val presentationRevision = ++researchApprovalPresentationRevision
@@ -13052,10 +13055,7 @@ class AgentActivity : Activity() {
         }
         approvalDialog = AlertDialog.Builder(this)
             .setTitle("Internetzugriff einmal erlauben?")
-            .setMessage((explanation ?: if(call is at.heinz.deviceai.cognitive.WebToolRequest.Search)
-                "Diese Suchfrage wird an öffentliche Suchanbieter übertragen. Externe Webquellen werden unabhängig geprüft. "
-                else "Diese eine HTTPS-Quelle wird gelesen; sichere öffentliche Weiterleitungen sind begrenzt erlaubt. ")+
-                "Gilt nur für diese Anfrage, ohne Gerätefreigabe oder automatische Folgeaufträge.\n\n"+call.question)
+            .setMessage(at.heinz.deviceai.cognitive.WebConsentWording.dialog(call, explanation, scope))
             .setNegativeButton("Ablehnen") { _,_->respond(false) }
             .setOnCancelListener { respond(false) }
             .setNeutralButton("Im Chat antworten") { _, _ ->
@@ -13063,8 +13063,7 @@ class AgentActivity : Activity() {
                     !foregroundLearningActive || isFinishing || isDestroyed) respond(false)
                 else {
                     input.text.clear()
-                    addAssistantMessage("Soll ich diese Recherche einmal ausführen?\n\n${call.question}\n\n" +
-                        "Antworte mit „Ja, mach“ oder „Nein“. Die Freigabe gilt nur für diese Anfrage.",
+                    addAssistantMessage(at.heinz.deviceai.cognitive.WebConsentWording.chat(call, explanation, scope),
                         preserveLocalContext = true)
                 }
             }
@@ -13409,9 +13408,15 @@ class AgentActivity : Activity() {
             mainHandler.postDelayed({ if (!isFinishing && !isDestroyed) action() }, millis.coerceIn(0L, 3_600_000L))
         }
         override fun internetMode(): at.heinz.deviceai.cognitive.InternetAccessMode = work.internetMode()
+        override fun internetModeRevision(): Long = internetConsent.modeRevision()
         override fun confirmWeb(call: at.heinz.deviceai.cognitive.WebToolRequest, explanation: String?, notGranted: String?,
                                 completed: (at.heinz.deviceai.cognitive.ApprovedWebResearchSession?) -> Unit) =
             work.confirmWeb(call, explanation, notGranted, completed)
+        // Navigation: the question for route and live map says how long its yes holds (dialog and chat).
+        override fun confirmWebScoped(call: at.heinz.deviceai.cognitive.WebToolRequest, explanation: String?, scope: String?,
+                                      notGranted: String?,
+                                      completed: (at.heinz.deviceai.cognitive.ApprovedWebResearchSession?) -> Unit) =
+            work.confirmWebScoped(call, explanation, scope, notGranted, completed)
 
         override fun <T> webRead(session: at.heinz.deviceai.cognitive.ApprovedWebResearchSession, request: String,
                                  label: String, allowedHosts: Set<String>,
@@ -13607,9 +13612,10 @@ class AgentActivity : Activity() {
             val drive = display?.optString("kind") == "navigation"
             command03MapTiles.navigation(drive && display?.optJSONObject("map") != null)
             // Internet "Fragen": the owner's yes to the route also named the live map of this drive (OpenFreeMap); the lane
-            // marks such a display with mapGrant. navigation(false) – the end of the drive – takes the consent back.
+            // marks such a display with mapGrant and the internet mode's revision of that yes. navigation(false) – the end
+            // of the drive – and a switch of the mode take the consent back.
             if (drive && display?.optJSONObject("map") != null && display?.optBoolean("mapGrant", false) == true)
-                command03MapTiles.grantForDrive()
+                command03MapTiles.grantForDrive(display.optLong("mapGrantRevision", -1L))
             command03NavigationCamera = drive && display?.optBoolean("camera", false) == true
             if (command03Holo.panel(display)) { stageRestChanged(); scheduleCommand03HtmlState() }
         }
@@ -13622,12 +13628,19 @@ class AgentActivity : Activity() {
         override fun cinema(): at.heinz.deviceai.media.hub.CinemaSurface? =
             if (usesCommand03HtmlDesign() && command03MainStage != null && command03Holo.isOpen) command03Cinema() else null
 
-        override fun requestPermissions(permissions: Array<String>, done: (Boolean) -> Unit) {
-            if (permissions.isEmpty() || permissions.all(::hasPermission)) { done(true); return }
-            if (pendingOwnerAreaPermission != null) { done(false); return }
-            pendingOwnerAreaPermission = done
+        // Android shows one permission question at a time: while one of the area lanes is open, another one is not
+        // asked – BUSY, which the lanes tell from a refusal (the owner refused nothing).
+        override fun askPermissions(permissions: Array<String>, done: (at.heinz.deviceai.lanes.PermissionAnswer) -> Unit) {
+            if (permissions.isEmpty() || permissions.all(::hasPermission)) { done(at.heinz.deviceai.lanes.PermissionAnswer.GRANTED); return }
+            if (pendingOwnerAreaPermission != null) { done(at.heinz.deviceai.lanes.PermissionAnswer.BUSY); return }
+            pendingOwnerAreaPermission = { granted ->
+                done(if (granted) at.heinz.deviceai.lanes.PermissionAnswer.GRANTED else at.heinz.deviceai.lanes.PermissionAnswer.REFUSED)
+            }
             androidx.core.app.ActivityCompat.requestPermissions(this@AgentActivity, permissions, OWNER_AREA_PERMISSION_CODE)
         }
+
+        override fun requestPermissions(permissions: Array<String>, done: (Boolean) -> Unit) =
+            askPermissions(permissions) { answer -> done(answer == at.heinz.deviceai.lanes.PermissionAnswer.GRANTED) }
 
         override fun hasPermission(permission: String): Boolean =
             androidx.core.content.ContextCompat.checkSelfPermission(this@AgentActivity, permission) ==
@@ -13667,9 +13680,14 @@ class AgentActivity : Activity() {
         override fun activity(line: String) = addToolActivity(line)
 
         override fun confirmWeb(call: at.heinz.deviceai.cognitive.WebToolRequest, explanation: String?, notGranted: String?,
-            completed: (at.heinz.deviceai.cognitive.ApprovedWebResearchSession?) -> Unit) {
+            completed: (at.heinz.deviceai.cognitive.ApprovedWebResearchSession?) -> Unit) =
+            confirmWebScoped(call, explanation, null, notGranted, completed)
+
+        /** [confirmWeb] whose dialog and chat say how long the yes holds ([scope]; null: this one request). */
+        fun confirmWebScoped(call: at.heinz.deviceai.cognitive.WebToolRequest, explanation: String?, scope: String?,
+            notGranted: String?, completed: (at.heinz.deviceai.cognitive.ApprovedWebResearchSession?) -> Unit) {
             val owner = this@AgentActivity.sessionId
-            confirmWebRequest(call, ResearchMode.STANDARD, requireIdle = true, explanation = explanation,
+            confirmWebRequest(call, ResearchMode.STANDARD, requireIdle = true, explanation = explanation, scope = scope,
                 notGranted = notGranted) { session ->
                 if (session != null && (busy || this@AgentActivity.sessionId != owner || !foregroundLearningActive ||
                         isFinishing || isDestroyed)) {

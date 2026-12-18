@@ -7,6 +7,7 @@ import at.heinz.deviceai.cognitive.InternetAccessMode
 import at.heinz.deviceai.cognitive.WebToolRequest
 import at.heinz.deviceai.lanes.OwnerAreaHost
 import at.heinz.deviceai.lanes.OwnerAreaLane
+import at.heinz.deviceai.lanes.PermissionAnswer
 import at.heinz.deviceai.notifications.DriveBackgroundAnnouncer
 import at.heinz.deviceai.understanding.OwnerIntentLane
 import at.heinz.deviceai.worldview.AnswerCache
@@ -29,9 +30,10 @@ import java.util.concurrent.CancellationException
  * one sentence and nothing else is done: no internet, no location permission, GPS off, no traffic source.
  *
  * In the internet mode "Fragen" the question for a route to drive also names the live map (tiles of OpenFreeMap): its
- * yes covers the map of that one drive, marked "mapGrant" in the display, and ends with the drive. During a drive the
- * owner switches the camera view by voice ("Kamera an", "Zurück zur Karte"): Android's camera permission first, the
- * map stays when it is refused, and the wish ends with the drive.
+ * yes covers the map of that one drive, marked "mapGrant" in the display, and ends with the drive or with a switch of
+ * the internet mode ("mapGrantRevision"); "Route neu berechnen" asks again. During a drive the owner switches the
+ * camera view by voice ("Kamera an", "Zurück zur Karte"): Android's camera permission first, the map stays when it is
+ * refused, and the wish ends with the drive.
  */
 internal class OwnerNavigationLane(
     private val host: OwnerAreaHost,
@@ -76,9 +78,12 @@ internal class OwnerNavigationLane(
 
     private data class Start(val request: String, val goal: Goal, val wishes: RouteWishes, val mode: Mode)
 
-    /** [mapGrant]: the owner granted this route in the mode "Fragen" with the question that named the live map. */
+    /**
+     * [mapGrant]: the owner granted this route in the mode "Fragen" with the question that named the live map – the
+     * internet mode's revision at his yes (OwnerAreaHost.internetModeRevision); null: no map grant.
+     */
     private class Plan(val target: NavTarget, val main: PlannedRoute, val layer: RouteLayer,
-                       val alternatives: List<Pair<PlannedRoute, RouteLayer>>, val mapGrant: Boolean = false)
+                       val alternatives: List<Pair<PlannedRoute, RouteLayer>>, val mapGrant: Long? = null)
 
     /** A web grant that was asked for and whose answer has not come yet; [lost] lets go when it never will. */
     private class ConsentWait(val lost: () -> Unit)
@@ -100,8 +105,8 @@ internal class OwnerNavigationLane(
         var failureSaid = false
         /** The owner asked for the camera view of this drive. */
         var camera = false
-        /** The live map of this drive is granted in the mode "Fragen" (see [Plan.mapGrant]). */
-        var mapGrant = plan.mapGrant
+        /** The live map of this drive is granted in the mode "Fragen" (see [Plan.mapGrant]); valid until a mode switch. */
+        var mapGrant: Long? = plan.mapGrant
 
         fun replace(main: PlannedRoute, layer: RouteLayer, wishes: RouteWishes,
                     alternatives: List<Pair<PlannedRoute, RouteLayer>>) {
@@ -123,6 +128,8 @@ internal class OwnerNavigationLane(
     private var computing = false
     /** Android's camera question is open (asked for the camera view). */
     private var cameraAsking = false
+    /** The owner still wants the camera view he asked Android for; "Kamera aus" while the question is open withdraws it. */
+    private var cameraWanted = false
     private var consent: ConsentWait? = null
     private var generation = 0
     private var positionsOn = false
@@ -153,6 +160,7 @@ internal class OwnerNavigationLane(
             NavWish.Remaining -> host.reply(request, remainingText())
             NavWish.Repeat -> host.reply(request, repeatText())
             NavWish.Alternatives -> alternatives(request)
+            NavWish.Recalculate -> recalculate(request)
             is NavWish.Change -> change(request, wish.wishes)
             is NavWish.Camera -> camera(request, wish.on)
             is NavWish.Drive -> begin(Start(request, Goal.Place(wish.destination, wish.region), wish.wishes,
@@ -234,7 +242,8 @@ internal class OwnerNavigationLane(
         // During a drive its own orders ("Kamera an", "Zurück zur Karte", "Wiederhole die Ansage") are no destination:
         // the question gives way, and the switch hands the sentence to handle() (OwnerAreaLanes.serve resets it).
         if (session != null) when (NavWishes.read(request, host.assistantName, guiding = true)) {
-            is NavWish.Camera, is NavWish.Change, NavWish.Remaining, NavWish.Alternatives, NavWish.Repeat -> return false
+            is NavWish.Camera, is NavWish.Change, NavWish.Remaining, NavWish.Alternatives, NavWish.Repeat,
+            NavWish.Recalculate -> return false
             else -> Unit
         }
         val wish = NavWishes.destinationAnswer(request, host.assistantName) ?: return false
@@ -381,13 +390,30 @@ internal class OwnerNavigationLane(
     }
 
     /**
+     * "Route neu berechnen": the same wishes from here. In the mode "Fragen" it asks again – with the live map in the
+     * question when this drive's map grant is gone (a switch of the internet mode); the page names this sentence then.
+     */
+    private fun recalculate(request: String) {
+        val s = session ?: return
+        if (reroute(s, s.wishes, announce = null, ownerAsked = true)) host.reply(request, RECALCULATING)
+        else host.reply(request, REROUTE_NOT_NOW)
+    }
+
+    /**
      * "Kamera an" / "Zurück zur Karte" during the drive. The stage shows the rear camera's picture with the route's
      * arrows (holo-map.js, only at its full level, and only with Android's camera permission); the map stays in the
-     * display and comes back whenever the picture cannot run. Asked once; refused, the map stays.
+     * display and comes back whenever the picture cannot run. Asked once; refused, the map stays. "Kamera aus" while
+     * Android's question is still open withdraws the wish: a later yes there turns nothing on.
      */
     private fun camera(request: String, on: Boolean) {
         val s = session ?: return
         if (!on) {
+            if (cameraAsking && cameraWanted) {
+                cameraWanted = false
+                host.activity("NAVIGATION · Kamera-Wunsch zurückgenommen · Androids Frage ist noch offen")
+                host.reply(request, CAMERA_WITHDRAWN)
+                return
+            }
             if (!s.camera) { host.reply(request, CAMERA_NOT_ON); return }
             s.camera = false
             host.activity("NAVIGATION · Kamera-Ansicht aus")
@@ -399,29 +425,63 @@ internal class OwnerNavigationLane(
             s.arrived -> host.reply(request, CAMERA_ARRIVED)
             s.camera -> host.reply(request, CAMERA_ALREADY)
             host.hasPermission(Manifest.permission.CAMERA) -> { cameraOn(s); host.reply(request, CAMERA_ON) }
-            cameraAsking -> host.reply(request, CAMERA_WAITING)
-            else -> {
-                cameraAsking = true
-                host.reply(request, CAMERA_ASK)
-                val gen = generation
-                host.requestPermissions(arrayOf(Manifest.permission.CAMERA)) { granted ->
-                    // The drive ended meanwhile: finish() has let go of the question.
-                    if (gen != generation) return@requestPermissions
-                    cameraAsking = false
-                    if (!granted || !host.hasPermission(Manifest.permission.CAMERA)) {
-                        host.activity("NAVIGATION · Kamera-Freigabe nicht erteilt · die Karte bleibt")
-                        host.say(CAMERA_REFUSED)
-                        return@requestPermissions
-                    }
-                    // Android answers before the screen is back in front; the stage follows once it is.
-                    host.later {
-                        val current = session
-                        if (gen == generation && current != null && !current.arrived) {
-                            if (!current.camera) cameraOn(current)
-                            host.say(CAMERA_ON)
-                        }
-                    }
-                }
+            cameraAsking -> { cameraWanted = true; host.reply(request, CAMERA_WAITING) }
+            else -> askCamera(request)
+        }
+    }
+
+    /**
+     * Asks Android for the camera. Android shows one question at a time: while another one of the app is open (an
+     * ended drive's, another lane's), this one is not asked at all – no refusal, and the owner hears that.
+     */
+    private fun askCamera(request: String) {
+        cameraAsking = true
+        cameraWanted = true
+        val gen = generation
+        var asking = true
+        var early: PermissionAnswer? = null
+        host.askPermissions(arrayOf(Manifest.permission.CAMERA)) { answer ->
+            if (asking) early = answer else cameraAnswered(gen, answer)
+        }
+        asking = false
+        val answer = early
+        if (answer == PermissionAnswer.BUSY) {
+            cameraAsking = false
+            cameraWanted = false
+            host.activity("NAVIGATION · Kamera-Freigabe nicht gefragt · Android fragt gerade nach einer anderen Freigabe")
+            host.reply(request, CAMERA_BUSY)
+            return
+        }
+        host.reply(request, CAMERA_ASK)
+        if (answer != null) cameraAnswered(gen, answer)
+    }
+
+    private fun cameraAnswered(gen: Int, answer: PermissionAnswer) {
+        // The drive ended meanwhile: finish() has let go of the question.
+        if (gen != generation) return
+        cameraAsking = false
+        val wanted = cameraWanted
+        cameraWanted = false
+        if (answer == PermissionAnswer.BUSY) {
+            if (wanted) host.say(CAMERA_BUSY)
+            return
+        }
+        if (answer != PermissionAnswer.GRANTED || !host.hasPermission(Manifest.permission.CAMERA)) {
+            host.activity("NAVIGATION · Kamera-Freigabe nicht erteilt · die Karte bleibt")
+            if (wanted) host.say(CAMERA_REFUSED)
+            return
+        }
+        if (!wanted) {
+            // "Kamera aus" came while Android asked: the permission is there now, the view stays off as he said.
+            host.activity("NAVIGATION · Kamera-Freigabe erteilt · die Kamera-Ansicht bleibt aus, wie gewünscht")
+            return
+        }
+        // Android answers before the screen is back in front; the stage follows once it is.
+        host.later {
+            val current = session
+            if (gen == generation && current != null && !current.arrived) {
+                if (!current.camera) cameraOn(current)
+                host.say(CAMERA_ON)
             }
         }
     }
@@ -456,10 +516,14 @@ internal class OwnerNavigationLane(
     private fun locate(start: Start) {
         val gen = generation
         if (!host.hasPermission(Manifest.permission.ACCESS_FINE_LOCATION)) {
-            host.requestPermissions(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION)) { granted ->
-                if (gen != generation) return@requestPermissions
-                if (granted && host.hasPermission(Manifest.permission.ACCESS_FINE_LOCATION)) locate(start)
-                else host.say(NO_PERMISSION)
+            host.askPermissions(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION)) { answer ->
+                if (gen != generation) return@askPermissions
+                when {
+                    // Another question of the app is open in Android: this one was not asked, nothing was refused.
+                    answer == PermissionAnswer.BUSY -> host.say(LOCATION_BUSY)
+                    answer == PermissionAnswer.GRANTED && host.hasPermission(Manifest.permission.ACCESS_FINE_LOCATION) -> locate(start)
+                    else -> host.say(NO_PERMISSION)
+                }
             }
             return
         }
@@ -515,13 +579,15 @@ internal class OwnerNavigationLane(
             if (gen == generation && session == null) { stopPositions(); clearPanel() }
         }
         // A route to drive (not the distance alone) shows the live map. In the mode "Fragen" its question names the
-        // map too, and the yes covers the map of this drive (NavPanel mapGrant → MapTileChannel.grantForDrive).
+        // map too, and the yes covers the map of this drive (NavPanel mapGrant → MapTileChannel.grantForDrive) until
+        // the drive ends or the owner switches the internet mode.
         val withMap = start.mode != Mode.DISTANCE
         val mapAsked = withMap && host.internetMode() == InternetAccessMode.ASK
         askWeb(withMap, lost = letGo) { grant ->
             if (grant == null) { letGo(); return@askWeb }
+            val mapGrant = if (mapAsked) mapRevision() else null
             host.webRead(grant, start.request, "Route berechnen", setOf(place.host, route.host),
-                read = { fetch -> plan(fetch, start.goal, start.wishes, fix, start.mode, place, route, mapAsked) },
+                read = { fetch -> plan(fetch, start.goal, start.wishes, fix, start.mode, place, route, mapGrant) },
                 done = done@{ result ->
                     // finish() has already let go of an older computation; a newer one keeps its flag.
                     if (gen != generation) return@done
@@ -541,11 +607,13 @@ internal class OwnerNavigationLane(
         val wait = ConsentWait(lost)
         consent = wait
         if (host.internetMode() == InternetAccessMode.ASK) host.say(if (withMap) WEB_ASK_HINT else ROUTE_ASK_HINT)
-        host.confirmWeb(WebToolRequest.Search(if (withMap) GRANT_LABEL else ROUTE_GRANT_LABEL),
-            if (withMap) WEB_EXPLANATION else ROUTE_EXPLANATION, WEB_REFUSED) { grant ->
+        // The question that names the live map says how long its yes holds (dialog and chat); the route alone keeps
+        // the app's own "Gilt nur für diese Anfrage".
+        host.confirmWebScoped(WebToolRequest.Search(if (withMap) GRANT_LABEL else ROUTE_GRANT_LABEL),
+            if (withMap) WEB_EXPLANATION else ROUTE_EXPLANATION, if (withMap) MAP_SCOPE else null, WEB_REFUSED) { grant ->
             if (consent !== wait) {
                 grant?.cancel()
-                return@confirmWeb
+                return@confirmWebScoped
             }
             consent = null
             answered(grant)
@@ -586,7 +654,7 @@ internal class OwnerNavigationLane(
                 latest?.let { fix ->
                     if (session == null) offerPanel(NavPanel.preview(plan.layer, plan.target.name, fix.point, fix.accuracyMeters,
                         plan.alternatives.map { PanelAlternative(it.second, it.first.label, NavPanel.deltaMinutes(plan.main, it.first)) },
-                        mapGrant = plan.mapGrant))
+                        mapGrant = valid(plan.mapGrant)))
                 }
                 host.say("${summary(plan)} Soll ich dich hinführen?")
             }
@@ -605,7 +673,7 @@ internal class OwnerNavigationLane(
         // A new destination during a drive continues that drive: its camera view and its map grant stay.
         if (previous != null) {
             s.camera = previous.camera
-            s.mapGrant = s.mapGrant || previous.mapGrant
+            s.mapGrant = valid(s.mapGrant) ?: valid(previous.mapGrant)
         }
         session = s
         preview = null
@@ -712,12 +780,13 @@ internal class OwnerNavigationLane(
             if (gen == generation && session === s) s.view?.let { showPanel(s, it) }
         }
         // The live map of this drive is granted already (or not asked for in this mode): then the question is about
-        // the route alone. A refused or lost question leaves the map as it was.
-        val withMap = !s.mapGrant
+        // the route alone. A grant from before a switch of the internet mode is gone: then the map is asked again.
+        // A refused or lost question leaves the map as it was.
+        val withMap = valid(s.mapGrant) == null
         val mapAsked = withMap && host.internetMode() == InternetAccessMode.ASK
         askWeb(withMap, lost = letGo) { grant ->
             if (grant == null) { letGo(); return@askWeb }
-            if (mapAsked && gen == generation && session === s) s.mapGrant = true
+            if (mapAsked && gen == generation && session === s) mapRevision()?.let { s.mapGrant = it }
             host.webRead(grant, "Neuberechnung der Route", "Route neu berechnen", setOf(endpoint.host),
                 read = { fetch -> reroutePlan(fetch, endpoint, fix, s.target, wishes, exclude) },
                 done = done@{ result ->
@@ -756,8 +825,15 @@ internal class OwnerNavigationLane(
         val status = s.status ?: if (view.phase == GuidancePhase.OFF_ROUTE) "Abseits der Route" else null
         offerPanel(NavPanel.drive(s.route, s.layer, view, s.target.name,
             if (view.phase == GuidancePhase.ARRIVED) null else eta(view.remainingSeconds), alternatives, s.traffic, status,
-            camera = s.camera, mapGrant = s.mapGrant))
+            camera = s.camera, mapGrant = valid(s.mapGrant)))
     }
+
+    /** [grant] while the internet mode was not switched since the owner's yes; else null (the yes is gone). */
+    private fun valid(grant: Long?): Long? = grant?.takeIf { it == host.internetModeRevision() }
+
+    /** The revision a yes given now holds for – only in the mode "Fragen", where the question named the live map. */
+    private fun mapRevision(): Long? =
+        if (host.internetMode() == InternetAccessMode.ASK) host.internetModeRevision() else null
 
     private fun offerPanel(panel: JSONObject) {
         val text = panel.toString()
@@ -802,6 +878,7 @@ internal class OwnerNavigationLane(
         computing = false
         consent = null
         cameraAsking = false
+        cameraWanted = false
         session = null
         preview = null
         pending = null
@@ -826,7 +903,7 @@ internal class OwnerNavigationLane(
     // ---- web reads (worker thread) --------------------------------------------------------------------------------
 
     private fun plan(fetch: (String, String) -> String, goal: Goal, wishes: RouteWishes, fix: NavFix, mode: Mode,
-                     place: MapEndpoint, route: MapEndpoint, mapGrant: Boolean): Plan {
+                     place: MapEndpoint, route: MapEndpoint, mapGrant: Long?): Plan {
         val target = when (goal) {
             is Goal.Place -> findPlace(fetch, place, goal, fix)
             is Goal.Nearest -> findNearest(fetch, place, route, goal.kind, fix)
@@ -966,9 +1043,19 @@ internal class OwnerNavigationLane(
             "sieht dabei deine IP-Adresse und die geladenen Kartenausschnitte um deine Position und entlang der Route. " +
             "Die Kartenfreigabe endet mit der Fahrt. "
         const val WEB_REFUSED = "Ohne Internetfreigabe berechne ich keine Route."
-        /** In the mode "Fragen" only "Ja, mach" or the button grants; a plain "Ja" closes the question unanswered. */
-        const val WEB_ASK_HINT = "Für Route und Live-Karte brauche ich einmal deine Internetfreigabe: Tippe auf " +
-            "„Einmal erlauben“ oder sag „Ja, mach“."
+        /**
+         * What the yes to the question that names the live map holds for; dialog and chat show it in place of the
+         * app's "Gilt nur für diese Anfrage …" (cognitive/WebConsentWording).
+         */
+        const val MAP_SCOPE = "Gilt für diese Route und die Live-Karte bis zum Ende dieser Fahrt oder bis du den " +
+            "Internetmodus wechselst; jede Neuberechnung und jedes neue Ziel fragt wieder. Keine Gerätefreigabe, keine " +
+            "automatischen Folgeaufträge."
+        /**
+         * In the mode "Fragen" only "Ja, mach" or the button grants; a plain "Ja" closes the question unanswered. Said
+         * during the drive: short, and it names the map service and what it sees.
+         */
+        const val WEB_ASK_HINT = "Für Route und Live-Karte brauche ich deine Internetfreigabe; OpenFreeMap sieht dabei " +
+            "deine IP-Adresse und die Kartenausschnitte. Tippe auf „Einmal erlauben“ oder sag „Ja, mach“."
         const val ROUTE_ASK_HINT = "Für die Route brauche ich einmal deine Internetfreigabe: Tippe auf „Einmal erlauben“ " +
             "oder sag „Ja, mach“."
         const val CAMERA_ON = "Kamera-Ansicht an: Die Pfeile über dem Kamerabild folgen der berechneten Route, es gibt " +
@@ -980,6 +1067,10 @@ internal class OwnerNavigationLane(
         const val CAMERA_ARRIVED = "Du bist am Ziel; die Kamera-Ansicht gibt es nur während der Fahrt."
         const val CAMERA_ASK = "Für die Kamera-Ansicht brauche ich die Kamera-Freigabe von Android."
         const val CAMERA_WAITING = "Ich warte noch auf deine Antwort zur Kamera-Freigabe."
+        const val CAMERA_WITHDRAWN = "Gut, die Kamera-Ansicht bleibt aus – auch wenn du die Frage von Android noch erlaubst."
+        /** Android shows one permission question at a time; another one of the app is still open. */
+        const val CAMERA_BUSY = "Android fragt gerade schon nach einer anderen Freigabe. Beantworte zuerst diese Frage, " +
+            "dann sag noch einmal „Kamera an“."
         const val CAMERA_REFUSED = "Ohne Kamera-Freigabe bleibt die Karte. Du kannst die Kamera in den " +
             "Android-Einstellungen für Continuum erlauben."
         const val NO_INTERNET = "Für eine Route brauche ich das Internet, der Internetzugang ist aber ausgeschaltet. " +
@@ -992,12 +1083,15 @@ internal class OwnerNavigationLane(
             "Navigiere nach Musterstraße 1, Graz."
         const val NO_PERMISSION = "Ohne Freigabe für den genauen Standort kann ich dich nicht führen. Du kannst sie in " +
             "den Android-Einstellungen für Continuum erlauben."
+        const val LOCATION_BUSY = "Android fragt gerade schon nach einer anderen Freigabe; nach deinem Standort habe ich " +
+            "deshalb noch nicht gefragt. Beantworte zuerst diese Frage, dann sag den Navigationswunsch noch einmal."
         const val GPS_OFF = "Der Standort ist am Handy ausgeschaltet. Schalte ihn ein, dann geht es los."
         const val NO_GPS = "Dieses Gerät liefert keinen GPS-Standort; ohne ihn kann ich nicht führen."
         const val NO_FIX = "Noch kein GPS-Empfang nach 45 Sekunden. Versuch es mit freier Sicht zum Himmel noch einmal."
         const val BUSY = "Ich bin noch mit etwas anderem beschäftigt; sag den Navigationswunsch gleich noch einmal."
         const val REROUTE_NOT_NOW = "Gerade kann ich keine neue Route berechnen: Es läuft schon eine Berechnung, " +
             "das Internet ist aus oder ich bin beschäftigt."
+        const val RECALCULATING = "Ich berechne die Route von hier aus neu."
 
         const val FIRST_FIX_ACCURACY = 100.0
         const val FRESH_FIX_MILLIS = 10_000L

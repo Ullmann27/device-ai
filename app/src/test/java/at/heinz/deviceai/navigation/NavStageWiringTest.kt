@@ -37,15 +37,41 @@ class NavStageWiringTest {
         val panel = body("override fun panel(display: org.json.JSONObject?)").replace(Regex("\\s+"), " ")
         val navigation = panel.indexOf("command03MapTiles.navigation(drive && display?.optJSONObject(\"map\") != null)")
         assertTrue("the map channel follows the drive", navigation >= 0)
-        assertTrue("the drive's map grant reaches the map channel", panel.contains("command03MapTiles.grantForDrive()"))
-        // Only a navigation display with a map that carries the lane's mapGrant gives the consent.
+        // Only a navigation display with a map that carries the lane's mapGrant gives the consent – and only for the
+        // internet mode the owner said yes in (mapGrantRevision): a grant from before a mode switch is not taken.
         val grant = panel.indexOf("if (drive && display?.optJSONObject(\"map\") != null && " +
-            "display?.optBoolean(\"mapGrant\", false) == true) command03MapTiles.grantForDrive()")
+            "display?.optBoolean(\"mapGrant\", false) == true) " +
+            "command03MapTiles.grantForDrive(display.optLong(\"mapGrantRevision\", -1L))")
         assertTrue(panel, grant >= 0)
         // grantForDrive() only counts while a navigation stands, so it must come after navigation(...).
         assertTrue("grantForDrive() after navigation(...)", grant > navigation)
         // Only this display gives the consent; nowhere else in the activity is the map granted for a drive.
-        assertEquals(1, Regex("""command03MapTiles\.grantForDrive\(\)""").findAll(activity).count())
+        assertEquals(1, Regex("""command03MapTiles\.grantForDrive\(""").findAll(activity).count())
+    }
+
+    @Test
+    fun theMapChannelAndTheLaneCountTheSameModeSwitches() {
+        val start = activity.indexOf("private val command03MapTiles by lazy")
+        assertTrue("missing: command03MapTiles", start >= 0)
+        val channel = activity.substring(start, activity.indexOf("/** Navigation – Bild: the standing drive asked", start))
+            .replace(Regex("\\s+"), " ")
+        assertTrue(channel, channel.contains("modeRevision = { internetConsent.modeRevision() }"))
+        // The lane stamps the owner's yes with the same counter (OwnerAreaHost.internetModeRevision).
+        assertTrue(activity.replace(Regex("\\s+"), " ")
+            .contains("override fun internetModeRevision(): Long = internetConsent.modeRevision()"))
+    }
+
+    @Test
+    fun theMapNoteOfTheModeAskNamesOnlyASentenceThatReallyAsksAgain() {
+        val deck = File(root, "src/main/assets/continuum-command03/holo-deck.js").readText(Charsets.UTF_8)
+        val notes = deck.substring(deck.indexOf("const NAV_MAP_NOTE"))
+        val note = Regex("""ask: '([^']*)'""").find(notes)!!.groupValues[1]
+        // „Fragen“ is the name of the mode; every other quoted sentence is one the owner can say during the drive.
+        val sentences = Regex("„([^“]+)“").findAll(note).map { it.groupValues[1] }.filter { it != "Fragen" }.toList()
+        assertTrue(note, sentences.isNotEmpty())
+        for (sentence in sentences)
+            assertEquals(sentence, NavWish.Recalculate, NavWishes.read(sentence, guiding = true))
+        assertTrue(note, note.contains("Karte"))
     }
 
     @Test

@@ -172,7 +172,8 @@ class NormalInstallManifestTest {
         assertTrue(device.contains("removeUpdates"))
         assertFalse(device.contains("FusedLocationProviderClient"))
         val lane = source("src/main/java/at/heinz/deviceai/navigation/OwnerNavigationLane.kt")
-        assertTrue(lane.contains("host.requestPermissions(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION"))
+        // askPermissions (18.12.2026) is the same runtime question; its answer also tells "Android asks another one" apart.
+        assertTrue(lane.contains("host.askPermissions(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION"))
     }
 
     /**

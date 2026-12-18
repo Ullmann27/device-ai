@@ -129,7 +129,7 @@ internal data class PanelAlternative(val layer: RouteLayer, val label: String, v
 /**
  * The stage's navigation display (kind "navigation" of holo-deck.js) and its map part for the area navigation-bild:
  * `map{position, bearing, accuracyMeters, route, alternatives, zoom, pitch}`, the drive's `camera` wish and, in the
- * internet mode "Fragen", `mapGrant` (see [drive]). Pure.
+ * internet mode "Fragen", `mapGrant` with `mapGrantRevision` (see [drive]). Pure.
  */
 internal object NavPanel {
     const val MAX_ROUTE_POINTS = 400
@@ -149,7 +149,7 @@ internal object NavPanel {
      * in [drive]: the owner's yes to this route in the mode "Fragen" covers the preview's live map too.
      */
     fun preview(layer: RouteLayer, destination: String, position: GeoPoint, accuracy: Double,
-                alternatives: List<PanelAlternative>, mapGrant: Boolean = false): JSONObject = entry(destination)
+                alternatives: List<PanelAlternative>, mapGrant: Long? = null): JSONObject = entry(destination)
         .put("map", JSONObject()
             .put("position", pair(position))
             .put("bearing", 0)
@@ -159,17 +159,18 @@ internal object NavPanel {
             .put("zoom", 11)
             .put("pitch", 0)
             .put("attribution", ValhallaRoutes.CREDIT))
-        .also { if (mapGrant) it.put("mapGrant", true) }
+        .also { grant(it, mapGrant) }
 
     /**
      * The display of the drive. [camera]: the owner asked for the camera view – the page shows the rear camera's
      * picture with the route's arrows where the stage allows it, otherwise the map. [mapGrant]: in the internet mode
-     * "Fragen" the owner's yes to this route also named the live map of this drive (OpenFreeMap); AgentActivity hands it
-     * to the map channel, which drops it when the drive ends. Not sent in the other modes.
+     * "Fragen" the owner's yes to this route also named the live map of this drive (OpenFreeMap); the number is the
+     * internet mode's revision it was given at (InternetConsentPolicy.modeRevision). AgentActivity hands it to the map
+     * channel, which drops it when the drive ends or the mode is switched. Not sent in the other modes.
      */
     fun drive(route: PlannedRoute, layer: RouteLayer, view: GuidanceView, destination: String, eta: String?,
               alternatives: List<PanelAlternative>, traffic: JSONObject?, status: String?,
-              camera: Boolean = false, mapGrant: Boolean = false): JSONObject {
+              camera: Boolean = false, mapGrant: Long? = null): JSONObject {
         val step = route.steps.getOrNull(view.nextStep)
         val arrived = view.phase == GuidancePhase.ARRIVED
         val panel = JSONObject()
@@ -196,7 +197,7 @@ internal object NavPanel {
         panel.put("lanes", lanes)
         traffic?.let { panel.put("traffic", it) }
         panel.put("camera", camera)
-        if (mapGrant) panel.put("mapGrant", true)
+        grant(panel, mapGrant)
         val speed = view.fix.speedKmh
         panel.put("map", JSONObject()
             .put("position", pair(view.shown))
@@ -223,6 +224,11 @@ internal object NavPanel {
             array.put(JSONObject().put("route", pairs(alternative.layer.overview(MAX_ALTERNATIVE_POINTS)))
                 .put("label", WorldText.plain(alternative.label, 40)).put("deltaMinutes", alternative.deltaMinutes))
         }
+    }
+
+    /** The live map's grant of the mode "Fragen": the flag the page and the stage read, and the mode it was given in. */
+    private fun grant(panel: JSONObject, revision: Long?) {
+        if (revision != null) panel.put("mapGrant", true).put("mapGrantRevision", revision)
     }
 
     private fun pair(point: GeoPoint): JSONArray = JSONArray().put(round(point.latitude)).put(round(point.longitude))

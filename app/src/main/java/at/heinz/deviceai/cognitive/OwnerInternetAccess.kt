@@ -28,10 +28,16 @@ internal object OwnerInternetAccess {
     private val access = Regex("zugriff|zugang|freigabe|freigeb|freigib|erlaub|freischalt|darfst")
     private val switchOn = Regex("aktivier|einschalt|anschalt|erlaub|freigeb|freigib|freischalt|\\b(?:an|ein)\\b")
     private val refused = Regex("nicht (?:mehr )?ins internet|kein(?:en)? internet|ohne internet|nicht online|offline")
+    /**
+     * The words for Continuum's own network access – not every word that starts with "Internet" or "Web": "Webcam aus",
+     * "Webradio aus" or "Internetradio aus" switch something else and never the access (cross-check of 18.12.2026).
+     */
+    private const val ACCESS_WORD = "(?:internet(?:-?(?:zugang|zugriff|verbindung|recherche|suche|freigabe|modus))?|" +
+        "web(?:-?(?:zugang|zugriff|recherche|suche|freigabe|modus))?)"
     private val off = Regex("^(?:bitte )?(?:(?:schalt\\w*|stell\\w*|mach\\w*)\\s+)?(?:das |dein\\w* |den |die )?" +
-        "(?:internet\\w*|web\\w*)\\s+(?:bitte )?(?:aus|ab|ausschalten|abschalten)$")
+        "$ACCESS_WORD\\s+(?:bitte )?(?:aus|ab|ausschalten|abschalten)$")
     private val askEach = Regex("^(?:bitte )?(?:(?:schalt\\w*|stell\\w*|mach\\w*)\\s+)?(?:das |dein\\w* |den |die )?" +
-        "(?:internet\\w*|web\\w*)\\s+(?:bitte )?(?:nur )?auf nachfrage$|" +
+        "$ACCESS_WORD\\s+(?:bitte )?(?:nur )?auf nachfrage$|" +
         "^(?:bitte )?frag(?:e)? (?:mich )?(?:bitte )?(?:vorher|immer|jedes mal),? bevor du ins internet gehst$")
 
     private fun normal(utterance: String): String = utterance.lowercase(Locale.GERMAN)

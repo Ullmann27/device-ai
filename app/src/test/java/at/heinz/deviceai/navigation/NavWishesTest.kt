@@ -174,6 +174,73 @@ class NavWishesTest {
         }
     }
 
+    @Test fun theCameraViewAlsoByEverydayWordsDuringADrive() {
+        // Field words of the cross-check (18.12.2026): before, all of them went to the model.
+        val on = listOf("Kamera bitte an", "Bitte die Kamera an", "Die Kamera an", "Mach mal die Kamera an",
+            "Mach bitte die Kamera an", "Kamera wieder an", "Kamera jetzt an", "Schalte auf Kamera um", "Kamera bitte",
+            "Kamera, bitte!", "Schalt bitte auf die Kameraansicht um",
+            // The negation belongs to the other view: the order is the camera.
+            "Kamera an, nicht die Karte", "Kamera an und nicht die Karte")
+        val off = listOf("Zeig die Karte", "Zeig mir die Karte", "Zeig mir wieder die Karte", "Karte bitte",
+            "Die Karte bitte", "Kamera zu", "Kamera wieder aus", "Kamera bitte aus", "Mach die Kamera wieder aus",
+            "Schalte wieder auf die Karte um", "Zurück zur Karte, nicht die Kamera")
+        for (text in on + off) assertNull(text, read(text))
+        for (text in on) assertEquals(text, NavWish.Camera(on = true), read(text, guiding = true))
+        for (text in off) assertEquals(text, NavWish.Camera(on = false), read(text, guiding = true))
+    }
+
+    @Test fun aPoliteRequestForTheCameraIsAnOrderARealQuestionIsNot() {
+        // As the case file takes "Kannst du mir bitte dieses Zitat prüfen?" as an order: "Kannst du …" with the
+        // switching verb asks Continuum to do it, with or without the question mark.
+        for (text in listOf("Kannst du die Kamera einschalten", "Kannst du die Kamera einschalten?",
+            "Könntest du bitte die Kameraansicht einschalten?", "Kannst du mir die Kameraansicht zeigen?",
+            "Würdest du die Kamera anmachen?"))
+            assertEquals(text, NavWish.Camera(on = true), read(text, guiding = true))
+        for (text in listOf("Kannst du die Kamera ausschalten?", "Kannst du mir wieder die Karte zeigen?"))
+            assertEquals(text, NavWish.Camera(on = false), read(text, guiding = true))
+        // A question about the camera or its abilities stays a question; and without a drive nothing is taken.
+        for (text in listOf("Kann die Kamera die Spur erkennen?", "Kannst du die Kamera sehen?", "Kannst du mir die Kamera zeigen?",
+            "Kannst du die Kamera im Wohnzimmer einschalten?", "Kannst du die Kamera nicht einschalten?",
+            "Ist die Kamera an?", "Kamera an?", "Kamera bitte?"))
+            assertNull(text, read(text, guiding = true))
+        assertNull(read("Kannst du die Kamera einschalten?"))
+    }
+
+    @Test fun theWiderCameraWordsLeaveTheOtherAreasTheirSentences() {
+        for (text in listOf("Zeig mir die Kamera", "Kamera", "Die Kamera", "Die Karte", "Karte", "Zeig mir die Kamera, nicht die Karte",
+            "Zeig mir die Karte von Graz", "Zeig mir die Karte von Österreich", "Öffne die Kamera bitte", "Starte die Kamera bitte",
+            "Kamera bitte im Wohnzimmer an", "Mach bitte die Kamera in der Küche an", "Schalte auf die Kamera im Garten um",
+            "Kamera bitte nicht an", "Keine Kamera bitte", "Kamera nicht wieder an", "Mach die Kamera bitte nicht aus",
+            "Kannst du die Kamera einschalten, die im Wohnzimmer?", "Mach mal ein Foto mit der Kamera")) {
+            assertNull(text, read(text, guiding = true))
+        }
+    }
+
+    @Test fun viewWordsAreNeverADestination() {
+        // Before, "Kameraansicht" and "Karte" went to the place search as destinations, with and without a drive.
+        for (text in listOf("Navigiere zur Kameraansicht", "Navigiere zur Kamera-Ansicht", "Bring mich zur Karte",
+            "Navigiere zur Karte", "Wie komme ich zur Karte?", "Bring mich zur Kartenansicht")) {
+            assertNull(text, read(text))
+        }
+        for (text in listOf("Zur Karte", "Kameraansicht", "Zur Kamera-Ansicht", "Karte"))
+            assertNull(text, NavWishes.destinationAnswer(text))
+        // During a drive they switch the view.
+        assertEquals(NavWish.Camera(on = true), read("Navigiere zur Kameraansicht", guiding = true))
+        assertEquals(NavWish.Camera(on = true), read("Navigiere zur Kamera-Ansicht", guiding = true))
+        assertEquals(NavWish.Camera(on = false), read("Bring mich zur Karte", guiding = true))
+        assertEquals(NavWish.Camera(on = false), read("Navigiere zur Karte", guiding = true))
+        // A real destination stays one.
+        assertEquals(NavWish.Drive("Kartenhaus", null, RouteWishes(), false), read("Navigiere zum Kartenhaus"))
+    }
+
+    @Test fun aRecalculationByVoiceOnlyWhileADriveRuns() {
+        for (text in listOf("Route neu berechnen", "Berechne die Route neu", "Berechne die Route bitte neu",
+            "Die Route neu berechnen", "Rechne die Route neu")) {
+            assertNull(text, read(text))
+            assertEquals(text, NavWish.Recalculate, read(text, guiding = true))
+        }
+    }
+
     @Test fun kindsCheckTheMapTags() {
         assertTrue(PoiKind.FUEL.matches("amenity", "fuel"))
         assertTrue(!PoiKind.FUEL.matches("shop", "convenience"))

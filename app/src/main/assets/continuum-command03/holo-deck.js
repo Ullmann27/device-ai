@@ -625,7 +625,7 @@
     loading: 'Live-Karte wird geladen …',
     idle: 'Live-Karte nicht verfügbar: Android meldet gerade keine Fahrt mit Karte.',
     off: 'Live-Karte aus: Das Internet ist ausgeschaltet – die gezeichnete Straße bleibt.',
-    ask: 'Live-Karte aus: Internet steht auf „Fragen“, und für Kartenkacheln während der Fahrt gibt es noch keine Freigabe.',
+    ask: 'Live-Karte aus: Internet steht auf „Fragen“, und für diese Fahrt gilt keine Kartenfreigabe. Sag „Route neu berechnen“ und erlaube die Freigabe – dann kommt die Karte zurück.',
     none: 'Live-Karte nicht verfügbar: Es antwortet kein Kartenkanal – die gezeichnete Straße bleibt.',
     offline: 'Live-Karte nicht verfügbar: Der Kartendienst ist gerade nicht erreichbar (kein Netz?) – die gezeichnete Straße bleibt.',
     nogl: 'Live-Karte nicht verfügbar: Hier steht kein WebGL zum Zeichnen bereit.',

@@ -26,8 +26,12 @@ class InternetConsentPolicy(initialMode:InternetAccessMode=InternetAccessMode.AS
     private var epoch=0L
     /** Internal read-only revocation generation; never an authority token. */
     @Synchronized internal fun revision():Long = epoch
+    private var modeSwitches=0L
+    /** Counts the owner's real switches of [mode]: a yes that holds until the next switch (the drive's live map,
+     * navigation/bild/MapTileChannel) keeps the number it was given at. Read-only, never an authority token. */
+    @Synchronized internal fun modeRevision():Long = modeSwitches
     private var pending:InternetApprovalTicket?=null
-    @Synchronized fun setMode(value:InternetAccessMode) { mode=value;cancel() }
+    @Synchronized fun setMode(value:InternetAccessMode) { if(value!=mode)modeSwitches++; mode=value;cancel() }
     @Synchronized fun requestTicket(question:String):InternetApprovalTicket? {
         clearPending()
         if(mode!=InternetAccessMode.ASK||question.isBlank()||question.length>2048)return null

@@ -33,8 +33,10 @@ internal class MapAnswer(val status: Int, val mime: String, val body: ByteArray)
  * standing permission to go online, the same that lets [at.heinz.deviceai.lanes.OwnerAreaHost.confirmWeb] pass without a
  * dialog. ASK – the existing dialog grants ONE request ("Gilt nur für diese Anfrage"), which does not fit hundreds of
  * tiles during a drive: the navigation lane's question for a route to drive therefore names the live map (OpenFreeMap)
- * as part of that request, and its yes arrives here as [grantForDrive] (display field "mapGrant", AgentActivity's
- * OwnerAreaAdapter.panel()). Without it the map stays off and the page says so ([MapAccess.ASK]).
+ * as part of that request, and its yes arrives here as [grantForDrive] (display fields "mapGrant" and
+ * "mapGrantRevision", AgentActivity's OwnerAreaAdapter.panel()). The yes holds until the drive ends or the owner
+ * switches the internet mode (cross-check of 18.12.2026: "Fragen" → "Aus" → "Fragen" must not bring it back). Without
+ * it the map stays off and the page says so ([MapAccess.ASK]).
  *
  * Bounds: one fixed host, the four routes only, no redirects (the fetcher), at most [perMinute] upstream requests a
  * minute and [parallel] at a time, answers cached by their (versioned) address.
@@ -47,10 +49,13 @@ internal class MapTileChannel(
     private val now: () -> Long,
     private val perMinute: Int = 240,
     private val parallel: Int = 4,
-    private val cache: MapTileCache = MapTileCache()
+    private val cache: MapTileCache = MapTileCache(),
+    /** The count of the owner's internet-mode switches (InternetConsentPolicy.modeRevision); a switch ends [grantForDrive]. */
+    private val modeRevision: () -> Long = { 0L }
 ) {
     @Volatile private var navigating = false
-    @Volatile private var driveGrant = false
+    /** The owner's yes for the live map of this drive: the [modeRevision] it was given at; null: none. */
+    @Volatile private var driveGrant: Long? = null
     private val recent = ArrayDeque<Long>()
     private val slots = Semaphore(parallel)
     @Volatile private var tileSet: Pair<String, Long>? = null
@@ -58,19 +63,26 @@ internal class MapTileChannel(
     /** A navigation with a live map stands (true) or ended (false). Ending also ends a consent for the drive. */
     fun navigation(active: Boolean) {
         navigating = active
-        if (!active) driveGrant = false
+        if (!active) driveGrant = null
     }
 
-    /** The owner said yes to the live map for the current drive (internet mode ASK). Ignored without a drive. */
-    fun grantForDrive() {
-        if (navigating) driveGrant = true
+    /** The owner said yes to the live map for the current drive, in the internet mode as it stands now. */
+    fun grantForDrive() = grantForDrive(modeRevision())
+
+    /**
+     * The owner said yes to the live map for the current drive (internet mode ASK) while the mode stood at [revision]
+     * (InternetConsentPolicy.modeRevision). Ignored without a drive, and when the mode was switched since: a yes from
+     * before "Aus" or "Immer" does not come back with "Fragen" – only a new one does.
+     */
+    fun grantForDrive(revision: Long) {
+        if (navigating && revision == modeRevision()) driveGrant = revision
     }
 
     fun access(): MapAccess = when {
         !navigating -> MapAccess.IDLE
         else -> when (mode()) {
             InternetAccessMode.OFF -> MapAccess.INTERNET_OFF
-            InternetAccessMode.ASK -> if (driveGrant) MapAccess.ON else MapAccess.ASK
+            InternetAccessMode.ASK -> if (driveGrant?.let { it == modeRevision() } == true) MapAccess.ON else MapAccess.ASK
             InternetAccessMode.ALWAYS_ON -> MapAccess.ON
         }
     }

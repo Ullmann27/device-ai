@@ -33,6 +33,20 @@ class OwnerInternetAccessTest {
         assertNull(OwnerInternetAccess.parse("du darfst ins internet ".repeat(30)))
     }
 
+    @Test fun onlyWordsForTheNetworkAccessSwitchIt() {
+        // Cross-check 18.12.2026: "Webcam aus" switched Continuum's internet off. Only words that mean the access do.
+        for (said in listOf("Webcam aus", "Schalte die Webcam aus", "Mach die Webcam ab", "Webradio aus", "Mach das Webradio aus",
+            "Webseite aus", "Webseiten ausschalten", "Internetradio aus", "Schalte das Internetradio ab", "Webcam auf Nachfrage",
+            "Webradio nur auf Nachfrage", "Webshop aus"))
+            assertNull(said, OwnerInternetAccess.parse(said))
+        for (said in listOf("Internet aus", "Internetzugang aus", "Internetzugriff ausschalten", "Schalte den Internetzugang ab",
+            "Web aus", "Webzugriff aus", "Stell den Webzugang ab", "Websuche aus", "Webrecherche abschalten",
+            "Internetrecherche aus", "Internetsuche aus", "Mach die Web-Recherche aus"))
+            assertEquals(said, Ask.TURN_OFF, OwnerInternetAccess.parse(said))
+        for (said in listOf("Webzugriff auf Nachfrage", "Internetzugang nur auf Nachfrage", "Websuche auf Nachfrage"))
+            assertEquals(said, Ask.ASK_EACH_TIME, OwnerInternetAccess.parse(said))
+    }
+
     @Test fun wideningIsOnlyOfferedAndNarrowingIsDoneAtOnce() {
         val asking = State(InternetAccessMode.ASK, cloudBrain = true, cloudWebSearch = false)
         val offer = OwnerInternetAccess.reply(Ask.ALLOW, asking)

@@ -8,6 +8,7 @@ import at.heinz.deviceai.cognitive.WebToolRequest
 import at.heinz.deviceai.lanes.OwnerAreaHost
 import at.heinz.deviceai.lanes.OwnerAreaLanes
 import at.heinz.deviceai.lanes.OwnerAreaRegistry
+import at.heinz.deviceai.lanes.PermissionAnswer
 import at.heinz.deviceai.localmodel.DeviceLocalOnlyText
 import at.heinz.deviceai.sending.OwnerContactPhone
 import at.heinz.deviceai.understanding.OwnerIntentLane
@@ -77,6 +78,13 @@ class OwnerPhoneLaneTest {
             requested += permissions.toList()
             if (grantOnRequest) granted += permissions
             done(grantOnRequest)
+        }
+        /** Android shows another permission question (of another lane) right now; a new one is not asked. */
+        var otherQuestionOpen = false
+        override fun askPermissions(permissions: Array<String>, done: (PermissionAnswer) -> Unit) {
+            if (!otherQuestionOpen) return super.askPermissions(permissions, done)
+            requested += permissions.toList()
+            done(PermissionAnswer.BUSY)
         }
         override fun hasPermission(permission: String) = permission in granted
         fun last() = replies.last()
@@ -196,6 +204,33 @@ class OwnerPhoneLaneTest {
         assertTrue(phone.started.isEmpty())
         assertTrue(host.last(), host.last().startsWith("Für „Direkt anrufen“ fehlt die Android-Berechtigung Telefon (Anrufe starten)."))
         assertTrue(host.last(), host.last().endsWith("Ausgeführt habe ich nichts."))
+    }
+
+    @Test fun aCallPermissionQuestionWhileAndroidAsksAnotherOneIsNoRefusal() {
+        full()
+        host.otherQuestionOpen = true
+        say("Wähl 0660 1234567")
+        assertTrue(answer("Ja"))
+        assertEquals(listOf(listOf(PhonePermissions.CALL_PHONE)), host.requested)
+        assertTrue(phone.started.isEmpty())
+        assertTrue(host.last(), host.last().startsWith("Android fragt gerade schon nach einer anderen Freigabe"))
+        assertFalse(host.last(), host.last().contains("fehlt die Android-Berechtigung"))
+        assertTrue(host.last(), host.last().endsWith("Ausgeführt habe ich nichts."))
+    }
+
+    @Test fun aContactsQuestionWhileAndroidAsksAnotherOneIsNoRefusal() {
+        phone.contacts = listOf(anna)
+        host.otherQuestionOpen = true
+        say("Wähl die Nummer von Anna")
+        assertEquals(listOf(listOf("android.permission.READ_CONTACTS")), host.requested)
+        assertTrue(phone.started.isEmpty())
+        assertTrue(host.last(), host.last().startsWith("Android fragt gerade schon nach einer anderen Freigabe"))
+        assertFalse(host.last(), host.last().contains("Ohne Zugriff auf deine Kontakte"))
+        assertTrue(host.last(), host.last().endsWith("Angerufen habe ich niemanden."))
+        // Once that question is answered, the same sentence asks and looks up as before.
+        host.otherQuestionOpen = false
+        say("Wähl die Nummer von Anna")
+        assertEquals("tel:+436601234567", phone.started.single().uri)
     }
 
     @Test fun shortAndPremiumNumbersOnlyEverGetTheDialer() {

@@ -116,6 +116,13 @@ internal object HomeCommandParser {
     private val stationName = Regex("(?:$GO )?(?:um )?(?:$TO )?(?:den |das |die )?$STATION (.+)")
     private val switchName = Regex("$GO (?:um )?$TO (.+)")
     private val followName = Regex("(?:und )?(?:dann )?auf (.+)")
+    /**
+     * The drive's two views are navigation's orders, never a station: „Wechsel auf die Kameraansicht“, „Auf die
+     * Karte“, „Schalte auf Kamera um“ (cross-check of 18.12.2026). Read on the name without its article and „um“.
+     */
+    private val views = Regex("(?:kamera|karte|karten|live-?karte|live karte)(?:[- ]?(?:ansicht|bild|sicht|modus))?")
+    private val nameArticle = Regex("^(?:die|den|das|der) ")
+    private val nameUm = Regex(" um$")
 
     fun parse(raw: String?): HomeOrder? {
         // A spoken or typed order is one line of text; control and invisible format characters have no place in it.
@@ -194,6 +201,7 @@ internal object HomeCommandParser {
         if (spoken.isEmpty() || spoken.length > MAX_NAME) return null
         val first = spoken.substringBefore(' ')
         if (first in notStations || spoken.split(' ').any { it == "nicht" || it == "kein" || it == "keinen" }) return null
+        if (views.matches(spoken.replace(nameArticle, "").replace(nameUm, ""))) return null
         return HomeCommand.ChannelName(spoken)
     }
 }

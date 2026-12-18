@@ -3,6 +3,7 @@ package at.heinz.deviceai.phone
 import at.heinz.deviceai.briefing.ContinuumNextSteps
 import at.heinz.deviceai.lanes.OwnerAreaHost
 import at.heinz.deviceai.lanes.OwnerAreaLane
+import at.heinz.deviceai.lanes.PermissionAnswer
 import at.heinz.deviceai.localmodel.DeviceLocalOnlyText
 import at.heinz.deviceai.sending.OwnerContactPhone
 import at.heinz.deviceai.sending.OwnerSendIntentParser
@@ -404,12 +405,17 @@ internal class OwnerPhoneLane(
     private fun withPermission(request: String, ability: PhoneAbility, then: () -> Unit) {
         val missing = ability.permissions.filterNot(host::hasPermission)
         if (missing.isEmpty()) { then(); return }
-        host.requestPermissions(missing.sorted().toTypedArray()) { granted ->
-            if (granted) then()
-            else host.reply(request, "Für „${ability.label}“ fehlt die Android-Berechtigung " +
-                missing.sorted().joinToString(" und ") { PhonePermissions.label(it) } + ". Du erteilst sie unter Apps → " +
-                "Continuum → Berechtigungen; ist der Schalter dort gesperrt, erlaubst du zuerst in den App-Infos über das " +
-                "Menü „Eingeschränkte Einstellungen zulassen“. " + (if (ability.outward) "Ausgeführt habe ich nichts." else "Gelesen habe ich nichts."))
+        host.askPermissions(missing.sorted().toTypedArray()) { answer ->
+            val nothing = if (ability.outward) "Ausgeführt habe ich nichts." else "Gelesen habe ich nichts."
+            when (answer) {
+                PermissionAnswer.GRANTED -> then()
+                // Another question of the app is open in Android: this one was not asked, nothing was refused.
+                PermissionAnswer.BUSY -> host.reply(request, BUSY_PERMISSION + nothing)
+                PermissionAnswer.REFUSED -> host.reply(request, "Für „${ability.label}“ fehlt die Android-Berechtigung " +
+                    missing.sorted().joinToString(" und ") { PhonePermissions.label(it) } + ". Du erteilst sie unter Apps → " +
+                    "Continuum → Berechtigungen; ist der Schalter dort gesperrt, erlaubst du zuerst in den App-Infos über das " +
+                    "Menü „Eingeschränkte Einstellungen zulassen“. " + nothing)
+            }
         }
     }
 
@@ -428,11 +434,14 @@ internal class OwnerPhoneLane(
             }
         }
         if (host.hasPermission(READ_CONTACTS)) { lookUp(); return }
-        host.requestPermissions(arrayOf(READ_CONTACTS)) { granted ->
-            if (order != generation) return@requestPermissions
-            if (granted) lookUp()
-            else host.reply(request, "Ohne Zugriff auf deine Kontakte finde ich „${PhoneText.label(phrase)}“ nicht. Du kannst " +
-                "mir auch die Nummer sagen. " + nothingDone(purpose))
+        host.askPermissions(arrayOf(READ_CONTACTS)) { answer ->
+            if (order != generation) return@askPermissions
+            when (answer) {
+                PermissionAnswer.GRANTED -> lookUp()
+                PermissionAnswer.BUSY -> host.reply(request, BUSY_PERMISSION + nothingDone(purpose))
+                PermissionAnswer.REFUSED -> host.reply(request, "Ohne Zugriff auf deine Kontakte finde ich " +
+                    "„${PhoneText.label(phrase)}“ nicht. Du kannst mir auch die Nummer sagen. " + nothingDone(purpose))
+            }
         }
     }
 
@@ -511,6 +520,9 @@ internal class OwnerPhoneLane(
         private const val DEFAULT_CALLS = 10
         private const val DEFAULT_MESSAGES = 5
         private const val READ_CONTACTS = "android.permission.READ_CONTACTS"
+        /** Android shows one permission question at a time; another one of the app was still open, so this one was not asked. */
+        private const val BUSY_PERMISSION = "Android fragt gerade schon nach einer anderen Freigabe; nach dieser habe ich " +
+            "deshalb noch nicht gefragt. Beantworte zuerst diese Frage und sag es dann noch einmal. "
         private val CALL_YES = setOf("ruf an", "ja ruf an", "ja ruf sie an", "ja ruf ihn an", "ruf sie an", "ruf ihn an",
             "anrufen", "ja anrufen", "ja bitte anrufen", "wählen", "ja wählen")
         private val ANSWER_YES = setOf("nimm an", "ja nimm an", "nimm ihn an", "ja nimm ihn an", "annehmen", "ja annehmen",

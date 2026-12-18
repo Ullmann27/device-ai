@@ -11,6 +11,12 @@ class SpokenEffectTest {
             assertEquals(text, AskBack.Effect.OUTWARD, SpokenEffect.of(text, "Jarvis"))
     }
 
+    @Test fun theDrivesViewSentencesReachNothingOutside() {
+        // The navigation's own view switch, not a television order (HomeCommandParser took them as station names).
+        for (text in listOf("Wechsel auf die Kameraansicht", "Auf die Karte", "Schalte auf Kamera um"))
+            assertEquals(text, AskBack.Effect.NONE, SpokenEffect.of(text, "Jarvis"))
+    }
+
     @Test fun talkAndReadingStayInsideTheConversation() {
         for (text in listOf("Wie spät ist es?", "Erklär mir, wie Ebbe und Flut entstehen.", "Erzähl mir einen Witz",
             "Soll ich Anna anrufen?", "Anna hat mich angerufen", "weiter", "", "   "))
