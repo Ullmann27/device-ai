@@ -627,3 +627,111 @@ body[data-design="command03"] .holo-enter {display:inline-flex;align-items:cente
   clip-path:polygon(9px 0,100% 0,100% calc(100% - 9px),calc(100% - 9px) 100%,0 100%,0 9px);}
 body[data-design="command03"] .holo-enter svg {width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round;}
 body[data-design="command03"].holo-on .holo-enter {display:none;}
+
+/* ---------- Navigation: das Großbild der Fahrt (holo-deck.js navigationView, Live-Karte holo-map.js) ----------
+   Die Fahrt bekommt den meisten Raum (wie ein Hologramm) und füllt ihren Schirm selbst; nichts wird gezoomt oder
+   abgeschnitten. Keine Bewegung in diesen Regeln: Die Karte gleitet in holo-map.js nur mit Freigabe der Bühne. */
+body[data-design="command03"].holo-on .center-stage .presence[data-holo-mode="big"][data-holo-big="navigation"] {
+  grid-template-rows:auto minmax(0,2.3fr) minmax(0,1fr) auto auto auto;}
+.presence[data-holo-mode="big"][data-holo-big="navigation"] #holo-deck .holo-big {padding:9px 11px 8px;gap:6px;}
+@media(max-width:699px) {
+  body[data-design="command03"].holo-on .center-stage .presence[data-holo-mode="big"][data-holo-big="navigation"] {
+    grid-template-rows:auto minmax(0,2.6fr) minmax(96px,14vh) minmax(0,1fr) auto auto auto;}
+  .presence[data-holo-mode="big"][data-holo-big="navigation"] #holo-deck .holo-big {padding:7px 8px 6px;gap:5px;}
+}
+#holo-deck .holo-drive {position:relative;width:100%;height:100%;min-width:0;min-height:0;overflow:hidden;border-radius:10px;
+  background:radial-gradient(130% 90% at 50% 0%,#0b2133 0%,#04101b 55%,#020a12 100%);color:#eaf7fd;
+  border:1px solid rgba(110,200,235,.32);box-shadow:inset 0 0 0 1px rgba(160,220,240,.05),0 0 22px rgba(80,180,220,.16);
+  font-variant-numeric:tabular-nums;}
+#holo-deck .holo-drive-ground,#holo-deck .holo-drive-map,#holo-deck .holo-drive-camera {position:absolute;inset:0;}
+#holo-deck .holo-drive-road {position:absolute;left:0;right:0;top:30%;bottom:0;}
+#holo-deck .holo-drive-map {opacity:0;}
+#holo-deck .holo-drive[data-map="on"] .holo-drive-map {opacity:1;}
+#holo-deck .holo-drive[data-map="on"] .holo-drive-road,#holo-deck .holo-drive[data-map="camera"] .holo-drive-road,
+#holo-deck .holo-drive[data-phase="eingabe"] .holo-drive-road {visibility:hidden;}
+#holo-deck .holo-drive-camera {display:none;background:#000;}
+#holo-deck .holo-drive[data-map="camera"] .holo-drive-camera {display:block;}
+#holo-deck .holo-drive[data-map="camera"] .holo-drive-map {opacity:0;}
+#holo-deck .holo-drive-video {position:absolute;inset:0;width:100%;height:100%;object-fit:cover;}
+#holo-deck .holo-drive-guide {position:absolute;inset:0;width:100%;height:100%;pointer-events:none;}
+#holo-deck .holo-drive-shade {position:absolute;inset:0;pointer-events:none;
+  background:linear-gradient(180deg,rgba(2,8,14,.8) 0%,rgba(2,8,14,.3) 20%,rgba(2,8,14,0) 36%,rgba(2,8,14,0) 70%,rgba(2,8,14,.85) 100%),
+    radial-gradient(125% 95% at 50% 58%,rgba(0,0,0,0) 62%,rgba(1,6,12,.6) 100%);}
+#holo-deck .holo-drive-mark {position:absolute;top:11px;right:12px;display:flex;align-items:center;gap:7px;font-size:10.5px;
+  letter-spacing:3px;color:#8fe6ff;text-shadow:0 0 10px rgba(90,210,255,.65);pointer-events:none;}
+#holo-deck .holo-drive-mark i {width:7px;height:7px;border-radius:50%;background:#6ff0ff;box-shadow:0 0 8px #6ff0ff;}
+#holo-deck .holo-drive-mark b {font-weight:700;}
+#holo-deck .holo-drive-mark span {color:#cdeffb;opacity:.85;}
+#holo-deck .holo-drive-head {position:absolute;top:10px;left:10px;max-width:min(64%,430px);display:flex;flex-direction:column;
+  align-items:flex-start;gap:6px;min-width:0;}
+#holo-deck .holo-drive-card {max-width:100%;display:flex;align-items:center;gap:12px;
+  padding:9px 14px 9px 9px;border-radius:12px;background:linear-gradient(160deg,rgba(9,30,46,.95),rgba(4,16,27,.92));
+  border:1px solid rgba(111,240,255,.5);box-shadow:0 0 22px rgba(69,243,255,.22),inset 0 0 0 1px rgba(255,255,255,.04);}
+#holo-deck .holo-drive-turn {flex:0 0 auto;display:grid;place-items:center;width:60px;height:60px;border-radius:10px;
+  background:radial-gradient(circle at 50% 40%,rgba(69,243,255,.28),rgba(69,243,255,.08));}
+#holo-deck .holo-drive-arrow {width:48px;height:48px;fill:none;stroke:#e9fdff;stroke-width:2.6;stroke-linecap:round;stroke-linejoin:round;}
+#holo-deck .holo-drive-what {display:flex;flex-direction:column;min-width:0;gap:2px;}
+#holo-deck .holo-drive-distance {font-size:30px;line-height:1;font-weight:700;color:#6ff0ff;text-shadow:0 0 14px rgba(90,210,255,.55);}
+#holo-deck .holo-drive-action {font-size:15px;color:#eaf7fd;}
+#holo-deck .holo-drive-street {font-size:12.5px;color:#9fd4e8;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;}
+#holo-deck .holo-drive-lanes {display:flex;gap:4px;padding:6px 7px;border-radius:9px;
+  background:rgba(4,16,27,.9);border:1px solid rgba(110,200,235,.32);}
+#holo-deck .holo-drive-lanes[data-empty="true"] {display:none;}
+#holo-deck .holo-drive-lane {display:grid;place-items:center;width:30px;height:36px;border-radius:6px;border:1px solid rgba(110,200,235,.18);}
+#holo-deck .holo-drive-lane[data-active="true"] {background:rgba(69,243,255,.22);border-color:rgba(111,240,255,.85);
+  box-shadow:0 0 10px rgba(69,243,255,.4);}
+#holo-deck .holo-drive-lane-arrow {width:22px;height:22px;fill:none;stroke:rgba(159,212,232,.42);stroke-width:2.2;
+  stroke-linecap:round;stroke-linejoin:round;}
+#holo-deck .holo-drive-lane[data-active="true"] .holo-drive-lane-arrow {stroke:#e9fdff;}
+#holo-deck .holo-drive-note {max-width:100%;padding:7px 12px;border-radius:9px;font-size:12px;line-height:1.35;color:#bfe6f5;
+  background:rgba(4,16,27,.92);border:1px solid rgba(110,200,235,.32);}
+#holo-deck .holo-drive-note[data-empty="true"] {display:none;}
+#holo-deck .holo-drive-foot {position:absolute;left:10px;right:10px;bottom:17px;display:flex;flex-direction:column;gap:6px;align-items:flex-start;}
+#holo-deck .holo-drive-chips {display:flex;flex-wrap:wrap;gap:6px;}
+#holo-deck .holo-drive-chip {padding:4px 9px;border-radius:7px;font-size:12px;color:#d8f4ff;background:rgba(4,16,27,.9);
+  border:1px solid rgba(110,200,235,.32);}
+#holo-deck .holo-drive-chip[data-kind="speed"] {color:#6ff0ff;font-weight:700;}
+#holo-deck .holo-drive-chip[data-kind="goal"] {max-width:46vw;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;}
+#holo-deck .holo-drive-traffic {align-self:stretch;display:flex;flex-direction:column;gap:2px;padding:7px 11px;border-radius:9px;
+  background:rgba(40,28,8,.93);border:1px solid rgba(255,190,70,.5);}
+#holo-deck .holo-drive-traffic[data-empty="true"] {display:none;}
+#holo-deck .holo-drive-traffic-line {display:flex;align-items:center;gap:7px;font-size:12px;color:#ffd890;min-width:0;}
+#holo-deck .holo-drive-traffic-line b {flex:0 0 auto;color:#071320;background:#febc2e;border-radius:4px;padding:1px 6px;font-size:10px;letter-spacing:.5px;}
+#holo-deck .holo-drive-reroute {font-size:12px;color:#8fe6ff;}
+#holo-deck .holo-drive-attribution {position:absolute;right:8px;bottom:3px;font-size:8.5px;letter-spacing:.2px;color:rgba(191,230,245,.72);
+  pointer-events:none;}
+#holo-deck .holo-drive-ask {display:none;}
+#holo-deck .holo-drive[data-phase="eingabe"] .holo-drive-ask {position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;
+  justify-content:center;gap:14px;padding:30px 18px 22px;}
+#holo-deck .holo-drive-ask b {font-size:40px;font-weight:700;color:#eaf7fd;text-shadow:0 0 18px rgba(90,210,255,.55);}
+#holo-deck .holo-drive-ask span {max-width:86%;padding:10px 16px;border-radius:999px;font-size:14px;color:#9fd4e8;
+  background:rgba(18,36,52,.9);border:1px solid rgba(110,200,235,.35);}
+#holo-deck .holo-drive-ask span[data-set="true"] {color:#071320;background:#6ff0ff;font-weight:600;box-shadow:0 0 16px rgba(90,210,255,.5);}
+#holo-deck .holo-drive[data-phase="eingabe"] .holo-drive-card,#holo-deck .holo-drive[data-phase="eingabe"] .holo-drive-lanes,
+#holo-deck .holo-drive[data-phase="eingabe"] .holo-drive-foot {display:none;}
+#holo-deck .holo-drive[data-phase="eingabe"] .holo-drive-head {left:50%;top:auto;bottom:14px;transform:translateX(-50%);}
+#holo-deck .holo-drive-start {display:none;}
+#holo-deck .holo-drive-start[data-on="true"] {position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);display:block;
+  min-height:44px;padding:0 18px;border-radius:10px;font:600 13px/1 inherit;color:#071320;background:#6ff0ff;border:0;cursor:pointer;}
+#holo-deck .holo-map-puck {width:56px;height:56px;}
+#holo-deck .holo-map-puck svg {display:block;width:100%;height:100%;}
+#holo-deck .holo-map-tag {padding:3px 8px;border-radius:7px;font-size:11px;font-weight:600;white-space:nowrap;}
+#holo-deck .holo-map-tag[data-kind="alt"] {color:#efeaff;background:rgba(36,26,84,.9);border:1px solid rgba(154,134,255,.75);}
+#holo-deck .holo-map-tag[data-kind="goal"] {color:#071320;background:#6ff0ff;box-shadow:0 0 12px rgba(69,243,255,.6);letter-spacing:1.5px;}
+#holo-deck .maplibregl-marker {transition:none;}
+#holo-deck .maplibregl-canvas {outline:none;}
+@container holo-body (max-width:520px) {
+  #holo-deck .holo-drive-head {right:10px;max-width:none;}
+  #holo-deck .holo-drive-card {gap:9px;padding:7px 10px 7px 7px;}
+  #holo-deck .holo-drive-turn {width:46px;height:46px;}
+  #holo-deck .holo-drive-arrow {width:36px;height:36px;}
+  #holo-deck .holo-drive-distance {font-size:24px;}
+  #holo-deck .holo-drive-action {font-size:13px;}
+  #holo-deck .holo-drive-mark {top:auto;bottom:17px;left:10px;right:auto;font-size:8.5px;letter-spacing:2px;}
+  #holo-deck .holo-drive-lane {width:26px;height:30px;}
+  #holo-deck .holo-drive-lane-arrow {width:18px;height:18px;}
+  #holo-deck .holo-drive-chip,#holo-deck .holo-drive-traffic-line,#holo-deck .holo-drive-reroute {font-size:11px;}
+  #holo-deck .holo-drive-foot {bottom:32px;}
+  #holo-deck .holo-drive-attribution {left:10px;right:10px;text-align:right;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+  #holo-deck .holo-drive-note {font-size:11px;}
+}

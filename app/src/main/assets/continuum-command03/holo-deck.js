@@ -23,7 +23,7 @@
   const STEP_STATES = new Set(['DONE', 'ACTIVE', 'WAITING', 'FAILED']);
   const LINE_KINDS = new Set(['point', 'head', 'formula']);
   const VIDEO_STATES = new Set(['READY', 'LOADING', 'PLAYING', 'PAUSED', 'ERROR']);
-  const MAX_ROWS = 6, MAX_POINTS = 48, MAX_BOARD = 8, MAX_IMAGE = 400000;
+  const MAX_ROWS = 6, MAX_POINTS = 48, MAX_BOARD = 8, MAX_IMAGE = 400000, MAX_ROUTE = 1500;
   const number = new Intl.NumberFormat('de-AT', {maximumFractionDigits: 2});
 
   const own = (object, key) => Object.prototype.hasOwnProperty.call(object, key);
@@ -190,18 +190,49 @@
         display.speed = finite(value.speedKmh);
         display.destination = text(value.destination, 60);
         display.lanes = (Array.isArray(value.lanes) ? value.lanes.slice(0, 6) : [])
-          .map(e => e && typeof e === 'object' ? {active: e.active === true, dir: text(e.dir, 12)} : null).filter(Boolean);
+          .map(e => e && typeof e === 'object' ? {active: e.active === true, dir: text(e.dir, 40)} : null).filter(Boolean);
         display.ground = value.mode === 'fuss' ? 'fuss' : 'auto';
         display.phase = value.phase === 'eingabe' ? 'eingabe' : (display.street || display.distance !== null ? 'fahrt' : 'eingabe');
         const t = value.traffic && typeof value.traffic === 'object' ? value.traffic : null;
         display.traffic = t && (text(t.text, 90) || t.reroute) ? {
           source: text(t.source, 16) || 'Ö3', text: text(t.text, 90),
           reroute: text(t.reroute, 60), saved: text(t.saved, 24)} : null;
+        // The live map (holo-map.js): own position, heading, the route and its alternatives. Without it, or while the
+        // map has no data, the drawn road stays.
+        display.map = mapOf(value.map);
+        display.camera = value.camera === true;
         return display;
       }
       default:
         return null;
     }
+  }
+  /** A place as [latitude, longitude]; anything else (strings, out of range) is not a place. */
+  function placeOf(value) {
+    if (!Array.isArray(value) || value.length !== 2) return null;
+    const lat = finite(value[0]), lon = finite(value[1]);
+    return lat !== null && lon !== null && Math.abs(lat) <= 85.05 && Math.abs(lon) <= 180 ? [lat, lon] : null;
+  }
+  function placesOf(value) {
+    return (Array.isArray(value) ? value.slice(0, MAX_ROUTE) : []).map(placeOf).filter(Boolean);
+  }
+  /** Android's map of the drive: {position, bearing, accuracyMeters, route, alternatives, zoom, pitch}, bounded. */
+  function mapOf(value) {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+    const position = placeOf(value.position), route = placesOf(value.route);
+    if (!position && route.length < 2) return null;
+    const bearing = finite(value.bearing), accuracy = finite(value.accuracyMeters);
+    const zoom = finite(value.zoom), pitch = finite(value.pitch);
+    return {position, route: route.length >= 2 ? route : [],
+      bearing: bearing === null ? null : Math.round((((bearing % 360) + 360) % 360) * 10) / 10,
+      accuracy: accuracy !== null && accuracy >= 0 && accuracy <= 5000 ? accuracy : null,
+      alternatives: itemsOf(value.alternatives, 3, entry => {
+        const path = placesOf(entry.route), delta = finite(entry.deltaMinutes);
+        return path.length < 2 ? null : {route: path, label: text(entry.label, 40),
+          deltaMinutes: delta === null ? null : Math.max(-600, Math.min(600, Math.round(delta)))};
+      }),
+      zoom: zoom === null ? 16.5 : Math.max(3, Math.min(19, zoom)),
+      pitch: pitch === null ? 60 : Math.max(0, Math.min(70, pitch))};
   }
   function imageOf(value) {
     return typeof value === 'string' && value.length <= MAX_IMAGE &&
@@ -433,33 +464,11 @@
     mark.append(dot, a, b);
     return mark;
   }
-  function drawNavigation(display) {
-    const root = el('div', 'holo-nav');
-    root.style.cssText = 'position:relative;display:flex;flex-direction:column;width:100%;border-radius:10px;overflow:hidden;' +
-      'background:radial-gradient(120% 80% at 50% 0%,rgba(14,32,48,0.96),rgba(5,12,20,0.98));' +
-      'border:1px solid rgba(110,200,235,0.3);box-shadow:0 0 20px rgba(80,180,220,0.16),inset 0 0 0 1px rgba(160,220,240,0.05);';
-    root.appendChild(navWordmark());
-    if (display.phase === 'eingabe') {
-      const body = el('div'); body.style.cssText = 'flex:1 1 auto;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;padding:10px 18px 22px;';
-      const q = el('div', '', 'Wohin?'); q.style.cssText = 'font-size:34px;font-weight:700;color:#eaf7fd;text-shadow:0 0 16px rgba(90,210,255,0.5);';
-      const chip = el('div', '', display.destination || 'Ziel sagen oder eintippen');
-      chip.style.cssText = 'max-width:86%;padding:10px 16px;border-radius:999px;font-size:13px;' +
-        (display.destination ? 'color:#071320;background:#6ff0ff;box-shadow:0 0 16px rgba(90,210,255,0.5);font-weight:600;'
-          : 'color:#9fd4e8;background:rgba(18,36,52,0.9);border:1px solid rgba(110,200,235,0.35);');
-      body.append(q, chip);
-      root.appendChild(body);
-      return root;
-    }
-    // drive phase: the road into the distance with the lane to be in and the next turn
-    const head = el('div'); head.style.cssText = 'display:flex;align-items:baseline;gap:10px;padding:0 14px 6px;';
-    const dist = el('b', '', navDistance(display.distance)); dist.style.cssText = 'font-size:26px;font-weight:700;color:#6ff0ff;text-shadow:0 0 12px rgba(90,210,255,0.5);';
-    const man = el('span', '', NAV_LABEL[display.maneuver] || 'geradeaus'); man.style.cssText = 'font-size:15px;color:#eaf7fd;';
-    head.append(dist, man); root.appendChild(head);
-    if (display.street) {const st = el('div', '', display.street); st.style.cssText = 'padding:0 14px 4px;font-size:12px;color:#9fd4e8;'; root.appendChild(st);}
-    const plot = el('div'); plot.style.cssText = 'position:relative;width:100%;height:200px;flex:0 0 auto;';
+  /** The drawn road into the distance: the lanes, the one to be in, and the arrow of the next turn. */
+  function roadOf(display, fit) {
     const W = 300, Htop = 46, Hbot = 206;
     const lx = t => 46 + 86 * t, rx = t => 254 - 86 * t, laneX = (f, t) => lx(t) + (rx(t) - lx(t)) * f;
-    const svgEl = svg('svg', {viewBox: `0 0 ${W} 210`, preserveAspectRatio: 'none',
+    const svgEl = svg('svg', {viewBox: `0 0 ${W} 210`, preserveAspectRatio: fit,
       style: 'position:absolute;inset:0;width:100%;height:100%;', 'aria-hidden': 'true'});
     svgEl.appendChild(svg('polygon', {points: `${lx(0)},${Hbot} ${rx(0)},${Hbot} ${rx(1)},${Htop} ${lx(1)},${Htop}`,
       fill: 'rgba(14,30,44,0.92)', stroke: 'rgba(120,205,235,0.5)', 'stroke-width': 1.5}));
@@ -492,7 +501,33 @@
       svgEl.appendChild(svg('path', {d: a.d, fill: 'none', stroke: '#6ff0ff', 'stroke-width': 6, 'stroke-linecap': 'round', 'stroke-linejoin': 'round'}));
       svgEl.appendChild(svg('polygon', {points: a.head, fill: '#6ff0ff'}));
     }
-    plot.appendChild(svgEl);
+    return svgEl;
+  }
+  function drawNavigation(display) {
+    const root = el('div', 'holo-nav');
+    root.style.cssText = 'position:relative;display:flex;flex-direction:column;width:100%;border-radius:10px;overflow:hidden;' +
+      'background:radial-gradient(120% 80% at 50% 0%,rgba(14,32,48,0.96),rgba(5,12,20,0.98));' +
+      'border:1px solid rgba(110,200,235,0.3);box-shadow:0 0 20px rgba(80,180,220,0.16),inset 0 0 0 1px rgba(160,220,240,0.05);';
+    root.appendChild(navWordmark());
+    if (display.phase === 'eingabe') {
+      const body = el('div'); body.style.cssText = 'flex:1 1 auto;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;padding:10px 18px 22px;';
+      const q = el('div', '', 'Wohin?'); q.style.cssText = 'font-size:34px;font-weight:700;color:#eaf7fd;text-shadow:0 0 16px rgba(90,210,255,0.5);';
+      const chip = el('div', '', display.destination || 'Ziel sagen oder eintippen');
+      chip.style.cssText = 'max-width:86%;padding:10px 16px;border-radius:999px;font-size:13px;' +
+        (display.destination ? 'color:#071320;background:#6ff0ff;box-shadow:0 0 16px rgba(90,210,255,0.5);font-weight:600;'
+          : 'color:#9fd4e8;background:rgba(18,36,52,0.9);border:1px solid rgba(110,200,235,0.35);');
+      body.append(q, chip);
+      root.appendChild(body);
+      return root;
+    }
+    // drive phase: the road into the distance with the lane to be in and the next turn
+    const head = el('div'); head.style.cssText = 'display:flex;align-items:baseline;gap:10px;padding:0 14px 6px;';
+    const dist = el('b', '', navDistance(display.distance)); dist.style.cssText = 'font-size:26px;font-weight:700;color:#6ff0ff;text-shadow:0 0 12px rgba(90,210,255,0.5);';
+    const man = el('span', '', NAV_LABEL[display.maneuver] || 'geradeaus'); man.style.cssText = 'font-size:15px;color:#eaf7fd;';
+    head.append(dist, man); root.appendChild(head);
+    if (display.street) {const st = el('div', '', display.street); st.style.cssText = 'padding:0 14px 4px;font-size:12px;color:#9fd4e8;'; root.appendChild(st);}
+    const plot = el('div'); plot.style.cssText = 'position:relative;width:100%;height:200px;flex:0 0 auto;';
+    plot.appendChild(roadOf(display, 'none'));
     if (display.speed !== null || display.eta) {
       const foot = el('div'); foot.style.cssText = 'position:absolute;left:10px;bottom:8px;display:flex;gap:8px;align-items:center;font-size:11px;color:#bfe6f5;';
       if (display.speed !== null) {const sp = el('span', '', `${Math.round(display.speed)} km/h`); sp.style.cssText = 'padding:2px 7px;border-radius:5px;background:rgba(10,24,36,0.85);border:1px solid rgba(110,200,235,0.3);'; foot.appendChild(sp);}
@@ -514,6 +549,174 @@
       root.appendChild(band);
     }
     return root;
+  }
+  /* ---------- Navigation auf dem Großbild: Live-Karte (holo-map.js) oder gezeichnete Straße, Manöver, Spuren ---------- */
+  const NAV_ICON = {
+    geradeaus: ['M12 21V4', 'M6 10l6-6 6 6'],
+    links: ['M16 21v-9a3 3 0 0 0-3-3H5', 'M9 5L5 9l4 4'],
+    rechts: ['M8 21v-9a3 3 0 0 1 3-3h8', 'M15 5l4 4-4 4'],
+    'leicht-links': ['M15 21v-6.5a3 3 0 0 0-.9-2.1L7 5.5', 'M7 11.5v-6h6'],
+    'leicht-rechts': ['M9 21v-6.5a3 3 0 0 1 .9-2.1L17 5.5', 'M17 11.5v-6h-6'],
+    'scharf-links': ['M16 21V7a3 3 0 0 0-5.1-2.1L5 11', 'M5 5.5V11h5.5'],
+    'scharf-rechts': ['M8 21V7a3 3 0 0 1 5.1-2.1L19 11', 'M19 5.5V11h-5.5'],
+    wenden: ['M15 21V9a5 5 0 0 0-10 0v6', 'M2 12l3 3 3-3'],
+    ziel: ['M6 21V4', 'M6 4h11l-2.5 3.5L17 11H6']};
+  /** The arrows of one lane from its direction text ("links", "geradeaus;rechts", …); unknown words go straight. */
+  function laneDirections(value) {
+    const found = [];
+    for (const word of String(value || '').toLowerCase().split(/[;|,+/ ]+/)) {
+      const key = own(NAV_ICON, word) && word !== 'ziel' ? word : word === 'left' ? 'links' : word === 'right' ? 'rechts' :
+        word === 'through' || word === 'gerade' ? 'geradeaus' : null;
+      if (key && !found.includes(key)) found.push(key);
+    }
+    return found.length ? found.slice(0, 3) : ['geradeaus'];
+  }
+  function navIcon(kinds, className) {
+    const root = svg('svg', {viewBox: '0 0 24 24', class: className, 'aria-hidden': 'true'});
+    for (const kind of kinds) for (const d of NAV_ICON[kind] || NAV_ICON.geradeaus) root.appendChild(svg('path', {d}));
+    return root;
+  }
+  const NAV_MAP_NOTE = {
+    loading: 'Live-Karte wird geladen …',
+    idle: 'Live-Karte nicht verfügbar: Android meldet gerade keine Fahrt mit Karte.',
+    off: 'Live-Karte aus: Das Internet ist ausgeschaltet – die gezeichnete Straße bleibt.',
+    ask: 'Live-Karte aus: Internet steht auf „Fragen“, und für Kartenkacheln während der Fahrt gibt es noch keine Freigabe.',
+    none: 'Live-Karte nicht verfügbar: Es antwortet kein Kartenkanal – die gezeichnete Straße bleibt.',
+    nogl: 'Live-Karte nicht verfügbar: Hier steht kein WebGL zum Zeichnen bereit.',
+    failed: 'Live-Karte konnte nicht geladen werden – die gezeichnete Straße bleibt.'};
+  const NAV_CAMERA_NOTE = {
+    loading: 'Kamera wird geöffnet …',
+    on: 'Kamera-Ansicht · Pfeile nach der Route, keine erkannte Fahrspur',
+    tap: 'Kamera bereit – zum Starten antippen.',
+    rest: 'Kamera ruht, solange die Bühne ihre Bewegung zurücknimmt (Wärme oder Rechnen).',
+    denied: 'Kamera nicht freigegeben – die Karte bleibt.',
+    none: 'Keine Kamera verfügbar – die Karte bleibt.'};
+  let mapCode = null;
+  /** holo-map.js (and through it MapLibre) is loaded only when a drive asks for the live map or the camera. */
+  function loadMapCode() {
+    if (window.ContinuumHoloMap) return Promise.resolve(window.ContinuumHoloMap);
+    if (mapCode) return mapCode;
+    mapCode = new Promise((resolve, reject) => {
+      const code = el('script'); code.src = 'holo-map.js'; code.async = true;
+      code.addEventListener('load', () => window.ContinuumHoloMap ? resolve(window.ContinuumHoloMap) : reject(new Error('holo-map')));
+      code.addEventListener('error', () => reject(new Error('holo-map')));
+      document.head.appendChild(code);
+    });
+    mapCode.catch(() => {mapCode = null;});
+    return mapCode;
+  }
+  /**
+   * The drive on the large screen. It stays for the whole drive: a new position only moves the map (no new drawing),
+   * a changed instruction only changes its text. It fits itself to its screen (no zoom), so nothing is cut off.
+   */
+  function navigationView() {
+    const root = el('div', 'holo-drive'); root.dataset.fit = 'self'; root.dataset.map = 'none';
+    const ground = el('div', 'holo-drive-ground'), road = el('div', 'holo-drive-road'), mapHost = el('div', 'holo-drive-map');
+    const cameraHost = el('div', 'holo-drive-camera');
+    ground.append(road, mapHost, cameraHost);
+    const mark = el('div', 'holo-drive-mark'); mark.append(el('i'), el('b', '', 'CONTINUUM'), el('span', '', 'NAVIGATION'));
+    const card = el('div', 'holo-drive-card'), turnIcon = el('div', 'holo-drive-turn'), what = el('div', 'holo-drive-what');
+    const distance = el('b', 'holo-drive-distance'), action = el('span', 'holo-drive-action'), street = el('span', 'holo-drive-street');
+    what.append(distance, action, street); card.append(turnIcon, what);
+    const lanes = el('div', 'holo-drive-lanes');
+    const ask = el('div', 'holo-drive-ask'), question = el('b', '', 'Wohin?'), target = el('span');
+    ask.append(question, target);
+    const note = el('div', 'holo-drive-note');
+    const foot = el('div', 'holo-drive-foot'), chips = el('div', 'holo-drive-chips'), traffic = el('div', 'holo-drive-traffic');
+    foot.append(chips, traffic);
+    const attribution = el('div', 'holo-drive-attribution');
+    const start = el('button', 'holo-drive-start', 'Kamera starten'); start.type = 'button';
+    // Instruction, lanes and the honest line stand in one column: each below the other, none over the other.
+    const head = el('div', 'holo-drive-head'); head.append(card, lanes, note);
+    root.append(ground, el('i', 'holo-drive-shade'), ask, head, mark, foot, attribution, start);
+    let live = null, camera = null, dead = false, last = null, mapState = null, cameraState = null;
+    let textKey = '', roadKey = '';
+
+    function setNote() {
+      const value = last?.camera ? NAV_CAMERA_NOTE[cameraState] ?? '' : mapState && mapState !== 'on' ? NAV_MAP_NOTE[mapState] ?? '' : '';
+      if (note.textContent !== value) note.textContent = value;
+      note.dataset.empty = String(!value);
+      root.dataset.map = last?.camera && cameraState === 'on' ? 'camera' : mapState === 'on' ? 'on' : 'none';
+      const shown = root.dataset.map === 'on' ? window.ContinuumHoloMap?.attribution ?? '' : '';
+      if (attribution.textContent !== shown) attribution.textContent = shown;
+      start.dataset.on = String(last?.camera === true && cameraState === 'tap');
+    }
+    function reportMap(state) {if (!dead) {mapState = state; setNote();}}
+    // When the camera cannot show a picture (refused, missing, resting) the map takes its place again.
+    function reportCamera(state) {if (!dead) {cameraState = state; setNote(); if (last) update(last);}}
+    start.addEventListener('click', event => {event.preventDefault(); camera?.play();});
+
+    function texts(display) {
+      const key = JSON.stringify([display.phase, display.maneuver, display.distance, display.street, display.destination,
+        display.eta, display.speed, display.lanes, display.traffic, display.ground]);
+      if (key === textKey) return;
+      textKey = key;
+      root.dataset.phase = display.phase;
+      target.textContent = display.destination || 'Ziel sagen oder eintippen';
+      target.dataset.set = String(!!display.destination);
+      turnIcon.replaceChildren(navIcon([display.maneuver], 'holo-drive-arrow'));
+      distance.textContent = navDistance(display.distance);
+      action.textContent = NAV_LABEL[display.maneuver] || 'geradeaus';
+      street.textContent = display.street;
+      lanes.replaceChildren();
+      for (const lane of display.lanes) {
+        const box = el('span', 'holo-drive-lane'); box.dataset.active = String(lane.active);
+        box.appendChild(navIcon(laneDirections(lane.dir), 'holo-drive-lane-arrow'));
+        lanes.appendChild(box);
+      }
+      lanes.dataset.empty = String(!display.lanes.length);
+      chips.replaceChildren();
+      const chip = (value, kind) => {if (value) {const node = el('span', 'holo-drive-chip', value); node.dataset.kind = kind; chips.appendChild(node);}};
+      chip(display.speed !== null ? `${Math.round(display.speed)} km/h` : '', 'speed');
+      chip(display.eta, 'eta');
+      chip(display.destination, 'goal');
+      chip(display.ground === 'fuss' ? 'zu Fuß' : '', 'mode');
+      traffic.replaceChildren();
+      traffic.dataset.empty = String(!display.traffic);
+      if (display.traffic) {
+        const t = display.traffic, first = el('div', 'holo-drive-traffic-line');
+        first.append(el('b', '', t.source), el('span', '', t.text || 'Verkehrsmeldung'));
+        traffic.appendChild(first);
+        if (t.reroute) traffic.appendChild(el('div', 'holo-drive-reroute', '\u21BB Neue Route: ' + t.reroute + (t.saved ? ' · ' + t.saved : '')));
+      }
+      const nextRoad = JSON.stringify([display.maneuver, display.lanes]);
+      if (nextRoad !== roadKey) {roadKey = nextRoad; road.replaceChildren(roadOf(display, 'xMidYMax meet'));}
+    }
+    // The camera view stands in for the map: never both at once (heat). Refused, missing or resting, the map returns.
+    const cameraWanted = display => display.phase === 'fahrt' && display.camera;
+    const mapWanted = display => display.phase === 'fahrt' && !!display.map &&
+      (!cameraWanted(display) || ['denied', 'none', 'rest'].includes(cameraState));
+    function update(display) {
+      if (dead) return;
+      last = display;
+      texts(display);
+      const wantCamera = cameraWanted(display), wantMap = mapWanted(display);
+      if (wantMap) {
+        if (live) live.update(display.map);
+        else if (mapState !== 'starting') {
+          mapState = 'starting'; setNote();
+          loadMapCode().then(code => {
+            if (dead || live || !last || !mapWanted(last)) {if (mapState === 'starting') mapState = null; return;}
+            live = code.create(mapHost, reportMap, () => [head, foot].map(node => node.getBoundingClientRect()));
+            live.update(last.map);
+          }).catch(() => reportMap('failed'));
+        }
+      } else if (live || mapState) {live?.destroy(); live = null; mapState = null; mapHost.replaceChildren();}
+      if (wantCamera) {
+        if (camera) camera.update(display);
+        else if (cameraState !== 'starting') {
+          cameraState = 'starting';
+          loadMapCode().then(code => {
+            if (dead || camera || !last?.camera) {if (cameraState === 'starting') cameraState = null; return;}
+            camera = code.camera(cameraHost, reportCamera); camera.update(last);
+          }).catch(() => reportCamera('none'));
+        }
+      } else if (camera || cameraState) {camera?.destroy(); camera = null; cameraState = null; cameraHost.replaceChildren();}
+      setNote();
+    }
+    return {root, update,
+      resize() {live?.resize(); camera?.resize?.();},
+      destroy() {dead = true; live?.destroy(); camera?.destroy(); live = null; camera = null;}};
   }
   function drawComputer(display) {
     const root = el('div', 'holo-computer');
@@ -603,7 +806,7 @@
   let current = null, ambient = null, override = null, androidOpen = false, zoom = null, liveFocus = undefined, liveCaption = undefined;
   let typing = false;
   const signatures = new Map(), boardSignatures = [];
-  let bigSignature = '', sceneHost = null, picked = null;
+  let bigSignature = '', sceneHost = null, picked = null, navView = null;
   let beamFrame = 0, layoutFrame = 0;
 
   function build() {
@@ -747,6 +950,8 @@
     document.body.classList.toggle('holo-on', open);
     root?.setAttribute('aria-hidden', String(!open));
     if (!open) {zoom = null; if (root) delete root.dataset.zoom; clearCoreSize();}
+    // The live map draws only while the room is open; it comes back with the room.
+    if (parts && current) renderScreen();
     scheduleLayout();
   }
 
@@ -785,6 +990,8 @@
   function fitBig() {
     const content = parts.bigBody.firstElementChild;
     if (!content || stage.dataset.holoMode !== 'big') return;   // a hologram fits itself to its screen
+    // The drive fits itself to the screen (a map must not be zoomed: its picture and its touch points would part).
+    if (content.dataset.fit === 'self') {content.style.zoom = ''; navView?.resize(); return;}
     const width = parts.bigBody.clientWidth, height = parts.bigBody.clientHeight;
     if (width < 40 || height < 40) return;
     const fills = parts.bigBody.dataset.fill === 'true';
@@ -793,7 +1000,8 @@
     if (!fills) {
       const tall = content.getBoundingClientRect().height;
       if (tall > height && tall > 0) {
-        scale = Math.max(1, scale * height / tall * .97);
+        // Too tall even unenlarged: it is made smaller rather than cut off at the bottom.
+        scale = Math.max(.5, scale * height / tall * .97);
         content.style.zoom = String(Math.round(scale * 100) / 100);
       }
     }
@@ -967,8 +1175,10 @@
     parts.screenNote.textContent = screen?.note ?? '';
     parts.screenBox.style.backgroundImage = screen?.thumb ? `url("${screen.thumb}")` : '';
     parts.screen.dataset.state = screen?.state ?? 'READY';
-    if (mode === 'scene') {renderScene(current.big); return;}
+    if (mode === 'scene') {closeDrive(); renderScene(current.big); return;}
     if (sceneHost) closeScene();
+    if (mode === 'big' && current.big.kind === 'navigation') {renderDrive(current.big); return;}
+    closeDrive();
     const big = mode === 'big' ? current.big : null, signature = big ? JSON.stringify(big) : '';
     if (signature === bigSignature) return;
     bigSignature = signature;
@@ -985,6 +1195,33 @@
     scheduleLayout();
   }
 
+  /** The drive on the large screen: one view for the whole drive, updated in place; nothing while the room is closed. */
+  function renderDrive(big) {
+    if (!isOpen()) {closeDrive(); return;}
+    if (!navView) {
+      navView = navigationView();
+      parts.bigBody.replaceChildren(navView.root);
+      parts.bigBody.dataset.fill = 'true';
+      parts.bigTag.textContent = 'NAVIGATION';
+      restart(parts.big, 'enter');
+      bigSignature = 'drive';
+    }
+    stage.dataset.holoBig = 'navigation';
+    navView.update(big);
+    const title = big.title || 'Continuum Navigation';
+    if (parts.bigTitle.textContent !== title) parts.bigTitle.textContent = title;
+    const note = big.note || (big.ground === 'fuss' ? 'Fußweg' : '');
+    if (parts.bigNote.textContent !== note) parts.bigNote.textContent = note;
+    if (big.tone) parts.big.dataset.tone = big.tone; else delete parts.big.dataset.tone;
+    parts.big.setAttribute('aria-label', 'Großbild · ' + title);
+    scheduleLayout();
+  }
+  function closeDrive() {
+    if (stage?.dataset.holoBig) delete stage.dataset.holoBig;
+    if (!navView) return;
+    navView.destroy(); navView = null;
+    if (bigSignature === 'drive') {bigSignature = ''; parts.bigBody.replaceChildren(); parts.bigTag.textContent = 'GROSSBILD';}
+  }
   /**
    * The hologram on the large screen. The drawer keeps one canvas for the whole stay; the scene and the steps reached
    * are handed over as they are, and it plays only what is new.
@@ -1124,6 +1361,7 @@
   function reset() {
     current = null; liveFocus = undefined; liveCaption = undefined; signatures.clear(); boardSignatures.length = 0; bigSignature = '';
     if (parts) {
+      closeDrive();
       if (sceneHost) closeScene();
       parts.boardLines.replaceChildren(); parts.bigBody.replaceChildren();
       for (const part of parts.slots.values()) part.body.replaceChildren();
