@@ -43,6 +43,24 @@ class DeskStepsTest {
         assertFalse(DeskSafety.judge(DeskStep(DeskStepKind.ROLLEN, target = "Löschen")).harmless)
     }
 
+    @Test fun sendingCompletingAndBareDialogAnswersInsideLongerLabelsAsk() {
+        // Gegenprüfung: these labels were judged harmless before – the send word stood after the first word, the order
+        // was completed with a noun, or the button only answered a dialog whose question it does not carry.
+        for (label in listOf("Jetzt senden", "E-Mail senden", "Antrag übermitteln", "Übermitteln", "Bestellung abschließen",
+                "Kauf abschließen", "Jetzt buchen", "Vertrag kündigen", "Stornieren", "Dateien hochladen",
+                "Jetzt veröffentlichen", "Beitrag teilen", "OK", "Ja", "Ja, fortfahren", "Yes", "Continue", "Spenden")) {
+            assertFalse(label, DeskSafety.judge(click(label)).harmless)
+        }
+        // A line break in typed text can send it like ENTER; the same text without one stays a draft.
+        assertFalse(DeskSafety.judge(type("Nachricht", "Hallo\n")).harmless)
+        assertFalse(DeskSafety.judge(type("Nachricht", "Hallo\r")).harmless)
+        assertTrue(DeskSafety.judge(type("Nachricht", "Hallo")).harmless)
+        // Plain navigation stays in the fast lane; nouns that only contain a risky word are not that word.
+        for (label in listOf("Weiter", "Zurück", "Suchen", "Buchungen anzeigen", "Kaufberatung", "Japan")) {
+            assertTrue(label, DeskSafety.judge(click(label)).harmless)
+        }
+    }
+
     @Test fun wordsAreMatchedAsWordsNotAsFragments() {
         // "Formatvorlagen", "Updates-Verlauf" style fragments are not the risky word itself; whole words are.
         assertTrue(DeskSafety.judge(click("Formatvorlagen")).harmless)
