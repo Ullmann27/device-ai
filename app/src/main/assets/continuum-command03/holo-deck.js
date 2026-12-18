@@ -18,7 +18,7 @@
   const BIG = 'GROSS', BOARD = 'TAFEL', SCENE = 'SZENE', ACT = 'AKT';
   const MAX_QUEUE = 32, MAX_ACTS = 16;
   const KINDS = new Set(['bars', 'line', 'ring', 'gauges', 'stat', 'compare', 'sources', 'steps', 'text', 'table',
-    'timeline', 'video', 'image', 'computer']);
+    'timeline', 'video', 'image', 'computer', 'navigation']);
   const TONES = new Set(['cyan', 'violet', 'amber', 'green', 'red', 'blue']);
   const STEP_STATES = new Set(['DONE', 'ACTIVE', 'WAITING', 'FAILED']);
   const LINE_KINDS = new Set(['point', 'head', 'formula']);
@@ -177,6 +177,26 @@
         display.marker = mx !== null && my !== null ? {
           x: Math.min(1, Math.max(0, mx)), y: Math.min(1, Math.max(0, my)),
           label: text(m.label, 60), mode: m.mode === 'machen' ? 'machen' : 'zeigen'} : null;
+        return display;
+      }
+      case 'navigation': {
+        // Continuum Navigation on the stage: the entry ("Wohin?") or the drive (road into the distance, the lane to
+        // be in, the next turn, and a live Oe3 traffic line that reroutes). The hard routing logic lives elsewhere.
+        const MAN = ['geradeaus', 'links', 'rechts', 'leicht-links', 'leicht-rechts', 'scharf-links', 'scharf-rechts', 'wenden', 'ziel'];
+        display.maneuver = MAN.includes(value.maneuver) ? value.maneuver : 'geradeaus';
+        display.street = text(value.street, 60);
+        display.distance = finite(value.distanceMeters);
+        display.eta = text(value.eta, 20);
+        display.speed = finite(value.speedKmh);
+        display.destination = text(value.destination, 60);
+        display.lanes = (Array.isArray(value.lanes) ? value.lanes.slice(0, 6) : [])
+          .map(e => e && typeof e === 'object' ? {active: e.active === true, dir: text(e.dir, 12)} : null).filter(Boolean);
+        display.ground = value.mode === 'fuss' ? 'fuss' : 'auto';
+        display.phase = value.phase === 'eingabe' ? 'eingabe' : (display.street || display.distance !== null ? 'fahrt' : 'eingabe');
+        const t = value.traffic && typeof value.traffic === 'object' ? value.traffic : null;
+        display.traffic = t && (text(t.text, 90) || t.reroute) ? {
+          source: text(t.source, 16) || 'Ö3', text: text(t.text, 90),
+          reroute: text(t.reroute, 60), saved: text(t.saved, 24)} : null;
         return display;
       }
       default:
@@ -396,6 +416,105 @@
     root.appendChild(meta);
     return root;
   }
+  function navDistance(d) {
+    if (d === null || d === undefined) return '';
+    return d < 950 ? `${Math.round(d / 10) * 10} m` : `${(d / 1000).toFixed(1).replace('.', ',')} km`;
+  }
+  const NAV_LABEL = {geradeaus: 'geradeaus', links: 'links abbiegen', rechts: 'rechts abbiegen',
+    'leicht-links': 'leicht links halten', 'leicht-rechts': 'leicht rechts halten',
+    'scharf-links': 'scharf links', 'scharf-rechts': 'scharf rechts', wenden: 'bitte wenden', ziel: 'Ziel erreicht'};
+  function navWordmark() {
+    const mark = el('div');
+    mark.style.cssText = 'display:flex;align-items:center;gap:8px;padding:8px 12px 6px;font-size:11px;letter-spacing:3px;' +
+      'color:#8fe6ff;text-shadow:0 0 10px rgba(90,210,255,0.6);';
+    const dot = el('span'); dot.style.cssText = 'width:7px;height:7px;border-radius:50%;background:#6ff0ff;box-shadow:0 0 8px #6ff0ff;';
+    const a = el('b', '', 'CONTINUUM'); a.style.cssText = 'font-weight:700;';
+    const b = el('span', '', 'NAVIGATION'); b.style.cssText = 'color:#cdeffb;opacity:0.85;';
+    mark.append(dot, a, b);
+    return mark;
+  }
+  function drawNavigation(display) {
+    const root = el('div', 'holo-nav');
+    root.style.cssText = 'position:relative;display:flex;flex-direction:column;width:100%;border-radius:10px;overflow:hidden;' +
+      'background:radial-gradient(120% 80% at 50% 0%,rgba(14,32,48,0.96),rgba(5,12,20,0.98));' +
+      'border:1px solid rgba(110,200,235,0.3);box-shadow:0 0 20px rgba(80,180,220,0.16),inset 0 0 0 1px rgba(160,220,240,0.05);';
+    root.appendChild(navWordmark());
+    if (display.phase === 'eingabe') {
+      const body = el('div'); body.style.cssText = 'flex:1 1 auto;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;padding:10px 18px 22px;';
+      const q = el('div', '', 'Wohin?'); q.style.cssText = 'font-size:34px;font-weight:700;color:#eaf7fd;text-shadow:0 0 16px rgba(90,210,255,0.5);';
+      const chip = el('div', '', display.destination || 'Ziel sagen oder eintippen');
+      chip.style.cssText = 'max-width:86%;padding:10px 16px;border-radius:999px;font-size:13px;' +
+        (display.destination ? 'color:#071320;background:#6ff0ff;box-shadow:0 0 16px rgba(90,210,255,0.5);font-weight:600;'
+          : 'color:#9fd4e8;background:rgba(18,36,52,0.9);border:1px solid rgba(110,200,235,0.35);');
+      body.append(q, chip);
+      root.appendChild(body);
+      return root;
+    }
+    // drive phase: the road into the distance with the lane to be in and the next turn
+    const head = el('div'); head.style.cssText = 'display:flex;align-items:baseline;gap:10px;padding:0 14px 6px;';
+    const dist = el('b', '', navDistance(display.distance)); dist.style.cssText = 'font-size:26px;font-weight:700;color:#6ff0ff;text-shadow:0 0 12px rgba(90,210,255,0.5);';
+    const man = el('span', '', NAV_LABEL[display.maneuver] || 'geradeaus'); man.style.cssText = 'font-size:15px;color:#eaf7fd;';
+    head.append(dist, man); root.appendChild(head);
+    if (display.street) {const st = el('div', '', display.street); st.style.cssText = 'padding:0 14px 4px;font-size:12px;color:#9fd4e8;'; root.appendChild(st);}
+    const plot = el('div'); plot.style.cssText = 'position:relative;width:100%;height:200px;flex:0 0 auto;';
+    const W = 300, Htop = 46, Hbot = 206;
+    const lx = t => 46 + 86 * t, rx = t => 254 - 86 * t, laneX = (f, t) => lx(t) + (rx(t) - lx(t)) * f;
+    const svgEl = svg('svg', {viewBox: `0 0 ${W} 210`, preserveAspectRatio: 'none',
+      style: 'position:absolute;inset:0;width:100%;height:100%;', 'aria-hidden': 'true'});
+    svgEl.appendChild(svg('polygon', {points: `${lx(0)},${Hbot} ${rx(0)},${Hbot} ${rx(1)},${Htop} ${lx(1)},${Htop}`,
+      fill: 'rgba(14,30,44,0.92)', stroke: 'rgba(120,205,235,0.5)', 'stroke-width': 1.5}));
+    const lanes = display.lanes.length ? display.lanes : [{active: true}];
+    const N = lanes.length;
+    lanes.forEach((lane, i) => {
+      if (!lane.active) return;
+      const f0 = i / N, f1 = (i + 1) / N;
+      svgEl.appendChild(svg('polygon', {
+        points: `${laneX(f0, 0)},${Hbot} ${laneX(f1, 0)},${Hbot} ${laneX(f1, 1)},${Htop} ${laneX(f0, 1)},${Htop}`,
+        fill: 'rgba(90,210,250,0.2)'}));
+    });
+    for (let i = 1; i < N; i++) {
+      svgEl.appendChild(svg('line', {x1: laneX(i / N, 0), y1: Hbot, x2: laneX(i / N, 1), y2: Htop,
+        stroke: 'rgba(150,215,240,0.55)', 'stroke-width': 1.4, 'stroke-dasharray': '7 8'}));
+    }
+    const dir = /links/.test(display.maneuver) ? 'left' : /rechts/.test(display.maneuver) ? 'right'
+      : display.maneuver === 'wenden' ? 'uturn' : display.maneuver === 'ziel' ? 'ziel' : 'straight';
+    const arrows = {
+      straight: {d: 'M150,168 L150,96', head: '150,78 139,98 161,98'},
+      right: {d: 'M150,168 L150,120 Q150,106 164,106 L198,106', head: '214,106 194,96 194,116'},
+      left: {d: 'M150,168 L150,120 Q150,106 136,106 L102,106', head: '86,106 106,96 106,116'},
+      uturn: {d: 'M166,170 L166,116 A20,20 0 0 0 126,116 L126,150', head: '126,166 116,148 136,148'}};
+    if (dir === 'ziel') {
+      svgEl.appendChild(svg('circle', {cx: 150, cy: 110, r: 16, fill: 'none', stroke: '#6ff0ff', 'stroke-width': 3}));
+      svgEl.appendChild(svg('circle', {cx: 150, cy: 110, r: 5, fill: '#6ff0ff'}));
+    } else {
+      const a = arrows[dir];
+      svgEl.appendChild(svg('path', {d: a.d, fill: 'none', stroke: 'rgba(60,150,185,0.55)', 'stroke-width': 13, 'stroke-linecap': 'round', 'stroke-linejoin': 'round'}));
+      svgEl.appendChild(svg('path', {d: a.d, fill: 'none', stroke: '#6ff0ff', 'stroke-width': 6, 'stroke-linecap': 'round', 'stroke-linejoin': 'round'}));
+      svgEl.appendChild(svg('polygon', {points: a.head, fill: '#6ff0ff'}));
+    }
+    plot.appendChild(svgEl);
+    if (display.speed !== null || display.eta) {
+      const foot = el('div'); foot.style.cssText = 'position:absolute;left:10px;bottom:8px;display:flex;gap:8px;align-items:center;font-size:11px;color:#bfe6f5;';
+      if (display.speed !== null) {const sp = el('span', '', `${Math.round(display.speed)} km/h`); sp.style.cssText = 'padding:2px 7px;border-radius:5px;background:rgba(10,24,36,0.85);border:1px solid rgba(110,200,235,0.3);'; foot.appendChild(sp);}
+      if (display.eta) {const et = el('span', '', display.eta); et.style.cssText = 'padding:2px 7px;border-radius:5px;background:rgba(10,24,36,0.85);border:1px solid rgba(110,200,235,0.3);'; foot.appendChild(et);}
+      plot.appendChild(foot);
+    }
+    root.appendChild(plot);
+    if (display.traffic) {
+      const t = display.traffic, band = el('div');
+      band.style.cssText = 'display:flex;flex-direction:column;gap:2px;padding:7px 12px;background:rgba(40,28,8,0.92);border-top:1px solid rgba(255,190,70,0.5);';
+      const line1 = el('div'); line1.style.cssText = 'display:flex;align-items:center;gap:7px;font-size:11px;color:#ffd890;';
+      const tag = el('b', '', t.source); tag.style.cssText = 'color:#071320;background:#febc2e;border-radius:4px;padding:1px 6px;font-size:10px;letter-spacing:.5px;';
+      line1.append(tag, el('span', '', t.text || 'Verkehrsmeldung')); band.appendChild(line1);
+      if (t.reroute) {
+        const line2 = el('div', '', '\u21BB Neue Route: ' + t.reroute + (t.saved ? ' · ' + t.saved : ''));
+        line2.style.cssText = 'font-size:11px;color:#8fe6ff;';
+        band.appendChild(line2);
+      }
+      root.appendChild(band);
+    }
+    return root;
+  }
   function drawComputer(display) {
     const root = el('div', 'holo-computer');
     root.style.cssText = 'position:relative;display:flex;flex-direction:column;width:100%;height:100%;border-radius:10px;overflow:hidden;' +
@@ -449,6 +568,7 @@
   function drawBody(display) {
     switch (display.kind) {
       case 'computer': return drawComputer(display);
+      case 'navigation': return drawNavigation(display);
       case 'bars': return drawBars(display);
       case 'line': return drawLine(display);
       case 'ring': return ring(display.value, display.max, display.unit, display.label, null);
@@ -768,7 +888,7 @@
       const wasLive = part.slot.dataset.live === 'true';
       signatures.set(name, signature);
       part.body.replaceChildren(display && display.live ? drawBody(display) : drawIdle());
-      part.body.dataset.fill = String(!!display && display.live && ['line', 'video', 'image'].includes(display.kind));
+      part.body.dataset.fill = String(!!display && display.live && ['line', 'video', 'image', 'computer'].includes(display.kind));
       part.title.textContent = display?.title || 'Bereit';
       part.note.textContent = display?.note ||
         (display?.unit && (display.kind === 'bars' || display.kind === 'line') ? 'Einheit: ' + display.unit : '');
