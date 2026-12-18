@@ -28,8 +28,9 @@ import java.util.concurrent.CancellationException
  * - Deadlines are computed on the device by fixed rules ([AustrianDeadlines], rules as of 18.12.2026); the length and
  *   the remedy come only from the owner, the day of service only from his words – missing facts are asked, at most
  *   three questions, never guessed. Recommended is always the earliest safe day; a later one only with its condition.
- * - Nothing goes to a model: every answer goes through [OwnerAreaHost.reply] or [OwnerAreaHost.replyWithDisplays]
- *   (the model's context gets only a fixed label), never through [OwnerAreaHost.say].
+ * - Nothing goes to a model: every answer goes through [OwnerAreaHost.reply] or [OwnerAreaHost.replyWithDisplays],
+ *   never through [OwnerAreaHost.say], and always without the owner's sentence (see [host]) – so neither his words nor
+ *   the answer enter the model's context.
  * - Outward only after a question: the calendar's own editor opens with a proposal after the owner's yes, and the owner
  *   saves there himself; the app writes, changes and deletes nothing in the calendar. Reading it back (READ_CALENDAR)
  *   happens only on his word „gespeichert“ or his question, through [OwnerAreaHost.runJob].
@@ -40,13 +41,22 @@ import java.util.concurrent.CancellationException
  * in JVM tests). [deadlines] = false keeps only the plans (a possible customer version; the owner decides).
  */
 internal class OwnerDueLane(
-    private val host: OwnerAreaHost,
+    owner: OwnerAreaHost,
     private val clock: Clock = Clock.systemDefaultZone(),
-    store: () -> DueStore = { DueFileStore(host.context.filesDir) },
-    calendar: () -> DueCalendarPort = { AndroidDueCalendar(host.context, host::launch) },
+    store: () -> DueStore = { DueFileStore(owner.context.filesDir) },
+    calendar: () -> DueCalendarPort = { AndroidDueCalendar(owner.context, owner::launch) },
     private val deadlines: Boolean = true,
 ) : OwnerAreaLane {
     override val lane: OwnerIntentLane = OwnerIntentLane.DUE_WATCH
+
+    /**
+     * The host as this lane speaks through it: every answer is handed over without the owner's sentence. The app keeps
+     * the request of a lane's answer as an owner turn of the model's context (AgentActivity.addNonModelReply →
+     * LocalContextRetentionPolicy: the request with a fixed label), and a deadline or a plan is said in the owner's own
+     * words. With an empty request nothing of it is kept there. His line in the chat still shows what he said
+     * ([OwnerAreaHost.acceptOwnerTurn] and [OwnerAreaHost.runJob] get his sentence as it is).
+     */
+    private val host: OwnerAreaHost = Unrecorded(owner)
 
     private val book: DueBook by lazy { DueBook(store()) { today() } }
     private val calendarPort: DueCalendarPort by lazy(calendar)
@@ -924,6 +934,13 @@ internal class OwnerDueLane(
     private fun normal(text: String): String =
         text.lowercase(Locale.GERMAN).replace(Regex("[,;:.!?]"), " ").replace(Regex("\\s+"), " ").trim()
 
+    /** [OwnerAreaHost] with every answer handed over as [NO_CONTEXT] (see [host]); everything else as it is. */
+    private class Unrecorded(private val inner: OwnerAreaHost) : OwnerAreaHost by inner {
+        override fun reply(request: String, text: String) = inner.reply(NO_CONTEXT, text)
+        override fun replyPrivate(request: String, text: String) = inner.replyPrivate(NO_CONTEXT, text)
+        override fun replyWithDisplays(request: String, text: String) = inner.replyWithDisplays(NO_CONTEXT, text)
+    }
+
     companion object {
         const val JOB_LABEL = "Kalender lesen"
         /** How long a question waits for its answer. */
@@ -933,6 +950,8 @@ internal class OwnerDueLane(
         /** „Wie hast du das gerechnet?“ means the deadline computed last, within this time. */
         const val EXPLAIN_MS = 30 * 60_000L
         const val READ_CALENDAR = "android.permission.READ_CALENDAR"
+        /** The request handed over with every answer (see [host]): empty, so no owner turn of the model's context. */
+        const val NO_CONTEXT = ""
         private const val MAX_CHOICES = 5
         private const val MAX_LOOKS = 5
 

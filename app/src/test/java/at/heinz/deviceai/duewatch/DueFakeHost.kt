@@ -30,15 +30,23 @@ internal class DueFakeHost : OwnerAreaHost {
     val replies = mutableListOf<String>()
     /** What the lane handed over with its displays, before the stage took them out. */
     val withDisplays = mutableListOf<String>()
+    /** The request each answer was handed over with – what the app would keep of it in the model's context. */
+    val requests = mutableListOf<String>()
+    /** The request of each answer with displays: the heading of the holo deck (AgentActivity.presentHoloAnswer). */
+    val displayRequests = mutableListOf<String>()
     val said = mutableListOf<String>()
     val log = mutableListOf<String>()
     val jobs = mutableListOf<String>()
 
     override fun nowMillis(): Long = now
     override fun acceptOwnerTurn(request: String) { accepted += request; turns++ }
-    override fun reply(request: String, text: String) { replies += text }
+    override fun reply(request: String, text: String) {
+        requests += request
+        replies += text
+    }
     override fun replyWithDisplays(request: String, text: String) {
         withDisplays += text
+        displayRequests += request
         super.replyWithDisplays(request, text)
     }
     override fun say(text: String) { said += text }

@@ -1,5 +1,9 @@
 package at.heinz.deviceai.duewatch
 
+import at.heinz.deviceai.cognitive.LocalContextRetentionPolicy
+import at.heinz.deviceai.cognitive.LocalConversationContext
+import at.heinz.deviceai.cognitive.NonModelReplyKind
+import at.heinz.deviceai.lanes.OwnerAreaHost
 import at.heinz.deviceai.lanes.OwnerAreaLanes
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -146,5 +150,50 @@ class DueTechReviewTest {
         // With a day it stays a plan, without the filler in its words.
         assertEquals(DueWish.Remind("die Wäsche", "Erinnere mich morgen gleich in der Früh an die Wäsche"),
             DueWishes.parse("Erinnere mich morgen gleich in der Früh an die Wäsche"))
+    }
+
+    // ---------------------------------------------------------------------------------------------------------------
+    // (f) The owner's words of a deadline or a plan never reach the model's context.
+
+    /**
+     * Every text the lane hands over as the request its answer belongs to, and the model's context kept exactly as the
+     * app keeps it for a lane's answer (AgentActivity.addNonModelReply → LocalContextRetentionPolicy.apply).
+     */
+    private class ContextHost(private val inner: DueFakeHost) : OwnerAreaHost by inner {
+        val contextRequests = mutableListOf<String>()
+        val modelContext = LocalConversationContext()
+        private fun keep(request: String) {
+            contextRequests += request
+            LocalContextRetentionPolicy.apply(modelContext, inner.sessionId, request, NonModelReplyKind.READ_ONLY_TOOL)
+        }
+        override fun reply(request: String, text: String) {
+            keep(request)
+            inner.reply(request, text)
+        }
+        override fun replyWithDisplays(request: String, text: String) {
+            keep(request)
+            inner.replyWithDisplays(request, text)
+        }
+    }
+
+    @Test fun theOwnersWordsOfADeadlineOrAPlanDoNotEnterTheModelsContext() {
+        val inner = DueFakeHost()
+        val context = ContextHost(inner)
+        val own = OwnerAreaLanes(listOf(OwnerDueLane(context, clock, store = { store }, calendar = { calendar })))
+        val sentences = listOf("Ich hab einen gelben Zettel vom Gericht, abholbereit ab Montag", "Rekurs, vierzehn Tage", "nein",
+            "Erinnere mich morgen um 9 an den Anruf beim Installateur", "nein", "Was ist fällig?", "Wie hast du das gerechnet?")
+        for (sentence in sentences) assertTrue(sentence, own.serve(sentence) || own.handle(sentence))
+        assertTrue(context.contextRequests.size >= sentences.size)
+        val words = listOf("Zettel", "Gericht", "Rekurs", "vierzehn", "Installateur", "morgen", "fällig", "gerechnet")
+        val leaked = context.contextRequests.filter { request -> words.any { request.contains(it, ignoreCase = true) } }
+        assertTrue("Diese Sätze des Besitzers gingen als Anfrage in den Modellkontext: $leaked", leaked.isEmpty())
+        // Every answer is handed over without a request: the app records nothing of it as an owner turn.
+        assertTrue(context.contextRequests.toString(), context.contextRequests.all { it.isEmpty() })
+        // What the model would get in its next turn, local or cloud: nothing of this conversation.
+        val prompt = context.modelContext.render(inner.sessionId)
+        assertTrue("Im Modellkontext steht: $prompt", words.none { prompt.contains(it, ignoreCase = true) })
+        assertEquals(emptyList<String>(), context.modelContext.sessionEvidence(inner.sessionId).orEmpty())
+        // The owner's own line in the chat still shows what he said.
+        assertEquals(sentences, inner.accepted)
     }
 }

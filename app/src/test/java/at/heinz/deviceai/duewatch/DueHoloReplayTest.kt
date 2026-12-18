@@ -52,7 +52,11 @@ class DueHoloReplayTest {
         DueEntry(id = "frst03", kind = DueKind.DEADLINE, title = "Berufung", due = LocalDate.of(2027, 1, 15)),
     )
 
-    /** Name, the owner's last sentence and the lane's answer with its displays. */
+    /**
+     * Name, the deck's heading and the lane's answer with its displays. The heading is the request the lane hands over
+     * with the answer (AgentActivity.presentHoloAnswer shows it): empty, because the owner's words of a deadline or a
+     * plan are kept out of the model's context (technical cross-check).
+     */
     private fun answers(): List<Triple<String, String, String>> {
         val s1 = arrayOf("Ich hab einen gelben Zettel vom Gericht, abholbereit ab Montag", "Rekurs, vierzehn Tage")
         val scene = talk(*s1, "Wie hast du das gerechnet?")
@@ -61,14 +65,16 @@ class DueHoloReplayTest {
         val authority = talk("Ich habe am Montag einen Bescheid persönlich übernommen", "Beschwerde, vier Wochen")
         val electronic = talk("Ich habe einen Beschluss über JustizOnline bekommen", "am Mittwoch", "Rekurs, vierzehn Tage")
         val past = talk("Ich habe einen Beschluss vom Gericht persönlich übernommen", "Am 1. Dezember", "Rekurs, vierzehn Tage")
+        val hosts = listOf(scene, list, long, authority, electronic, past)
+        assertTrue(hosts.all { host -> host.displayRequests.all { it == OwnerDueLane.NO_CONTEXT } })
         return listOf(
-            Triple("Frist", "Rekurs, vierzehn Tage", scene.withDisplays[0]),
-            Triple("Rechenweg", "Wie hast du das gerechnet?", scene.withDisplays[1]),
-            Triple("Liste", "Was ist fällig?", list.withDisplays.last()),
-            Triple("Liste-lang", "Zeig mir alle Fristen und Vorhaben", long.withDisplays.single()),
-            Triple("Behoerde", "Beschwerde, vier Wochen", authority.withDisplays.single()),
-            Triple("Elektronisch", "Rekurs, vierzehn Tage", electronic.withDisplays.single()),
-            Triple("Vorbei", "Rekurs, vierzehn Tage", past.withDisplays.single()),
+            Triple("Frist", scene.displayRequests[0], scene.withDisplays[0]),
+            Triple("Rechenweg", scene.displayRequests[1], scene.withDisplays[1]),
+            Triple("Liste", list.displayRequests.last(), list.withDisplays.last()),
+            Triple("Liste-lang", long.displayRequests.single(), long.withDisplays.single()),
+            Triple("Behoerde", authority.displayRequests.single(), authority.withDisplays.single()),
+            Triple("Elektronisch", electronic.displayRequests.single(), electronic.withDisplays.single()),
+            Triple("Vorbei", past.displayRequests.single(), past.withDisplays.single()),
         )
     }
 
