@@ -192,24 +192,27 @@ internal class OwnerDocumentLane(
     // ── A text the model writes ────────────────────────────────────────────────────────────────────────────────
 
     private fun written(request: String, studio: StudioDevice, wish: StudioWish.Written) {
-        if (!studio.modelReady()) { host.reply(request, StudioWords.noModel(wish)); return }
+        // With „Gehirn: Claude“ the same model path writes in the cloud: then the cloud brain is named, in the answer
+        // and in the document, never the model on the device.
+        val cloud = studio.cloudBrain()
+        if (!studio.modelReady()) { host.reply(request, StudioWords.noModel(wish, cloud)); return }
         val prompt = StudioCompose.prompt(wish)
         if (prompt.toByteArray(Charsets.UTF_8).size > studio.promptBudgetBytes()) {
-            host.reply(request, StudioWords.impossible("Das Thema ist für das Sprachmodell auf dem Gerät zu lang."))
+            host.reply(request, StudioWords.impossible(StudioWords.topicTooLong(cloud)))
             return
         }
         val session = host.sessionId
-        host.reply(request, StudioWords.writing(wish))
-        host.activity("DOKUMENT · ${wish.template.label} · Sprachmodell schreibt")
+        host.reply(request, StudioWords.writing(wish, cloud))
+        host.activity("DOKUMENT · ${wish.template.label} · ${if (cloud) "Cloud-Gehirn" else "Sprachmodell"} schreibt")
         studio.write(request, prompt) { writing ->
             if (host.sessionId != session || writing.end == StudioWriting.End.SESSION_CHANGED) return@write
             if (writing.end == StudioWriting.End.STOPPED) { host.say(StudioWords.STOPPED); return@write }
             writing.failure?.let { host.say(StudioWords.modelFailed(it)); return@write }
             val markup = StudioCompose.accept(writing.text, writing.complete)
-            val made = markup?.let { StudioCompose.written(wish, it, today(), writing.complete) }
+            val made = markup?.let { StudioCompose.written(wish, it, today(), writing.complete, cloud) }
             if (made == null) { host.say(StudioWords.TOO_LITTLE); return@write }
             compose(request, studio, StudioComposed.Made(made), show = false) { composition, slides ->
-                StudioWords.writtenMade(wish, composition, slides, writing.complete)
+                StudioWords.writtenMade(wish, composition, slides, writing.complete, cloud)
             }
         }
     }

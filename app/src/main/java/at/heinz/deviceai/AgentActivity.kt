@@ -13670,6 +13670,8 @@ class AgentActivity : Activity() {
         override fun adopt(result: at.heinz.deviceai.cognitive.OwnerDeliverable) = ownerWorkTools.adoptDeliverable(result)
         override fun modelReady(): Boolean = work.modelReady()
         override fun promptBudgetBytes(): Int = work.promptBudgetBytes()
+        // The desk's model path goes to the cloud brain when it is chosen; the studio names it then.
+        override fun cloudBrain(): Boolean = work.cloudBrain()
 
         override fun write(request: String, prompt: String, done: (at.heinz.deviceai.documents.studio.StudioWriting) -> Unit) =
             OwnerDocumentDeskAdapter().runJob(request, { job ->

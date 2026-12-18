@@ -292,11 +292,14 @@ internal object StudioCompose {
         return result.takeIf { it.count(Char::isLetter) >= 120 }
     }
 
-    /** The accepted [markup] about [wish]'s topic as a document; null when the markup holds no block. */
-    fun written(wish: StudioWish.Written, markup: String, date: LocalDate, complete: Boolean): StudioComposition? {
+    /**
+     * The accepted [markup] about [wish]'s topic as a document; null when the markup holds no block. [cloud]: the
+     * owner's cloud brain wrote it, and the subtitle says so.
+     */
+    fun written(wish: StudioWish.Written, markup: String, date: LocalDate, complete: Boolean, cloud: Boolean = false): StudioComposition? {
         val title = wish.title ?: StudioWishes.title(wish.topic) ?: return null
         val made = StudioBridge.ofMarkup(title, date, markup, wish.template) ?: return null
-        val subtitle = "Entwurf, geschrieben vom Sprachmodell auf dem Gerät · vor der Verwendung prüfen" +
+        val subtitle = "Entwurf, geschrieben ${StudioWords.author(cloud)} · vor der Verwendung prüfen" +
             if (complete) "" else " · endet vorzeitig, weil die Länge begrenzt ist"
         val document = made.copy(subtitle = subtitle, blocks = shape(made.blocks, wish.template))
         return StudioComposition(document, made.blocks, listOfNotNull(outlineDirective(title, made.blocks)), null)

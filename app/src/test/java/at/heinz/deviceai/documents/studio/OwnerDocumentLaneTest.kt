@@ -10,6 +10,7 @@ import at.heinz.deviceai.cognitive.WebToolRequest
 import at.heinz.deviceai.lanes.OwnerAreaHost
 import at.heinz.deviceai.lanes.OwnerAreaLanes
 import at.heinz.deviceai.lanes.OwnerAreaRegistry
+import at.heinz.deviceai.localmodel.ClaudeBrainFailure
 import at.heinz.deviceai.localmodel.LocalModelThermalGuard
 import at.heinz.deviceai.ui.Command03HoloDeck
 import at.heinz.deviceai.ui.Command03HoloScript
@@ -57,6 +58,10 @@ class OwnerDocumentLaneTest {
         val speaking = mutableListOf<() -> Unit>()
         override fun afterSpeech(action: () -> Unit) { if (voice) speaking += action else action() }
         fun spoken() { val waiting = speaking.toList(); speaking.clear(); waiting.forEach { it() } }
+
+        /** The owner chose the cloud brain under „Gehirn“: the same model path writes in the cloud. */
+        var cloud = false
+        override fun cloudBrain(): Boolean = cloud
     }
 
     private class FakeHost(private val studio: StudioDevice?) : OwnerAreaHost {
@@ -420,6 +425,46 @@ class OwnerDocumentLaneTest {
         assertTrue(html.contains("Entwurf, geschrieben vom Sprachmodell auf dem Gerät"))
         assertFalse(html.contains("Gern, hier ist"))
         assertEquals("Geschichte der Eisenbahn", studio.adopted.single().title)
+    }
+
+    @Test fun withTheCloudBrainTheDraftNamesItAndNeverTheModelOnTheDevice() {
+        val studio = FakeStudio()
+        studio.cloud = true
+        val host = FakeHost(studio)
+        lane(host).handle("Mach mir einen Bericht über die Geschichte der Eisenbahn")
+        assertEquals("Ich schreibe einen Bericht über „die Geschichte der Eisenbahn“ mit dem Cloud-Gehirn – das dauert bis zu " +
+            "zwei Minuten. Mit „Stopp“ brichst du ab.", host.replies.single())
+        assertTrue(host.log.contains("DOKUMENT · Bericht · Cloud-Gehirn schreibt"))
+        studio.writing!!(StudioWriting(modelText, null, true, StudioWriting.End.FINISHED))
+        assertEquals("Der Bericht „Geschichte der Eisenbahn“ ist fertig – ein Entwurf vom Cloud-Gehirn, bitte vor der Verwendung " +
+            "prüfen. Die Gliederung steht auf der Tafel. $printHint", text(studio.shown.single()))
+        val html = studio.jobs.single().html
+        assertTrue(html.contains("Entwurf, geschrieben vom Cloud-Gehirn · vor der Verwendung prüfen"))
+        assertFalse(html.contains("auf dem Gerät"))
+        // „Speichere das als Word“ takes the same note along.
+        assertEquals("Entwurf, geschrieben vom Cloud-Gehirn · vor der Verwendung prüfen", studio.adopted.single().note)
+        // A failure of the cloud brain is told with its sentence, not with its code.
+        val failing = FakeStudio()
+        failing.cloud = true
+        val offline = FakeHost(failing)
+        lane(offline).handle("Mach mir einen Bericht über Vulkane")
+        failing.writing!!(StudioWriting("", ClaudeBrainFailure.OFFLINE, false, StudioWriting.End.FINISHED))
+        assertEquals(ClaudeBrainFailure.ownerMessage(ClaudeBrainFailure.OFFLINE) + " Es wurde kein Dokument erstellt.", offline.said.single())
+        assertFalse(offline.said.single().contains("CLAUDE_"))
+        // Not ready, or a topic too long for it: the cloud brain is named there as well.
+        val off = FakeStudio()
+        off.cloud = true
+        off.ready = false
+        val idle = FakeHost(off)
+        lane(idle).handle("Mach mir einen Bericht über Vulkane")
+        assertEquals("Für einen Bericht über „Vulkane“ brauche ich das Cloud-Gehirn, und es ist gerade nicht bereit. Diagramme " +
+            "und Tabellen aus deinen Zahlen gehen auch ohne Modell.", idle.replies.single())
+        val small = FakeStudio()
+        small.cloud = true
+        small.budget = 10
+        val tight = FakeHost(small)
+        lane(tight).handle("Mach mir einen Bericht über Vulkane")
+        assertEquals("Das kann ich so nicht setzen: Das Thema ist für das Cloud-Gehirn zu lang.", tight.replies.single())
     }
 
     @Test fun aStoppedFailedEmptyOrMovedWritingMakesNoDocument() {

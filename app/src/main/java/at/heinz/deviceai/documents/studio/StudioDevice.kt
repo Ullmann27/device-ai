@@ -8,7 +8,7 @@ import at.heinz.deviceai.cognitive.OwnerDeliverable
  * Implemented once in AgentActivity; a test drives the lane with a fake and no Android.
  *
  * Threading: every method is called on the UI thread and calls its callbacks on the UI thread.
- * [afterSpeech] has a default (at once), so a fake does not need it.
+ * [afterSpeech] and [cloudBrain] have defaults (at once; the model on the device), so a fake needs neither.
  */
 internal interface StudioDevice {
     /**
@@ -53,6 +53,12 @@ internal interface StudioDevice {
      * change of conversation or when the app closes.
      */
     fun afterSpeech(action: () -> Unit) = action()
+
+    /**
+     * true when the owner's cloud brain answers instead of the model on the device (setting „Modelle → Gehirn“):
+     * [write] then goes to the cloud brain, and the studio must not call the text a draft of the model on the device.
+     */
+    fun cloudBrain(): Boolean = false
 }
 
 /** What the model wrote; [failure] is the runtime's reason (thermal, refused) or null. */
