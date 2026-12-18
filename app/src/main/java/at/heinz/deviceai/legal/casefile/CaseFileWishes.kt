@@ -256,5 +256,5 @@ internal object CaseFileWishes {
         "daraus", "davon", "dazu", "darin", "dort", "gelesenen", "gelesene", "geöffneten", "geoeffneten", "geöffnete",
         "offenen", "bisherigen", "sitzung", "hier", "meine", "meinen", "meiner", "unsere", "unseren", "unserer", "kannst",
         "könntest", "koenntest", "würdest", "wuerdest", "du", "ich", "möchte", "moechte", "will", "hätte", "haette", "gern",
-        "gerne", "und", "so", "wieder", "ganze", "ganzen", "zusammen")
+        "gerne", "und", "so", "wieder", "ganze", "ganzen", "zusammen", "nach")
 }

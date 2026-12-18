@@ -44,6 +44,7 @@ class CaseFileWishesTest {
         "Was steht in der Akte?",
         "Zeig mir die Widersprüche",
         "Gibt es Widersprüche in der Akte?",
+        "Such in der Akte nach Widersprüchen",
         "Welche Aussagen widersprechen sich?",
         "Stell die Aussagen der Parteien gegenüber",
         "Mach eine Zeitleiste",
@@ -69,6 +70,9 @@ class CaseFileWishesTest {
         assertEquals(CaseFileWish.Contradictions(explicit = false), parse("Zeig mir die Widersprüche"))
         assertEquals(CaseFileWish.Contradictions(explicit = false), parse("Gibt es Widersprüche?"))
         assertEquals(CaseFileWish.Contradictions(explicit = true), parse("Gibt es Widersprüche in der Akte?"))
+        // The sentence of the shared list of board 029 (AreaRecognizerOverlapTest): taken by no other area.
+        assertEquals(CaseFileWish.Contradictions(explicit = true), parse("Such in der Akte nach Widersprüchen"))
+        assertEquals(CaseFileWish.Contradictions(explicit = false), parse("Such nach Widersprüchen"))
         assertEquals(CaseFileWish.Contradictions(explicit = true), parse("Welche Aussagen widersprechen sich?"))
         assertEquals(CaseFileWish.Contradictions(explicit = true), parse("Wo widersprechen sich die Parteien?"))
         assertEquals(CaseFileWish.Contradictions(explicit = true), parse("Stell die Aussagen der Parteien gegenüber"))
@@ -128,7 +132,10 @@ class CaseFileWishesTest {
             // zuhause, fernseher
             "Schalte den Fernseher ein", "Mach das Licht im Wohnzimmer an", "Öffne YouTube am Fernseher",
             // auto, navigation
-            "Wie ist der Reifendruck?", "Navigiere nach Graz", "Wo steht mein Auto?",
+            "Wie ist der Reifendruck?", "Navigiere nach Graz", "Wo steht mein Auto?", "Bring mich nach Hause",
+            // mail, computer, suche im netz – „nach“ alone makes no sentence of this area
+            "Such in Gmail nach Rechnung", "Such im Internet nach Widersprüchen", "Such nach Widersprüchen im Netz",
+            "Such in der Akte bei JustizOnline nach Widersprüchen", "Such nach der Akte X",
             // medien
             "Spiel Akte X auf YouTube", "Zeig mir Akte X auf Netflix", "Spiel das Lied Widerspruch",
             // dokumente
