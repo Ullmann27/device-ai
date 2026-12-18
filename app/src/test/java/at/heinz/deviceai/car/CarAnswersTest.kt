@@ -143,8 +143,9 @@ class CarAnswersTest {
     @Test fun theVehicleNumberShortenedUnlessAskedForTheWhole() {
         val short = answer(CarWish.Vin(false))
         assertFalse(short.contains(fullVin))
-        assertTrue(short, parsed(short).text.startsWith("Die Fahrgestellnummer lautet gekürzt 1D4…3456. Die ganze Nummer nenne ich nur, " +
-            "wenn du ausdrücklich danach fragst."))
+        // „als direkte Antwort“: a later report after an explicit question gives the shortened number too (OwnerCarLane).
+        assertTrue(short, parsed(short).text.startsWith("Die Fahrgestellnummer lautet gekürzt 1D4…3456. Die ganze Nummer nenne ich nur " +
+            "als direkte Antwort, wenn du ausdrücklich danach fragst."))
         val whole = answer(CarWish.Vin(true))
         assertTrue(whole, parsed(whole).text.startsWith("Die Fahrgestellnummer lautet $fullVin."))
         assertTrue("the board shows it too", whole.lines().single { it.startsWith("[[TAFEL") }.contains(fullVin))
