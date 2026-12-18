@@ -4,6 +4,8 @@ import android.content.Context
 import android.graphics.Color
 import android.graphics.Canvas
 import android.net.Uri
+import android.webkit.PermissionRequest
+import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
@@ -37,12 +39,22 @@ internal class ContinuumCommand03OriginalStage(
     private val onPresentationLost: () -> Unit = {},
     private val canFocusComposer: () -> Boolean = { true },
     /** Holo-Deck: the cinema screen's place in CSS pixels (left, top, width, height), null when it is closed. */
-    private val onHoloScreen: (IntArray?) -> Unit = {}
+    private val onHoloScreen: (IntArray?) -> Unit = {},
+    /**
+     * Navigation – Bild: the local map channel. The page asks this origin's [MAP_PATH] for the live map; the channel
+     * alone decides (drive with a map, owner's internet mode) and fetches only its fixed tile host. The WebView itself
+     * stays without network ([WebSettings.setBlockNetworkLoads]). Null: no map, the page keeps the drawn road.
+     */
+    private val mapTiles: at.heinz.deviceai.navigation.bild.MapTileChannel? = null,
+    /** Navigation – Bild: whether the page may open the rear camera now (drive asked for it, permission, foreground). */
+    private val cameraAllowed: () -> Boolean = { false }
 ) : WebView(context) {
     companion object {
         const val LOCAL_HOST = "appassets.androidplatform.net"
         const val ASSET_PATH = "/assets/continuum-command03/"
         const val INDEX = "https://" + LOCAL_HOST + ASSET_PATH + "index.android.html"
+        /** The live map's questions (holo-map.js), answered natively by [mapTiles]; never the network of the WebView. */
+        const val MAP_PATH = "/map/v1/"
         private val SAFE_PATH = Regex("[A-Za-z0-9_./-]{1,200}")
         private val FRAME_PROBE_COMMANDS = setOf("start", "read", "stop")
         /** The tail of a running answer the page shows as its draft row (native-bridge.js keeps the same bound). */
@@ -62,6 +74,10 @@ internal class ContinuumCommand03OriginalStage(
             "text/plain", "UTF-8", 403, "Forbidden", emptyMap(),
             ByteArrayInputStream(ByteArray(0))
         )
+        private fun reason(status: Int): String = when (status) {
+            200 -> "OK"; 204 -> "No Content"; 403 -> "Forbidden"; 404 -> "Not Found"
+            429 -> "Too Many Requests"; else -> "Bad Gateway"
+        }
         private fun local(uri: Uri): Boolean =
             uri.scheme == "https" && uri.host == LOCAL_HOST &&
                 uri.path?.startsWith(ASSET_PATH) == true
@@ -532,6 +548,14 @@ internal class ContinuumCommand03OriginalStage(
 
             override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse {
                 val uri = request.url
+                if (uri.scheme == "https" && uri.host == LOCAL_HOST && uri.port == -1 && uri.userInfo == null &&
+                    uri.path?.startsWith(MAP_PATH) == true) {
+                    val channel = mapTiles
+                    if (channel == null || disposed || request.method != "GET") return denied()
+                    val answer = channel.serve(uri.path)
+                    return WebResourceResponse(answer.mime, null, answer.status, reason(answer.status),
+                        mapOf("Cache-Control" to "no-store"), ByteArrayInputStream(answer.body))
+                }
                 if (!local(uri)) return denied()
                 val relative = uri.path.orEmpty().removePrefix(ASSET_PATH)
                 if (!SAFE_PATH.matches(relative) || relative.split('/').any { it == "." || it == ".." })
@@ -590,6 +614,28 @@ internal class ContinuumCommand03OriginalStage(
                 }
             }
 
+        }
+        // Only the rear camera for the drive's camera view, only for this local page and only while Android allows it
+        // (the drive asked for it, the owner's camera permission, the app in front). Everything else is refused, and
+        // the stage keeps showing no dialogs of its own.
+        webChromeClient = object : WebChromeClient() {
+            override fun onPermissionRequest(request: PermissionRequest) {
+                val camera = PermissionRequest.RESOURCE_VIDEO_CAPTURE
+                val origin = request.origin
+                if (!disposed && origin?.scheme == "https" && origin.host == LOCAL_HOST && origin.port == -1 &&
+                    request.resources.toSet() == setOf(camera) && cameraAllowed()) request.grant(arrayOf(camera))
+                else request.deny()
+            }
+            override fun onJsAlert(view: WebView, url: String?, message: String?, result: android.webkit.JsResult): Boolean {
+                result.cancel(); return true
+            }
+            override fun onJsConfirm(view: WebView, url: String?, message: String?, result: android.webkit.JsResult): Boolean {
+                result.cancel(); return true
+            }
+            override fun onJsPrompt(view: WebView, url: String?, message: String?, defaultValue: String?,
+                                    result: android.webkit.JsPromptResult): Boolean {
+                result.cancel(); return true
+            }
         }
         loadUrl(INDEX)
     }
