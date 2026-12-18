@@ -70,6 +70,16 @@ class HomeCommandParserTest {
             "schalte auf " + "x".repeat(41)).forEach { assertNull(it, order(it)) }
     }
 
+    @Test fun theDrivesViewWordsAreNoStation() {
+        // The navigation's camera view and map ("Wechsel auf die Kameraansicht") are no television station.
+        listOf("Wechsel auf die Kameraansicht", "Wechsle zur Kamera-Ansicht", "Auf die Karte", "Und auf die Karte",
+            "Schalte auf Kamera um", "Schalt bitte auf die Kamera um", "Geh auf die Kartenansicht", "Schalte auf Karte um",
+            "Schalte um auf die Kamera", "auf das Kamerabild").forEach { assertNull(it, order(it)) }
+        // Station names stay candidates.
+        assertEquals(switch(HomeCommand.ChannelName("arte")), order("Schalte auf Arte"))
+        assertEquals(followUp(HomeCommand.ChannelName("kabel 1")), order("und auf Kabel eins"))
+    }
+
     @Test fun volumeAndSoundAreFollowUpsUnlessTheTelevisionIsNamed() {
         assertEquals(followUp(HomeCommand.VolumeUp), order("lauter"))
         assertEquals(followUp(HomeCommand.VolumeUp), order("Mach bitte etwas lauter"))

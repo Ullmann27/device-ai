@@ -10,6 +10,7 @@ import at.heinz.deviceai.cognitive.ResearchMode
 import at.heinz.deviceai.cognitive.WebToolRequest
 import at.heinz.deviceai.lanes.OwnerAreaHost
 import at.heinz.deviceai.lanes.OwnerAreaLanes
+import at.heinz.deviceai.lanes.PermissionAnswer
 import at.heinz.deviceai.media.hub.MediaLaunch
 import at.heinz.deviceai.understanding.OwnerIntentLane
 import org.json.JSONArray
@@ -114,6 +115,13 @@ class OwnerWorldLaneTest {
             if (permissionGranted) granted += permissions
             answeringPermission = true
             try { done(permissionGranted) } finally { answeringPermission = false }
+        }
+        /** Android shows another permission question (of another lane) right now; a new one is not asked. */
+        var otherQuestionOpen = false
+        override fun askPermissions(permissions: Array<String>, done: (PermissionAnswer) -> Unit) {
+            if (!otherQuestionOpen) return super.askPermissions(permissions, done)
+            permissionsAsked += permissions.toList()
+            done(PermissionAnswer.BUSY)
         }
         override fun hasPermission(permission: String) = permission in granted
     }
@@ -374,6 +382,20 @@ class OwnerWorldLaneTest {
         val spoken = host.said.last()
         assertTrue(spoken, spoken.startsWith("Rund um den Kartenpunkt von Linz: Im Umkreis von 500 m finde ich 2 Geschäfte: Laden Eins (Hauptplatz 1, "))
         assertEquals("Linz", host.stage.getValue(WorldStage.GLOBE_KEY).getJSONArray("pins").getJSONObject(0).getString("label"))
+    }
+
+    @Test fun `a location question while Android asks another one is no refusal and still asks for a place`() {
+        val lane = lane()
+        host.otherQuestionOpen = true
+        assertTrue(lane.handle("Welche Geschäfte gibt es in der Umgebung?"))
+        assertEquals(listOf(listOf(OwnerWorldLane.COARSE_LOCATION)), host.permissionsAsked)
+        assertEquals(0, position.asked)
+        val spoken = host.said.single()
+        assertTrue(spoken, spoken.startsWith("Android fragt gerade schon nach einer anderen Freigabe"))
+        assertFalse(spoken, spoken.contains("Ohne Freigabe"))
+        assertTrue(spoken, spoken.contains("Wo soll ich suchen?"))
+        assertTrue(lane.awaitingAnswer())
+        assertTrue(host.webCalls.isEmpty())
     }
 
     @Test fun `a new sentence instead of a place drops the question and keeps its own route`() {

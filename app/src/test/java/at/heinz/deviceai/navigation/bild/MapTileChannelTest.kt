@@ -68,6 +68,38 @@ class MapTileChannelTest {
         assertEquals(403, rig.channel.serve("/map/v1/tiles/$version/14/8895/5757.pbf").status)
     }
 
+    @Test fun aSwitchOfTheInternetModeEndsTheYesForTheDrive() {
+        var mode = InternetAccessMode.ASK
+        var switches = 0L
+        val asked = mutableListOf<String>()
+        val channel = MapTileChannel(mode = { mode }, fetch = { asked += it; MapUpstream(200, tileBytes) }, now = { 1_000L },
+            modeRevision = { switches })
+        channel.navigation(true)
+        channel.grantForDrive(switches)
+        assertEquals(MapAccess.ON, channel.access())
+        // "Fragen" → "Aus": off at once.
+        mode = InternetAccessMode.OFF; switches++
+        assertEquals(MapAccess.INTERNET_OFF, channel.access())
+        // Back on "Fragen": the old yes is gone – also when the drive's display hands it over again.
+        mode = InternetAccessMode.ASK; switches++
+        assertEquals(MapAccess.ASK, channel.access())
+        channel.grantForDrive(0L)
+        assertEquals(MapAccess.ASK, channel.access())
+        assertEquals(403, channel.serve(tile).status)
+        assertTrue(asked.isEmpty())
+        // A new yes, given in this mode, opens it again.
+        channel.grantForDrive(switches)
+        assertEquals(MapAccess.ON, channel.access())
+        assertEquals(200, channel.serve(tile).status)
+        // "Immer" in between ends it as well; a yes without its number (an older display) never counts.
+        mode = InternetAccessMode.ALWAYS_ON; switches++
+        assertEquals(MapAccess.ON, channel.access())
+        mode = InternetAccessMode.ASK; switches++
+        assertEquals(MapAccess.ASK, channel.access())
+        channel.grantForDrive(-1L)
+        assertEquals(MapAccess.ASK, channel.access())
+    }
+
     @Test fun statusIsAnsweredLocallyWithTheAttribution() {
         val rig = Rig()
         rig.channel.navigation(true)

@@ -8,6 +8,7 @@ import at.heinz.deviceai.cognitive.WebToolRequest
 import at.heinz.deviceai.lanes.OwnerAreaHost
 import at.heinz.deviceai.lanes.OwnerAreaLanes
 import at.heinz.deviceai.lanes.OwnerAreaRegistry
+import at.heinz.deviceai.lanes.PermissionAnswer
 import at.heinz.deviceai.understanding.OwnerIntentLane
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -113,6 +114,15 @@ internal class CarFakeHost : OwnerAreaHost {
         val dialog = openDialog ?: error("kein Dialog offen")
         openDialog = null
         dialog(granted)
+    }
+
+    /** Android shows another permission question (of another lane) right now; a new one is not asked. */
+    var otherQuestionOpen = false
+
+    override fun askPermissions(permissions: Array<String>, done: (PermissionAnswer) -> Unit) {
+        if (!otherQuestionOpen) return super.askPermissions(permissions, done)
+        asked += permissions.toList()
+        done(PermissionAnswer.BUSY)
     }
 
     override fun hasPermission(permission: String): Boolean = permission in granted
@@ -227,6 +237,23 @@ class OwnerCarLaneTest {
         assertTrue(host.replies.isEmpty())
         assertEquals(0, port.radioAsked)
         assertTrue(port.opened.isEmpty())
+    }
+
+    @Test fun aPermissionQuestionWhileAndroidAsksAnotherOneIsNoRefusal() {
+        port.needed = listOf(AndroidObdTransport.CONNECT_PERMISSION)
+        host.otherQuestionOpen = true
+        lane.handle("Lies die Fehler vom Auto aus")
+        val reply = host.replies.single()
+        assertNotEquals(CarAnswers.PERMISSION_DENIED, reply)
+        assertTrue(reply, reply.startsWith("Android fragt gerade schon nach einer anderen Freigabe"))
+        assertFalse(reply, reply.contains("Ohne die Erlaubnis"))
+        assertEquals("nothing of Bluetooth is touched while the question waits", 0, port.radioAsked)
+        assertTrue(port.opened.isEmpty())
+
+        // Once the other question is answered, the same sentence asks and reads as before.
+        host.otherQuestionOpen = false
+        lane.handle("Lies die Fehler vom Auto aus")
+        assertEquals(listOf(obd), port.opened)
     }
 
     @Test fun aRefusedListOfPairedDevicesIsThePermission() {

@@ -4,6 +4,7 @@ import at.heinz.deviceai.briefing.ContinuumNextSteps
 import at.heinz.deviceai.cognitive.OwnerAppLookupIntent
 import at.heinz.deviceai.lanes.OwnerAreaHost
 import at.heinz.deviceai.lanes.OwnerAreaLane
+import at.heinz.deviceai.lanes.PermissionAnswer
 import at.heinz.deviceai.understanding.OwnerIntentLane
 import java.util.concurrent.CancellationException
 import java.util.concurrent.atomic.AtomicBoolean
@@ -107,10 +108,15 @@ internal class OwnerCarLane(
         }
         val turn = host.ownerTurn
         val session = host.sessionId
-        host.requestPermissions(missing.toTypedArray()) { granted ->
+        host.askPermissions(missing.toTypedArray()) { answer ->
             // A later sentence of the owner (or another conversation) replaces this request.
-            if (host.ownerTurn != turn || host.sessionId != session) return@requestPermissions
-            if (granted) choose(request, wish) else host.reply(request, CarAnswers.PERMISSION_DENIED)
+            if (host.ownerTurn != turn || host.sessionId != session) return@askPermissions
+            when (answer) {
+                PermissionAnswer.GRANTED -> choose(request, wish)
+                // Android shows another question of the app right now: this one was not asked, nothing was refused.
+                PermissionAnswer.BUSY -> host.reply(request, CarAnswers.PERMISSION_BUSY)
+                PermissionAnswer.REFUSED -> host.reply(request, CarAnswers.PERMISSION_DENIED)
+            }
         }
     }
 

@@ -79,6 +79,20 @@ internal interface OwnerAreaHost {
                    completed: (ApprovedWebResearchSession?) -> Unit)
 
     /**
+     * [confirmWeb] for a question whose yes holds longer than the one request: [scope] is the sentence that says how
+     * long and for what (dialog and chat show it instead of the app's "Gilt nur für diese Anfrage …"). Null keeps
+     * that sentence. The default (test hosts) asks like [confirmWeb].
+     */
+    fun confirmWebScoped(call: WebToolRequest, explanation: String?, scope: String?, notGranted: String?,
+                         completed: (ApprovedWebResearchSession?) -> Unit) = confirmWeb(call, explanation, notGranted, completed)
+
+    /**
+     * Counts the owner's switches of the internet mode (cognitive/InternetConsentPolicy.modeRevision): a yes that
+     * should hold until the next switch keeps the number it was given at. The default (test hosts) never switches.
+     */
+    fun internetModeRevision(): Long = 0L
+
+    /**
      * Runs [read] inside the approved [session] on the single work lane, through the app's ToolGate. [read] gets a
      * `fetch(label, url)` that does one bounded GET, restricted to [allowedHosts] (lower case), without redirects; it
      * may call it several times (place search, then the shops around it). [done] is always called on the UI thread,
@@ -150,6 +164,25 @@ internal interface OwnerAreaHost {
     /** Asks Android for runtime [permissions]; [done] gets true when all are granted. */
     fun requestPermissions(permissions: Array<String>, done: (Boolean) -> Unit)
 
+    /**
+     * [requestPermissions] that tells a refusal from a question Android never showed: Android asks one permission
+     * question at a time, and while one of the app's questions is still open another is not asked at all
+     * ([PermissionAnswer.BUSY]) – nobody refused anything, and the lane says so. The default (test hosts) knows no
+     * open question.
+     */
+    fun askPermissions(permissions: Array<String>, done: (PermissionAnswer) -> Unit) =
+        requestPermissions(permissions) { granted -> done(if (granted) PermissionAnswer.GRANTED else PermissionAnswer.REFUSED) }
+
     /** true when [permission] is granted right now. */
     fun hasPermission(permission: String): Boolean
+}
+
+/** Android's answer to a permission question of a lane ([OwnerAreaHost.askPermissions]). */
+internal enum class PermissionAnswer {
+    /** Every asked permission is granted. */
+    GRANTED,
+    /** The owner did not grant them (or Android dropped the question). */
+    REFUSED,
+    /** Another permission question of the app was still open, so this one was not asked: no refusal. */
+    BUSY
 }

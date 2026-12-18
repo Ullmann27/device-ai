@@ -96,6 +96,8 @@ internal sealed interface NavWish {
     data object Alternatives : NavWish
     /** "Wiederhole die Ansage" (only while guiding). */
     data object Repeat : NavWish
+    /** "Route neu berechnen" (only while guiding): the same wishes, from here. */
+    data object Recalculate : NavWish
     /** "Gibt es Staus?", "Verkehrsmeldungen". */
     data object Traffic : NavWish
     /**
@@ -160,23 +162,56 @@ internal object NavWishes {
      * The camera view of a drive, read on the folded sentence ([WorldText.fold]: lower case, umlauts spelt out, every
      * other character a single space). Whole sentences only: a camera somewhere else ("Zeig mir die Kamera am
      * Stephansplatz"), the phone's camera app ("Öffne die Kamera"), a photo or a camera at home never match, and a bare
-     * "Kamera" or "Zeig mir die Kamera" is no order to switch.
+     * "Kamera" or "Zeig mir die Kamera" is no order to switch. Everyday fill words ("Mach mal die Kamera an", "Kamera
+     * bitte an", "Kamera wieder aus") and the words of a switch ("Schalte auf Kamera um", "Navigiere zur Kameraansicht",
+     * "Bring mich zur Karte") are part of it (cross-check of 18.12.2026).
      */
     private const val CAMERA = "kamera(?: ?(?:ansicht|bild|sicht|modus))?"
     private const val CAMERA_VIEW = "kamera ?(?:ansicht|bild|sicht|modus)"
-    private val cameraOn = Regex("^(?:$CAMERA_VIEW(?: (?:an|ein|einschalten|anschalten|anmachen|aktivieren|zeigen|starten))?|" +
-        "kamera (?:an|ein|einschalten|anschalten|anmachen|aktivieren)|" +
-        "(?:schalte|schalt|mach|mache) (?:die |das |den )?$CAMERA (?:an|ein)|" +
-        "(?:zeig|zeige) (?:mir )?(?:die |das |den )?$CAMERA_VIEW|" +
+    private const val MAP = "(?:karte|kartenansicht|karten ansicht|live ?karte)"
+    /** Fill words between the words of an order: "Mach mal die Kamera an", "Kamera bitte wieder aus". */
+    private const val FILL = "(?: (?:bitte|mal|jetzt|wieder|doch|gleich|sofort))*"
+    private const val ARTICLE = "(?:die |das |den )?"
+    /** The verbs of a switch to the other view; "navigiere/bring mich zur …" too – a view is never a destination. */
+    private const val GO = "(?:wechsle|wechsel|schalte|schalt|geh|gehe|navigiere|navigier|bring mich|bringe mich|" +
+        "fuehr mich|fuehre mich)"
+    private const val SWITCH_ON = "(?:an|ein|einschalten|anschalten|anmachen|aktivieren)"
+    private val cameraOn = Regex("^(?:$ARTICLE$CAMERA_VIEW$FILL(?: (?:an|ein|einschalten|anschalten|anmachen|aktivieren|zeigen|starten))?|" +
+        "${ARTICLE}kamera$FILL $SWITCH_ON|" +
+        "(?:schalte|schalt|mach|mache)$FILL $ARTICLE$CAMERA$FILL (?:an|ein)|" +
+        "(?:zeig|zeige)(?: mir)?$FILL $ARTICLE$CAMERA_VIEW|" +
         "(?:zeig|zeige) (?:mir )?die (?:strasse|fahrbahn) (?:mit der|durch die|im|in der) $CAMERA|" +
-        "$CAMERA (?:statt|anstatt|anstelle) (?:der )?karte|" +
-        "(?:(?:wechsle|wechsel|schalte|schalt|geh|gehe) )?(?:zur|zum|auf die|auf den|in die|in den) $CAMERA_VIEW)(?: bitte)?$")
-    private val cameraOff = Regex("^(?:$CAMERA (?:aus|ausschalten|abschalten|ausmachen|deaktivieren|beenden|weg)|" +
-        "(?:schalte|schalt|mach|mache) (?:die |das |den )?$CAMERA (?:aus|ab)|" +
-        "karte (?:statt|anstatt|anstelle) (?:der |dem |des )?$CAMERA|" +
-        "(?:(?:wechsle|wechsel|schalte|schalt|geh|gehe) )?(?:zurueck |wieder )?(?:zur|auf die|in die) (?:karte|kartenansicht)|" +
-        "(?:zeig|zeige) (?:mir )?wieder die karte)(?: bitte)?$")
+        "$ARTICLE$CAMERA (?:statt|anstatt|anstelle) (?:der )?$MAP|" +
+        "(?:$GO )?(?:zur|zum|auf die|auf den|in die|in den) $CAMERA_VIEW|" +
+        "(?:schalte|schalt|wechsle|wechsel|geh|gehe)$FILL (?:auf|zur|zum|zu) $ARTICLE$CAMERA um|" +
+        "(?:schalte|schalt) um auf $ARTICLE$CAMERA|" +
+        "${ARTICLE}kamera bitte)(?: bitte)?$")
+    private val cameraOff = Regex("^(?:$ARTICLE$CAMERA$FILL (?:aus|ausschalten|abschalten|ausmachen|deaktivieren|beenden|weg|zu)|" +
+        "(?:schalte|schalt|mach|mache)$FILL $ARTICLE$CAMERA$FILL (?:aus|ab|zu)|" +
+        "$ARTICLE$MAP (?:statt|anstatt|anstelle) (?:der |dem |des )?$CAMERA|" +
+        "(?:$GO )?(?:zurueck |wieder )?(?:zur|auf die|in die) $MAP|" +
+        "(?:zeig|zeige)(?: mir)?$FILL (?:wieder )?die $MAP|" +
+        "$ARTICLE$MAP bitte|" +
+        "(?:schalte|schalt|wechsle|wechsel|geh|gehe)$FILL (?:auf|zur|zu) $ARTICLE$MAP um|" +
+        "(?:schalte|schalt) um auf $ARTICLE$MAP)(?: bitte)?$")
+    /**
+     * A polite request is an order too, also with a question mark – as the case file takes "Kannst du mir bitte dieses
+     * Zitat prüfen?" and the route "Kannst du mich nach Linz bringen?": "du", the view and the verb of the switch, nothing
+     * else. "Kannst du die Kamera sehen?" or "Kann die Kamera die Spur erkennen?" stay questions.
+     */
+    private const val POLITE = "(?:kannst|koenntest|wuerdest) du"
+    private val politeOn = Regex("^(?:$POLITE$FILL $ARTICLE$CAMERA$FILL (?:einschalten|anschalten|anmachen|aktivieren)|" +
+        "$POLITE(?: mir)?$FILL $ARTICLE$CAMERA_VIEW$FILL (?:zeigen|einschalten|anschalten|anmachen|aktivieren))(?: bitte)?$")
+    private val politeOff = Regex("^(?:$POLITE$FILL $ARTICLE$CAMERA$FILL (?:ausschalten|abschalten|ausmachen|deaktivieren)|" +
+        "$POLITE(?: mir)?$FILL (?:wieder )?die $MAP zeigen)(?: bitte)?$")
+    /** "Kamera an, nicht die Karte": the negation names the other view; the order is the part in front of it. */
+    private val contrastMap = Regex("^(.+?) (?:und |sondern |aber )?(?:nicht|kein\\p{L}*) (?:die |der )?$MAP$")
+    private val contrastCamera = Regex("^(.+?) (?:und |sondern |aber )?(?:nicht|kein\\p{L}*) (?:die |das |den |der )?$CAMERA$")
     private val cameraNegated = Regex("\\b(?:nicht|nie|niemals|kein\\p{L}*)\\b")
+    /** "Route neu berechnen" (only while guiding): the same route wishes, from where the car is now. */
+    private val recalculate = Regex("(?iu)^(?:(?:berechne|berechnen|rechne)\\s+(?:die\\s+)?(?:route|strecke)\\s+" +
+        "(?:(?:bitte|jetzt|noch\\s*mal|nochmal)\\s+)*neu|(?:die\\s+)?(?:route|strecke)\\s+(?:bitte\\s+)?neu\\s+" +
+        "(?:berechnen|rechnen|planen))(?:\\s+bitte)?$")
 
     private val drive = Regex("(?iu)^(?:navigier(?:e)?(?:\\s+mich)?|bring(?:e)?\\s+mich|fahr(?:e)?\\s+mich|führ(?:e)?\\s+mich|" +
         "fuehr(?:e)?\\s+mich|lots(?:e)?\\s+mich|leite?\\s+mich|navigation|navi|route|zielführung|zielfuehrung|" +
@@ -234,7 +269,10 @@ internal object NavWishes {
         "wochenende", "feierabend", "urlaub", "geburtstag", "weihnachten", "ostern", "silvester", "morgen", "heute",
         "montag", "dienstag", "mittwoch", "donnerstag", "freitag", "samstag", "sonntag", "mittag", "abend",
         // Talk and other things that only sound like a destination ("Bring mich zum Lächeln", "Wie komme ich ins Internet?").
-        "laecheln", "einschlafen", "aufwachen", "internet", "wlan", "mond", "sonne", "mars", "weltall", "himmel")
+        "laecheln", "einschlafen", "aufwachen", "internet", "wlan", "mond", "sonne", "mars", "weltall", "himmel",
+        // The drive's two views: "Navigiere zur Kameraansicht", "Bring mich zur Karte" switch the view, never a route.
+        "karte", "kartenansicht", "karten ansicht", "live karte", "livekarte", "kameraansicht", "kamera ansicht",
+        "kamerabild", "kamera bild", "kamerasicht", "kamera sicht", "kameramodus", "kamera modus")
     private val blockedWords = setOf("datei", "pdf", "ordner", "akte", "akten", "dokument", "kapitel", "funktion", "klasse",
         "methode", "branch", "repository", "repo", "app", "apps", "youtube", "spotify", "netflix", "whatsapp", "instagram",
         "playlist", "song", "lied", "einstellungen", "startseite", "chat", "termin", "zeile", "absatz", "abschnitt", "seite")
@@ -259,6 +297,7 @@ internal object NavWishes {
         if (traffic.matches(text)) return NavWish.Traffic
         if (guiding) {
             camera(raw, text)?.let { return it }
+            if (recalculate.matches(text)) return NavWish.Recalculate
             if (remaining.matches(text)) return NavWish.Remaining
             if (alternatives.matches(text)) return NavWish.Alternatives
             if (repeat.matches(text)) return NavWish.Repeat
@@ -332,14 +371,31 @@ internal object NavWishes {
 
     private fun changeOnly(text: String): Boolean = !Regex("(?iu)\\s$PREP\\s").containsMatchIn(text)
 
-    /** The camera view on or off, or null. A question or a negation is never an order to switch. */
+    /**
+     * The camera view on or off, or null. A question is never an order to switch – except the polite request ("Kannst du
+     * die Kamera einschalten?"); a negation only when it names the other view ("Kamera an, nicht die Karte").
+     */
     private fun camera(raw: String, text: String): NavWish.Camera? {
-        if (raw.contains('?')) return null
         val folded = WorldText.fold(text)
+        if (raw.contains('?')) {
+            if (cameraNegated.containsMatchIn(folded)) return null
+            return when {
+                politeOn.matches(folded) -> NavWish.Camera(true)
+                politeOff.matches(folded) -> NavWish.Camera(false)
+                else -> null
+            }
+        }
+        contrastMap.matchEntire(folded)?.let { return if (order(it.groupValues[1]) == true) NavWish.Camera(true) else null }
+        contrastCamera.matchEntire(folded)?.let { return if (order(it.groupValues[1]) == false) NavWish.Camera(false) else null }
+        return order(folded)?.let { NavWish.Camera(it) }
+    }
+
+    /** true: the camera view on, false: off, null: no order to switch (a negation or another sentence). */
+    private fun order(folded: String): Boolean? {
         if (cameraNegated.containsMatchIn(folded)) return null
         return when {
-            cameraOn.matches(folded) -> NavWish.Camera(true)
-            cameraOff.matches(folded) -> NavWish.Camera(false)
+            cameraOn.matches(folded) || politeOn.matches(folded) -> true
+            cameraOff.matches(folded) || politeOff.matches(folded) -> false
             else -> null
         }
     }

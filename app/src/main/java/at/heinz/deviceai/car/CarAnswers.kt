@@ -19,6 +19,9 @@ internal object CarAnswers {
     const val RADIO_TROUBLE = "Bluetooth gibt mir gerade keine Auskunft über die gekoppelten Geräte; ich lese nichts aus."
     const val PERMISSION_DENIED = "Ohne die Erlaubnis „Geräte in der Nähe“ kann ich den OBD-Stecker nicht ansprechen. " +
         "Du kannst sie in den Einstellungen der App erteilen; bis dahin lese ich nichts aus."
+    /** Android shows one permission question at a time; another one of the app was still open, so this one was not asked. */
+    const val PERMISSION_BUSY = "Android fragt gerade schon nach einer anderen Freigabe; nach „Geräte in der Nähe“ habe " +
+        "ich deshalb noch nicht gefragt. Beantworte zuerst diese Frage und sag es dann noch einmal – ausgelesen habe ich nichts."
     val NO_ADAPTER = "Ich finde keinen gekoppelten OBD-Stecker. Kopple den Stecker einmal in den Bluetooth-Einstellungen " +
         "des Handys – ich suche und kopple nicht selbst. Ich erkenne ihn an Namen wie ${CarAdapterNames.EXAMPLES}."
     const val ALREADY_READING = "Ich lese das Auto gerade schon aus; die Antwort kommt gleich."
