@@ -294,6 +294,12 @@ class AreaRecognizerOverlapTest {
             "routinen" to "Routine alle 30 Minuten: prüfe den Akku",
             "stimme" to "Stopp",
             "stimme" to "Warte kurz",
+            "waechter" to "Erinnere mich morgen um 9 an den Anruf beim Installateur",
+            "waechter" to "Ich habe heute einen Beschluss vom Bezirksgericht bekommen",
+            "waechter" to "Welche Fristen laufen?",
+            "waechter" to "Was habe ich mir vorgenommen?",
+            "waechter" to "Ich muss bis Freitag noch die Unterlagen abgeben",
+            "waechter" to "Erinnere mich morgen, Anna anzurufen",
             // Border sentences between two areas (board 029, 046/047, 020, 085).
             "kontakt" to "Wo ist Anna?",
             "handy" to "Wo ist mein Handy?",

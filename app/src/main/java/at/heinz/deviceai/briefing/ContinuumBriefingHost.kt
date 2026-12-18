@@ -26,6 +26,12 @@ internal fun interface ContinuumOpenMessages {
     companion object { val NONE = ContinuumOpenMessages { null } }
 }
 
+/**
+ * Deadlines and plans of the owner's own list (area waechter, duewatch/DueBriefing): the spoken [sentence] („Fristen:
+ * …“) and the [lines] for the task card. Read on the device only; nothing of it goes to a model.
+ */
+internal data class ContinuumDueSummary(val sentence: String?, val lines: List<String>)
+
 /** App-private key/value storage for the owner's briefing settings. Fakes in host tests. */
 internal interface ContinuumBriefingStore {
     fun get(key: String): String?
@@ -168,6 +174,8 @@ internal interface ContinuumBriefingHost {
     /** Open next steps of the work journal („Quelle: Schritt“), newest first. */
     fun openWork(): List<String> = emptyList()
     fun openMessages(): ContinuumOpenMessages = ContinuumOpenMessages.NONE
+    /** Deadlines and plans due around [today]; null = none, or no list is wired. */
+    fun due(today: LocalDate): ContinuumDueSummary? = null
 
     fun contactsReadable(): Boolean
     /** Explains and asks for READ_CONTACTS (the send lane's path); [done] with the grant. */

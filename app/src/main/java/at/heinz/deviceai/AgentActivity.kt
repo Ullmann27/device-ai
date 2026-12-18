@@ -14353,7 +14353,11 @@ class AgentActivity : Activity() {
             ownerTalkAppointment?.let { (event, start, readAt) ->
                 OwnerContextSuggestions.appointment(event.title, start, now, java.time.ZoneId.systemDefault(), readAt)
             }
-        })
+        },
+            // Area waechter: a deadline or plan of the owner's own list, due in 0–3 days (DUE_SOON, level „Aktiv“ only).
+            at.heinz.deviceai.cognitive.OwnerSuggestionProvider { now ->
+                at.heinz.deviceai.duewatch.DueBriefing.greeting(applicationContext.filesDir, now, java.time.ZoneId.systemDefault())
+            })
     }
 
     private fun wireOwnerTalkToCloudBrain() {
@@ -14851,6 +14855,9 @@ class AgentActivity : Activity() {
 
         override fun openWork(): List<String> = openWork
         override fun openMessages(): at.heinz.deviceai.briefing.ContinuumOpenMessages = continuumOpenMessages
+        // Area waechter: the owner's own list, read on the device; the briefing's sentence and card lines only.
+        override fun due(today: java.time.LocalDate) = at.heinz.deviceai.duewatch.DueBriefing.summary(applicationContext.filesDir, today)
+            ?.let { at.heinz.deviceai.briefing.ContinuumDueSummary(it.first, it.second) }
 
         // This lane's own offers pass the owner's one initiative policy (level, a recent no, the caps).
         override fun allowDailyOffer(): Boolean = ownerInitiative.allows(at.heinz.deviceai.cognitive.OwnerSuggestionKind.BRIEFING)

@@ -79,7 +79,14 @@ internal object OwnerLaneCatalogue {
         Ability("mail_draft", "Einen Mail-Entwurf in Gmail anlegen oder auf die gezeigte Mail antworten",
             listOf("Schreib einen Entwurf an <Name>: <Text>"), "Entwurfsrecht bei Google; gesendet wird nichts", mapped = false),
         Ability("mail_send", "Den Entwurf über Gmail senden",
-            listOf("Schick die Mail ab"), "eigenes Senderecht bei Google und Bestätigung von Empfänger, Betreff und Text", mapped = false))
+            listOf("Schick die Mail ab"), "eigenes Senderecht bei Google und Bestätigung von Empfänger, Betreff und Text", mapped = false),
+        // Area waechter. Shorter than its specification: the catalogue carries no date of a day and stays under its bound.
+        Ability("due_watch", "Fristen nach österreichischem Recht berechnen (Zustellart, Feiertage, Hemmung) und eigene " +
+            "Vorhaben merken; auf Wunsch in den Kalender eintragen",
+            listOf("Berechne meine Frist", "Ich habe heute einen Beschluss vom Gericht bekommen", "Welche Fristen laufen?",
+                "Erinnere mich morgen an den Anruf beim Installateur"),
+            "nur auf dem Gerät nach festen Regeln, Rechtsstand Dezember 2026, keine Rechtsberatung; Fristen und Vorhaben " +
+                "gehen an kein Modell; Kalender nur nach Rückfrage", mapped = false))
 
     /** One line per ability for a prompt: what it is, how the owner says it, what guards it. */
     fun lines(): List<String> = abilities.map { ability ->
