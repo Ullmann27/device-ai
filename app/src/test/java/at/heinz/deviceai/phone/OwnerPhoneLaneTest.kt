@@ -55,7 +55,9 @@ class OwnerPhoneLaneTest {
         override fun say(text: String) { said += text }
         override fun activity(line: String) { activities += line }
         override fun idle() = true
-        override fun later(action: () -> Unit) = action()
+        /** false: the Activity is gone, so [later] runs nothing (as the Activity's own check does). */
+        var alive = true
+        override fun later(action: () -> Unit) { if (alive) action() }
         override fun afterMillis(millis: Long, action: () -> Unit) { timers += millis to action }
         override fun internetMode() = InternetAccessMode.OFF
         override fun confirmWeb(call: WebToolRequest, explanation: String?, notGranted: String?,
@@ -335,6 +337,16 @@ class OwnerPhoneLaneTest {
         phone.report!!(PhoneSmsOutcome.Unknown)
         assertEquals("Ob die SMS an 06601234567 gesendet wurde, hat Android nicht gemeldet. Schau bitte in der SMS-App nach.",
             host.said.last())
+    }
+
+    @Test fun aReportAfterTheScreenIsGoneReachesNoClosedScreen() {
+        full()
+        say("Schick eine SMS an 0660 1234567: Bin gleich da")
+        answer("Ja")
+        assertEquals(1, phone.sent.size)
+        host.alive = false
+        phone.report!!(PhoneSmsOutcome.Sent)
+        assertTrue(host.said.isEmpty())
     }
 
     @Test fun aLongSmsSaysIntoHowManyPartsItGoes() {

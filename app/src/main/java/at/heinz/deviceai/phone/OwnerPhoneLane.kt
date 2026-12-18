@@ -345,13 +345,16 @@ internal class OwnerPhoneLane(
         val to = who(question.target)
         host.activity("TELEFON · SMS an Android übergeben")
         host.reply(request, "Ich sende die SMS an $to.")
-        // The report comes whatever the owner does meanwhile: the message has left the app.
+        // The report comes whatever the owner does meanwhile: the message has left the app. It goes through [later], so
+        // a report that arrives after the Activity is gone is dropped instead of reaching a closed screen.
         device.sendSms(question.action.number, question.action.text) { outcome ->
-            host.say(when (outcome) {
-                PhoneSmsOutcome.Sent -> "Die SMS an $to ist gesendet."
-                is PhoneSmsOutcome.Failed -> "Die SMS an $to wurde nicht gesendet: ${outcome.reason}."
-                PhoneSmsOutcome.Unknown -> "Ob die SMS an $to gesendet wurde, hat Android nicht gemeldet. Schau bitte in der SMS-App nach."
-            })
+            host.later {
+                host.say(when (outcome) {
+                    PhoneSmsOutcome.Sent -> "Die SMS an $to ist gesendet."
+                    is PhoneSmsOutcome.Failed -> "Die SMS an $to wurde nicht gesendet: ${outcome.reason}."
+                    PhoneSmsOutcome.Unknown -> "Ob die SMS an $to gesendet wurde, hat Android nicht gemeldet. Schau bitte in der SMS-App nach."
+                })
+            }
         }
     }
 
