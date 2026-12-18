@@ -180,8 +180,13 @@ internal object DueWishes {
     private val NONCONTENTIOUS = rx("""\b(außerstreit\p{L}*|pflegschaft\p{L}*|verlassenschaft\p{L}*|obsorge\p{L}*)\b""")
     private val AUTHORITY = rx("""\b(bescheid|strafverfügung|straferkenntnis|behörde|bh|bezirkshauptmannschaft|magistrat|gemeinde|amt|""" +
         """landespolizeidirektion|polizei)\b""")
-    private val OUT_OF_SCOPE = rx("""\b(finanzamt|steuer\p{L}*|staatsanwaltschaft|strafsache|strafgericht|strafverfahren|vwgh|""" +
-        """verwaltungsgerichtshof|vfgh|verfassungsgerichtshof|revision an den)\b""")
+    // G3: tax matters (BAO), criminal matters (StPO), VwGH and VfGH – also as part of a longer word („Einkommensteuer-
+    // bescheid“, „Landesgericht für Strafsachen“). Administrative penal matters („Strafverfügung“, „Straferkenntnis“,
+    // „Verwaltungsstrafverfahren“) stay: they follow the AVG.
+    private val OUT_OF_SCOPE = rx("""\b(finanzamt\p{L}*|finanzämter\p{L}*|zollamt\p{L}*|bundesfinanzgericht\p{L}*|bfg|""" +
+        """abgabe(n|bescheid)\p{L}*|\p{L}*steuer\p{L}*|staatsanw\p{L}*|strafsachen?|strafgericht\p{L}*|strafverfahren\p{L}*|""" +
+        """strafantrag\p{L}*|strafprozess\p{L}*|strafverteidig\p{L}*|strafbezirksgericht\p{L}*|anklage\p{L}*|""" +
+        """vwgh|verwaltungsgerichtshof\p{L}*|vfgh|verfassungsgerichtshof\p{L}*|revision an den)\b""")
     // § 222 Abs 2 ZPO (NOR40124564): matters in which the summer and Christmas periods do not suspend the time limit; and
     // the proceedings in which § 222 ZPO does not apply at all: § 39 Abs 4 ASGG (NOR40124905, labour and social
     // matters), § 78 Abs 2 Z 3 EO (NOR40233593, execution), § 254 Abs 1 Z 4 IO (NOR40254170, insolvency).

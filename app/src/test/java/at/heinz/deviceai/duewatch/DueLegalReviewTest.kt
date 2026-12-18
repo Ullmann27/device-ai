@@ -147,4 +147,28 @@ class DueLegalReviewTest {
         assertTrue(spoken, spoken.contains("Arbeits- und Sozialgericht"))
         assertTrue(spoken, spoken.contains("Exekution") && spoken.contains("Insolvenz"))
     }
+
+    // --- The honest limits: tax, criminal matters, VwGH, VfGH ------------------------------------------------------
+
+    @Test fun taxAndCriminalMattersAreNotComputedWhateverTheWord() {
+        for (sentence in listOf(
+            "Ich habe einen Einkommensteuerbescheid persönlich übernommen, am Montag, Beschwerde ein Monat",
+            "Ein Bescheid des Finanzamts, Beschwerde ein Monat",
+            "Ein Beschluss vom Bundesfinanzgericht, Revision sechs Wochen",
+            "Eine Ladung vom Landesgericht für Strafsachen, Einspruch vierzehn Tage",
+            "Ein Brief von der Staatsanwältin, Einspruch vierzehn Tage",
+            "Ich habe einen Strafantrag bekommen, Einspruch vierzehn Tage",
+            "Ich habe eine Anklageschrift bekommen, Einspruch vierzehn Tage",
+            "Ein Bescheid über die Umsatzsteuer, Beschwerde ein Monat",
+            "Ein Bescheid vom Zollamt, Beschwerde ein Monat",
+        )) assertTrue(sentence, DueWishes.facts(sentence).outOfScope)
+        // Administrative penal matters stay: they follow the AVG (§ 24 VStG).
+        for (sentence in listOf("Eine Strafverfügung der Bezirkshauptmannschaft, Einspruch vierzehn Tage",
+                "Ein Straferkenntnis vom Magistrat, Beschwerde vier Wochen", "Ein Verwaltungsstrafverfahren, Einspruch vierzehn Tage")) {
+            assertFalse(sentence, DueWishes.facts(sentence).outOfScope)
+        }
+        assertTrue(say("Ich habe einen Einkommensteuerbescheid persönlich übernommen, am Montag, Beschwerde ein Monat"))
+        assertEquals(DueText.G3, host.replies.last())
+        assertTrue(book().isEmpty())
+    }
 }
