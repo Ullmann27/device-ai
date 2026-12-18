@@ -2342,6 +2342,7 @@ class AgentActivity : Activity() {
     }
 
     private fun pauseCommand03Media() {
+        command03Cinema?.pause()
         mainHandler.removeCallbacks(command03ComputerTick)
         command03ComputerProjection.suspend()
         command03SpeechProjection.clear()
@@ -2838,6 +2839,7 @@ class AgentActivity : Activity() {
 
     private fun closeCommand03HtmlStage() {
         pauseCommand03Media()
+        command03Cinema?.stageGone()
         command03ComputerProjection.bind(sessionId, null)
         command03HtmlHistoryRevision++
         command03HtmlSession = null
@@ -2960,7 +2962,8 @@ class AgentActivity : Activity() {
                 if (command03ComputerProjection.hidden(ack)) computerController?.stop()
             },
             onPresentationLost = { command03ComputerProjection.suspend() },
-            canFocusComposer = { foregroundLearningActive && !isFinishing && !isDestroyed })
+            canFocusComposer = { foregroundLearningActive && !isFinishing && !isDestroyed },
+            onHoloScreen = { values -> command03Cinema?.place(values) })
         command03MainStage = web
         command03Binding()
         web.tag = "continuum-command03-main-stage"
@@ -13108,6 +13111,13 @@ class AgentActivity : Activity() {
     /** Stage records of the area lanes ("figure", "rest", "worldPins", …), merged into every stage snapshot. */
     private val ownerAreaStage = java.util.concurrent.ConcurrentHashMap<String, org.json.JSONObject>()
     private var pendingOwnerAreaPermission: ((Boolean) -> Unit)? = null
+    /** Media area: YouTube's embedded player over the stage's cinema screen; made when a lane first asks for it. */
+    private var command03Cinema: at.heinz.deviceai.media.hub.AndroidCinemaSurface? = null
+    private fun command03Cinema(): at.heinz.deviceai.media.hub.AndroidCinemaSurface = command03Cinema
+        ?: at.heinz.deviceai.media.hub.AndroidCinemaSurface(this, { command03MainStage }) { view ->
+            if (command03Holo.video(view?.let { at.heinz.deviceai.ui.Command03HoloDeck.Video(it.headline, it.channel,
+                    it.state.name, it.note) })) scheduleCommand03HtmlState()
+        }.also { command03Cinema = it }
     internal val ownerAreaLanes by lazy {
         val host = OwnerAreaAdapter()
         at.heinz.deviceai.lanes.OwnerAreaLanes(at.heinz.deviceai.lanes.OwnerAreaRegistry.lanes(host),
@@ -13223,6 +13233,9 @@ class AgentActivity : Activity() {
             startActivity(intent); true
         } catch (_: android.content.ActivityNotFoundException) { false
         } catch (_: SecurityException) { false }
+
+        override fun cinema(): at.heinz.deviceai.media.hub.CinemaSurface? =
+            if (usesCommand03HtmlDesign() && command03MainStage != null && command03Holo.isOpen) command03Cinema() else null
 
         override fun requestPermissions(permissions: Array<String>, done: (Boolean) -> Unit) {
             if (permissions.isEmpty() || permissions.all(::hasPermission)) { done(true); return }

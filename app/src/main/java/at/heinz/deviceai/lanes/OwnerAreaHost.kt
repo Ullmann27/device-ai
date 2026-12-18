@@ -84,6 +84,12 @@ internal interface OwnerAreaHost {
     /** Starts an activity of Android or another app from the Activity. @return false when nothing can handle it. */
     fun launch(intent: Intent): Boolean
 
+    /**
+     * The stage's cinema screen (media area): YouTube's embedded player over the screen's place. Null when the app
+     * shows no stage with a cinema screen; a host without one need not implement it.
+     */
+    fun cinema(): at.heinz.deviceai.media.hub.CinemaSurface? = null
+
     /** Asks Android for runtime [permissions]; [done] gets true when all are granted. */
     fun requestPermissions(permissions: Array<String>, done: (Boolean) -> Unit)
 
