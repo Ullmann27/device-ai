@@ -556,6 +556,119 @@ OkHttp begrenzt die Größe einer WebSocket-Nachricht nicht selbst. Bühne (cont
    einem Fernseh-Befehl. Passt das?
 6. Koordinator: Vorschlag ToolRegistry `home_find_devices` (READ_ONLY) und `tv_control` (CONFIRM), siehe Bericht.
 
+### Gegenprüfung (18.12.2026)
+
+Unabhängig geprüft auf 5bc2071a: Diff e4ce6e93..5bc2071a und Code gelesen, Weg vom Satz bis zur Antwort verfolgt, eigene
+Läufe. Jeder behobene Mangel wurde zuerst mit einem Test am alten Stand rot belegt. Die Schnellläufe liefen mit dem
+Kotlin-Übersetzer aus dem Gradle-Zwischenspeicher, das Ergebnis unten mit `bauen.sh`. Neuer Stand **0b931fea**
+(Commits 0bfa31aa, e3e3b5f7, 0cac9664, 0b931fea, gepusht). Nur `smarthome/` und ein neuer Test, keine geteilte Datei.
+
+**Bestätigt:**
+
+- Der Weg stimmt: Satz → `OwnerAreaLanes` → `OwnerHomeLane` → `host.runJob` (eine Arbeitsspur, Fehler über
+  `runCatching`) → Antwort über `runOnUiThread`. Ist die Activity zu, fällt die Antwort weg.
+- Die Registry-Zeile ist da. `CHANGE_WIFI_MULTICAST_STATE` ist eine normale Berechtigung. Eine
+  Laufzeit-Berechtigung oder `<queries>` braucht es nicht.
+- Der Zertifikats-Pin gilt je Verbindung mit eigenem SSLContext, Hostname = Adresse, nie global.
+- Die Samsung-Nachrichten passen zu den Quellen: `ms.remote.control`, `ms.channel.connect`/`unauthorized`/`timeOut`
+  und REST über Port 8001.
+- Die JSON-Tiefengrenze greift an allen Lesestellen. `ACCESS_LOCAL_NETWORK` braucht es erst ab targetSdk 37; die App
+  hat 36.
+- Satz-Probe mit rund 200 Sätzen in 4 Zuständen (ohne Fernseher, Samsung, LG mit Senderliste, kurz nach einem Befehl):
+  - Fragen, Verneinungen, Zeitangaben, zwei Aufträge in einem Satz und Sätze der Nachbarn werden abgewiesen.
+  - Die Wege vor den Gebiets-Spuren in `sendCurrentInput` (Routinen, Briefing, Senden, Dokumente, Mission, Smalltalk,
+    Korrektur, Sprachsteuerung) nehmen keinen Fernseh-Satz.
+- Eigener Lauf vorher: `ERGEBNIS tests=119 failures=0 errors=0 skipped=0` · `gradle rc=0`. Die Ergebniszeile des
+  Erbauers stimmt.
+- **Nicht ganz gestimmt:** „Alle Befunde aus pruefung:zuhause behoben“.
+  - Befunde (1) bis (4) aus 051 sind behoben.
+  - Befund (5), die unvollständige Werkzeug-Liste, ist weder auf dieser Seite noch im Bericht nachgeführt. Die
+    Ergänzung steht unten.
+
+**Behoben, mittel:**
+
+1. **Zustimmung zur Kopplung nicht an Chat und Zug gebunden** (`OwnerHomeLane.kt`).
+   - Die offene Frage („Soll ich mich mit ihm koppeln?“) galt 5 Minuten, gleich in welchem Chat.
+   - Die App ruft `ownerAreaLanes.reset()` nirgends, auch nicht beim Chat-Wechsel. Manche Sätze nimmt
+     `sendCurrentInput` außerdem vor `ownerAreaLanes.serve`.
+   - Folge: Ein „Ja“ im neuen Chat oder nach einem fremden Satz koppelte den Fernseher, also eine Verbindung nach
+     außen ohne passende Zustimmung. Dazu nahm die Frage einer späteren Spur ihr „Ja“ weg, und verstehen (086) fragte
+     so lange nicht nach.
+   - Jetzt merkt sich die Frage `host.sessionId` und `host.ownerTurn` (im Setter von `question`). Sie gilt nur für den
+     nächsten Satz im selben Chat. Das gilt auch für jede spätere Frage der Spur, etwa `ChooseApp` der
+     Fernseher-Erweiterung.
+2. **VPN als WLAN genommen** (`AndroidHomeTransport.wlan()`).
+   - Ein VPN über dem WLAN meldet auch `TRANSPORT_WIFI`, weil Android die Transporte des darunterliegenden Netzes
+     anhängt (`Vpn.applyUnderlyingCapabilities`).
+   - Suche, Weckpaket und Fernseh-Verbindung konnten deshalb im Tunnel landen statt im Heimnetz.
+   - Jetzt zählt nur ein Netz mit WLAN und ohne VPN. Dafür gibt es keinen JVM-Test (Android-Klassen); die Änderung ist
+     gegen android.jar 36 übersetzt.
+3. **Große LG-Senderliste verworfen** (`AndroidHomeTransport`, `LgWebOsMessages`).
+   - Die WebSocket-Schicht verwarf jeden Text über 256 000 Zeichen. Der Leser nahm bis 1 000 000, diese Grenze wurde
+     also nie erreicht.
+   - LG schickt die ganze Liste in einer Nachricht, mit rund 70 Feldern je Sender. Schon eine Kabelliste ist größer,
+     echte erreichen Megabytes. Die LG-Anbindung von openHAB traf 4 316 809 Bytes auf webOS 8 und hob ihre Grenze auf
+     5 MB an (openHAB-Forum „LGWebOS Binding – Text message size still exceeds maximum size“ und Pull-Request
+     openhab-addons#16399, beide abgerufen am 18.12.2026).
+   - Folge: Sender nach Nummer oder Name gingen bei solchen Geräten nie, und der Besitzer hörte „Der Fernseher hat mir
+     keine Senderliste gegeben“.
+   - Jetzt gilt für beide 6 000 000 Zeichen. Alle wartenden Texte zusammen dürfen höchstens 12 000 000 Zeichen haben.
+
+**Behoben, gering (billig):**
+
+- Anrede mit Namen: „Continuum, schalte den Fernseher ein“ oder „Jarvis, …“ ging ans Modell. Jetzt entfernt die Spur
+  die Anrede mit `OwnerAppLookupIntent.stripAddress`, wie die anderen Erkenner.
+- „Schalte TV ein“ und „Mach TV aus“: „TV“ zählt jetzt auch nach dem Verb. „Schalte auf Servus TV“ bleibt ein
+  Sendername.
+- „Noch lauter“, „noch etwas leiser“ und „viel lauter“ gehen jetzt direkt nach einem Fernseh-Befehl.
+- Die Satz-Probe vorher und nachher zeigt: Nur diese Sätze ändern sich. Die reinen Erkenner der Integrations-Spuren
+  (Handy, Auto, Medien, Navigation, Weltblick, Figur, Dokumente, Akte) nehmen keinen davon.
+
+**Offen, gering:**
+
+- **OkHttp liest eine WebSocket-Nachricht ganz, bevor die Spur sie prüft** (der Erbauer hat das vermerkt).
+  - Ein feindliches Gerät, das der Besitzer gekoppelt hat oder gerade koppelt, kann mit einer riesigen Nachricht den
+    Speicher im Lese-Faden von OkHttp sprengen. Dann stürzt die App ab.
+  - Abhilfe wäre ein eigener WebSocket-Leser mit Byte-Grenze. Das ist nicht billig.
+- „Ton an“ sendet die Stumm-Taste als Umschalter; die Spur sagt das ehrlich. „Fernsehen aus“ erkennt sie nicht.
+- Die Kopplung (SharedPreferences und Keystore) lädt einmal je Start im Hauptthread. Das kann kurz ruckeln.
+- Samsung-Geräte ohne wss 8002 (vor 2016/17) bekommen „nimmt keine Verbindung an“. `tokenAuth` aus REST und
+  `pairingLost` sind ungenutzt.
+- Wechselt der Chat während der Kopplung, ist das erhaltene Token verloren; der Besitzer muss neu koppeln.
+- Die Zeitgrenze von 5 s für eine große LG-Liste ist nicht am Gerät geprüft.
+- Kundenversion: Der eigene X509TrustManager (Pin beim ersten Kontakt) kann bei der Play-Prüfung auffallen.
+
+**Werkzeug-Vorschlag (Befund 5 aus 051), Ergänzung an den Koordinator:**
+
+Kommen `home_find_devices` und `tv_control` in die `ToolRegistry`, müssen zusätzlich diese Stellen nachgezogen werden
+(Stand Integration e1815554):
+
+- `ui/JarvisActionScenesTest.kt:12-13`: Jedes Werkzeug braucht eine Szene in `JarvisActionScenes.toolKind`.
+- `ConsequentialActionApprovalTest.kt:13-24`: Beispielwert für das Pflicht-Argument `action`.
+- `devicetools/DeviceToolGateTest.kt:50` (43 Werkzeuge) und `:125` (30 Werkzeuge für das Gerätemodell): `surface`
+  festlegen, sonst steigt die Zahl für das Gerätemodell. Dazu gehört die Prompt-Größe (`LocalNativePromptByteBudgetTest`).
+
+**Tests:**
+
+- `HomeCounterCheckTest` mit 9 Tests: 4 zur Zustimmung, 3 zum Erkenner, 2 zur LG-Größe.
+- Am alten Stand: 7 von 8 rot. Der normale Weg „Ja im nächsten Satz“ bleibt wie gewollt grün. Der neunte Test
+  vergleicht die beiden Grenzen und ließ sich am alten Stand nicht übersetzen, weil die Grenze dort privat war.
+- Nachher: `bauen.sh /home/user/wt/a-zuhause meine-tests.txt` (15 Testquellen) auf 0b931fea:
+  `ERGEBNIS tests=128 failures=0 errors=0 skipped=0` · `gradle rc=0`.
+- Zusammenführung nur lesend geprüft:
+  - `git merge-tree` mit Integration e1815554, die die Fernseher-Erweiterung enthält: kein Konflikt.
+  - Schnelllauf im zusammengeführten Stand: alle 182 smarthome-Tests grün, dazu `AreaRecognizerOverlapTest` (dieselben
+    3 bekannten Überschneidungen, keine neue) und `OwnerAreaLanesTest`.
+
+**Nicht geprüft:** kein Gerät, kein echter Fernseher, kein VPN am Gerät. Die Bühne ist nicht berührt, deshalb gibt es
+weder check-visual-source noch ein eigenes Bild.
+
+**An den Koordinator:**
+
+- Bitte den Zweig zusammenführen: 4 Commits, nur `smarthome/`.
+- Allgemein: `ownerAreaLanes.reset()` wird beim Chat-Wechsel nicht gerufen. Das betrifft jede Spur, die ihre offene
+  Frage nicht selbst an den Chat bindet.
+
 ## Fernseher-Erweiterung (Apps, Filmsuche)
 
 Auftrag des Besitzers vom 18.12.2026 (sinngemäß): Die App verbindet sich mit dem Fernseher, kennt seine Apps und weiß,

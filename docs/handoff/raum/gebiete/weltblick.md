@@ -504,3 +504,114 @@ Entwurf https://github.com/Ullmann27/device-ai/pull/904 (Draft, Basis `claude/co
 6. Vorschlag für `ToolRegistry` (nicht eingetragen): `place_search`, `shops_nearby`, `camera_app_search`, je
    `Risk.CONFIRM`, `ToolSurface.LARGE_CONTEXT_MODEL`. Dazu `DeviceToolPolicy.kt:69` (`other`) und
    `DeviceToolGateTest.kt:50` (Anzahl um 3 erhöhen). Wortlaut im Entwurf #904.
+
+### Gegenpruefung
+
+Prüfer `pruefung-weltblick`, 18.12.2026. Stand vorher `8f73f967`, nachher **`79a79875`** (gepusht auf denselben Zweig,
+Entwurf #904). Commits: `0609c710` (Übernahme von `92edbfbd` aus der Integration), `506d0f45`, `e52a2409`, `79a79875`.
+Kein Merge, kein Force-Push, keine ToolRegistry, kein Manifest, keine Signatur. `git merge-tree` gegen
+`claude/continuum-apk-integration-20261218` (`134a47a5`): ohne Konflikt.
+
+**Angeschlossen – Kette selbst verfolgt:** Satz → `sendCurrentInput` → `ownerAreaLanes.serve` (offene Frage der Spur:
+Dienste, Ort, Kamera-Ja) bzw. `ownerAreaLanes.handle` → Zeile in `OwnerAreaRegistry` → `OwnerWorldLane` →
+`host.confirmWeb` → `host.webRead` (ToolGate auf der Arbeitsspur, nur GET zu den Rechnern der Dienste) → Ergebnis über
+`runOnUiThread` → `say` und `host.stage("worldPins")` → Schnappschuss → `native-bridge.js` (nur eigene Sitzung) →
+`holo-deck.js` (Erdkugel). Standort: `hasPermission`/`requestPermissions` → `LocationManager` am Main-Looper. YouTube
+erst nach einem Ja über `host.launch`; `<queries>` ist dafür nicht nötig (`startActivity` mit Paket, sonst Browser).
+**Urteil: teilweise.** Auf dem Zweig allein fehlt `ACCESS_COARSE_LOCATION` im Manifest. Android lehnt dann ohne Dialog
+ab, und die Spur fragt immer nach einem Ort. In der APK-Integration stehen FINE und COARSE (Manifest Z. 56–57). Dort
+ist die Kette vollständig, sobald diese Commits zusammengeführt sind; vorher gilt Mangel 1. Auf dem Gerät nicht geprüft.
+
+**Bericht des Erbauers – bestätigt:**
+
+- 161 Tests auf `8f73f967`, eigener Lauf: `ERGEBNIS tests=161 failures=0 errors=0 skipped=0`, `gradle rc=0`.
+- `native-bridge-behavior.test.mjs` 111/111 (jsdom aus dem Notizbereich), `check-visual-source.mjs` PASS.
+- Hologramm-Fehler: `holo-scene.js` `show()` nimmt nur die Drahtform (`kind: 'scene'`). Die Behebung stimmt, die
+  Kugel ist im Bild zu sehen.
+- Netz nur über `confirmWeb`/`webRead` und nur zu den Rechnern der Dienste. Ein Ergebnis wird nur bei unverändertem Zug
+  gesagt. Kontakte werden nur gelesen, nur mit schon erteilter Berechtigung. Nominatim bekommt nur Name und Ländercode,
+  Overpass eine auf etwa 100 m gerundete Position. Anfrage-Takt und Speicher arbeiten wie beschrieben.
+- Bilder (Chromium/swiftshader, Fold 834×1112 und Telefon 412×915, `full` und `light`), aufgenommen erst nach dem
+  Einschwingen und selbst angesehen: Linz; Paris, Wien und Lima mit Beschriftung; Quelle sichtbar. Eine fremde Sitzung
+  zeigt nichts. Die Bilder vor und nach der Behebung sind gleich.
+- `ACCESS_COARSE_LOCATION` fehlt auf dem Zweig – stimmt.
+
+**Eingeschränkt oder widerlegt:**
+
+- „Ohne Freigabe oder ohne Position fragt die Spur nach einem Ort“ stimmt. Der Weg mit einer frisch erteilten Freigabe
+  war aber kaputt (Mangel 1).
+- „Die Adressen der Dienste lassen sich umstellen“: Es gibt nur die Einstellungs-Schlüssel `place_endpoint` und
+  `shop_endpoint`. Keine Stelle (Sprache, Einstellungen) schreibt sie.
+- „In `rest` und `light` läuft die Kugel nicht weiter“ stimmt. In `balanced` und `full` lief sie aber ohne Ende
+  (Mangel 3).
+- `holo-deck.checks.mjs` habe ich bei Maschinenlast 5–6 laufen lassen. Alle 30 Funktionsprüfungen sind grün; nur die
+  Zeitgrenze p90 (67 ms) reißt. Nachher lag p90 bei 176 ms, der Stand des Erbauers unter gleicher Last bei 270 ms. Das
+  „PASS bei niedriger Last“ konnte ich nicht nachstellen.
+
+**Mängel.** Die Spur-Mängel habe ich zuerst mit neuen Tests am alten Code rot belegt: `ERGEBNIS tests=52 failures=3
+errors=0 skipped=0`, `gradle rc=1`; rot waren genau die drei neuen Tests. Danach behoben:
+
+1. **mittel – eine frisch erteilte Standort-Freigabe endete in „Ohne Freigabe habe ich die Kartendaten nicht
+   gefragt.“** (`506d0f45`)
+   - Ursache: Android liefert `onRequestPermissionsResult` vor `onResume`; `foregroundLearningActive` ist dann noch
+     false. Bei frischer letzter Position (bis 10 min alt, kommt sofort) fragte die Spur die Web-Freigabe noch in dieser
+     Antwort, und `confirmWebRequest` lehnte ab.
+   - Behebung: Die Antwort geht über `host.later` weiter, also nach `onResume`.
+   - Test: `a location permission just granted is used once the screen is back, not inside Android's answer`.
+2. **mittel – die Standortsuche blieb angemeldet** (`506d0f45`)
+   - Ursache: Kam keine Position und sagte der Besitzer inzwischen etwas anderes, kehrte der 20-s-Zeitgeber ohne
+     `stop()` zurück. Endete die Activity vorher, lief der Zeitgeber gar nicht (`afterMillis`). So blieb
+     `requestLocationUpdates` angemeldet (1 s; mit FINE auch GPS), bis zur nächsten Welt-Frage oder zum Prozessende.
+     Das kostet Wärme und Akku.
+   - Behebung: Der Zeitgeber stoppt jetzt immer, solange keine neuere Frage die Suche übernommen hat.
+     `AndroidWorldPosition` beendet eine Suche außerdem nach 30 s selbst (Handler am Main-Looper).
+   - Test: `a search for the position is stopped when the owner went on, and a newer search is left running`. Den
+     Handler selbst prüft kein Test, weil er Android braucht.
+3. **mittel – Wärme-Vertrag: ein stehendes Hologramm lief ohne Ende** (`e52a2409`)
+   - Ursache: `renderScene` gab dem Zeichner die Szene bei jedem Schnappschuss neu (Android schickt mindestens alle
+     5 s einen). Jedes `show()` weckt 14 s Bewegung. Weil die Kugel 5 min steht, entstand in `balanced` eine
+     Dauerschleife. Das gilt für jedes Hologramm und wurde erst mit „Hologramme wieder sichtbar“ wirksam.
+   - Behebung: Die Szene geht nur noch an den Zeichner, wenn sich Szene oder Schritte ändern. Der Merker sitzt am
+     `sceneHost`, damit bleiben die Zeilen unberührt, die die Integration geändert hat.
+   - Messung (Schnappschuss alle 3 s, 75 s, `probe().running`): Vorher lief der Zeichner in `full` und `balanced`
+     durchgehend. Nachher kommt er trotz weiterer Schnappschüsse zur Ruhe: ab 72 s in `full` und ab 66 s in `balanced`
+     (unter Bau-Last; ohne Last ab 45 bzw. 36 s). Die Bewegungszeit zählt in Bildern, darum dauert es länger als
+     14 s.
+   - Bridge 111/111, Quellsperre PASS, Bild unverändert.
+4. **gering – Handy-Funktionen und der Himmel galten als Orte** (`79a79875`)
+   - Ursache: „Wo finde ich das Update“, „Wo ist die Taschenlampe“, „Wo ist das Mikrofon“, „Wo ist der Download“ und
+     „Wo ist der Mond“ wurden zu Ortssuchen. Bei Internet „immer an“ gingen sie ohne Rückfrage an Nominatim.
+   - Behebung: Die Wörter sind ergänzt. Galerie, Sonne und Mond gelten allein nicht als Ort, in Namen schon („Neue
+     Galerie in Graz“, „Gasthof zur Sonne“, „Mondsee“).
+   - Test: `the phone's own functions and the sky are no places`.
+5. **gering – der Zweig wich von der Integration ab** (`0609c710`): `92edbfbd` übernommen (Android-Teile erst bei
+   Gebrauch). Damit ist die Spur dieselbe wie in der Integration und führt ohne Konflikt zusammen.
+
+**Erkenner:** Die Navigation lässt „Wo ist/liegt …“ ausdrücklich liegen. „Navigiere zur nächsten Tankstelle“
+(Navigation) und „Wo ist die nächste Tankstelle“ (Welt-Blick) sind getrennt. WORLDVIEW steht in `PROPOSED` zuletzt
+und gewinnt also nie gegen ein anderes Gebiet. Fragen werden nicht als Befehle genommen: Kamera, YouTube und
+Kartendienste fragen zuerst.
+
+**Absturzwege:** Keinen gefunden.
+- Fehler beim Lesen, auch ein `StackOverflowError` aus tief geschachteltem JSON, fängt der ToolGate ab
+  (`ExecutionException`).
+- Die Antwortgröße ist begrenzt (256 KB, 100 000 Zeichen); die Speicher sind begrenzt.
+- Zahlen werden ohne Locale-Abhängigkeit formatiert.
+- `runOnUiThread` und `afterMillis` prüfen `isFinishing`/`isDestroyed`.
+
+**Offen, nicht behoben (gering):**
+
+- Dienst-Adressen: Es gibt Schlüssel, aber nichts schreibt sie (siehe oben). Entweder streicht man den Satz oder baut
+  eine Einstellung.
+- Die Kontakte-Abfrage (`ContactsContract`, bis 50 Zeilen) läuft beim Erkennen auf dem UI-Thread, je Satz zweimal
+  (`accepts`, `handle`). Sie ist schnell, bei großem Adressbuch aber spürbar.
+- Navigation und Welt-Blick haben je einen eigenen Nominatim-Takt. Zusammen können es mehr als 1 Anfrage/s werden
+  (Offene Entscheidung 3).
+- „Wo bin ich“ nimmt kein Gebiet; der Satz geht ans Modell.
+
+**Ergebnis nachher** (Kopf `79a79875`, dieselben 8 Testklassen über `bauen.sh`):
+`ERGEBNIS tests=164 failures=0 errors=0 skipped=0`, `gradle rc=0`.
+
+**Nicht geprüft:** Gerät (Fold7), echter Standort und Berechtigungsdialog, echte Antworten von Nominatim und Overpass,
+Lint, ein Lauf auf dem zusammengeführten Integrationsbaum (nur `merge-tree`), die Zeitgrenzen der holo-deck-Prüfung
+bei niedriger Last.

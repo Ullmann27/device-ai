@@ -318,3 +318,73 @@ https://github.com/Ullmann27/device-ai/pull/908 (Basis `claude/continuum-apk-int
   - Vorschlag: eine eigene Art THINK_ALONG in `OwnerSuggestionKind`; heute läuft das Mitdenken unter RESUME_WORK.
   - Überschneidungen 1–3 abgrenzen oder bewusst in `KNOWN` lassen.
   - ToolRegistry: kein Eintrag nötig.
+
+### Gegenpruefung
+
+Unabhängige Gegenprüfung (nicht der Erbauer), 18.12. Vorher `ab74e9f2`, nachher `7a913a66` (drei kleine Commits,
+gepusht, kein Force-Push).
+
+**Weg am Gerät (im Code verfolgt):**
+- Rückfrage: Satz → `sendCurrentInput` (alle Spuren, `ownerAreaLanes.serve`) → `BootstrapBrain` →
+  `presentBootstrapDecision`, REPLY mit `allowNeuralRecall` → `runOwnerQuestion` → `addNonModelReply` (STARTKERN_INFO,
+  zählt `ownerReplyRevision` nicht hoch) auf dem Hauptfaden. Antwort im nächsten Zug: `serveOwnerClarity` →
+  `runContinuumDialogue` („… – gemeint: …“). Gesprochene Sätze laufen über denselben Weg.
+- Mitdenken: Moment auf dem Hauptfaden beim Zugbeginn; Journal und Auswahl auf dem Modell-Faden (höchstens 400 ms);
+  Zählen und Aktivitätszeile per `runOnUiThread`.
+- Keine Wirkung nach außen, kein Netz: Manifest, `<queries>`, Laufzeitrechte und ToolRegistry braucht es nicht, sie
+  sind unverändert. Es fehlt kein Glied.
+- Routen-Probe über 35 reine Weichen vor dem Modell (Wegwerf-Test, nicht eingecheckt): „Wie funktioniert ein Auto /
+  ein Computer / ein Handy / ein Smartphone / KI / künstliche Intelligenz?“, „Erklär mir KI“ und „Kannst du mir
+  erklären, wie ein Computer funktioniert?“ erreichen die Rückfrage. Typische Antworten („den Motor“, „das Äußere“,
+  „Beides“, „das erste“, „die Software“) erreichen `serveOwnerClarity` unberührt.
+- Grenzen: nur mit geladenem lokalem Modell. „Wie funktioniert das Internet?“ nie (BootstrapBrain, gemeldet).
+  „Wie funktionieren Autos?“ und „Wie arbeitet ein Rechner?“ nimmt bei Internet „immer an“ vorher die Web-Freigabe
+  (alter Weg, nicht von verstehen).
+
+**Bestätigt:**
+- Der Diff betrifft nur `understanding/` und `AgentActivity.kt` (8 Dateien). Entfernt sind nur die 9 ersetzten Zeilen
+  und die alte eigene FRAME-Fassung.
+- Zweig `ab74e9f2`, 13 Klassen: `ERGEBNIS tests=132 failures=0 errors=0 skipped=0`, gradle rc=0.
+- Integration `134a47a5` (verstehen dort schon gemergt, dazu stimme, Fernseher, coding u. a.):
+  `ERGEBNIS tests=136 failures=0 errors=0 skipped=0`, gradle rc=0. Bericht dort: 25 Erkenner, 3 Überschneidungen,
+  alle in `KNOWN`, keine neue. „Wo ist Anna?“ nimmt weltblick; 27 Sätze nimmt kein Erkenner.
+- Die Rückfrage ist an Chat und Besitzerzug gebunden. Befehle, Fragen und Sätze einer Gebietsspur zählen nie als
+  Antwort.
+
+**Mängel:**
+1. mittel, behoben (`fcc99ca9`): Das Mitdenken ging an das Cloud-Gehirn, wenn der Besitzer das Teilen des lokalen
+   Gedächtnisses erlaubt hatte; geprüft wurde nur `mayUseLocalOnlyMemory`. Seite und Bericht sagen „nie mit dem
+   Cloud-Gehirn“, und der Weg war ungeprüft. Jetzt gilt `claudeSelected != true`; Test
+   `neverRidesAlongWithTheCloudBrain`.
+2. gering, behoben (`7a913a66`): Eine pausierte Aufgabenkette nimmt nur 10 min lang und nur im eigenen Chat eine
+   Antwort an, bleibt danach aber im Feld. Mit `pausedTaskChain == null` fragte verstehen dann für den Rest der
+   Activity nie mehr zurück (nur noch Annahme), und das Mitdenken blieb aus. Jetzt `pausedTaskChainWaiting()` mit
+   demselben Fenster wie der Fortsetzungsweg; Test. `quiet()` und `continuationOpen()` haben dasselbe alte Muster
+   (fremd, nur gemeldet).
+3. gering, behoben (`076ff8c2`): Eine verneinte Auswahl wurde als Auswahl gelesen: „Nicht das erste“ ergab die erste
+   Seite; „Beides nicht“, „Nicht so grob“ und „Weder das erste noch das zweite“ ergaben den Überblick. Jetzt ist das
+   keine Antwort, und der Satz nimmt seinen normalen Weg. Eine genannte Seite behält den Wortlaut samt Verneinung.
+   Test `aNegatedPickIsNoPick`.
+4. gering, offen (Koordinator; `OwnerInitiative.kt` ist fremd): Das Mitdenken zählt `offered(RESUME_WORK)` schon,
+   wenn der Punkt im Prompt liegt, auch wenn das Modell ihn nie sagt. Auf „Aktiv“ verbraucht das die gemeinsame
+   Grenze von Begrüßung und Kontext (3 pro Stunde, 10 pro Tag); Begrüßungsangebot oder Termin-Hinweis können dann
+   ausfallen. Weil das Mitdenken nie `accepted` meldet, bietet die Begrüßung einen Journalpunkt nach zwei
+   Einblendungen nicht mehr an. Es fallen nur Vorschläge weg, es kommen keine dazu. Vorschlag zu Punkt (b): eine
+   eigene Art THINK_ALONG mit eigener Grenze, gezählt erst, wenn die Antwort den Punkt nennt.
+5. gering, Bericht: „Derselbe Punkt kommt nie zweimal“ gilt nur, solange die Activity lebt (Ledger im Speicher).
+   Über Neustarts begrenzt `OwnerInitiative`: 20 h Abstand, höchstens zweimal.
+6. gering, Bericht: „stimme nicht angeschlossen“ gilt für den Zweig, aber nicht mehr für die Integration
+   (`DialogConductor`, Merge `6905fe1d`). Punkt (a) ist dort jetzt machbar. Eine Kollision sehe ich nicht: stimme
+   fragt vor der Übergabe des Satzes, verstehen erst danach.
+7. gering, offen: Im Mitdenk-Zug wird das Arbeitsjournal zweimal gelesen (Entscheidungs-Digest und Mitdenken, je
+   höchstens 400 ms auf dem Modell-Faden).
+
+**Nachher:**
+- Zweig `7a913a66`, dieselben 13 Klassen: `ERGEBNIS tests=135 failures=0 errors=0 skipped=0`, gradle rc=0
+  (3 neue Tests).
+- Probe-Merge `7a913a66` in die Integration `134a47a5`, ohne Konflikt: `ERGEBNIS tests=139 failures=0 errors=0
+  skipped=0`, gradle rc=0. Danach verworfen.
+- Der Koordinator muss den Zweig neu in die Integration mergen; dort steckt noch `ab74e9f2`.
+
+**Nicht nachgeprüft:** die Gegenprobe mit 4 absichtlichen Fehlern. Nichts am Gerät: kein Modell, keine Stimme, kein
+Bild (keine Bühnen-Datei geändert). Wie das Modell auf „– gemeint: …“ und den Mitdenk-Block antwortet.

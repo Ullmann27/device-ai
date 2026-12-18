@@ -449,3 +449,87 @@ Kein ToolRegistry- oder DeviceToolPolicy-Eintrag. Keine neue Berechtigung im Hau
   - (c) ToolRegistry-Vorschlag: `phone_dial`, `phone_sms_draft`, `phone_call`, `phone_call_control`,
     `phone_call_log`, `phone_sms_read`, `phone_sms_send`. Risiko aus `PhoneAbility.confirmation.risk`;
     `phone_call_log` und `phone_sms_read` in die Inhaltsmenge der DeviceToolPolicy. Nur als Vorschlag.
+
+### Gegenpruefung
+
+Prüfer `pruefung-handy`, 18.12.2026. Stand vorher 7d985faa, nachher **28bcdc1c** (gepusht auf denselben Zweig, PR #900;
+Commits 5ef496d6, d0ccbe5d, 41692a6a, 28bcdc1c). Behebungen nur in `phone/` und den Telefon-Tests; keine geteilte Datei,
+keine ToolRegistry, keine Signatur.
+
+**Angeschlossen – Kette selbst verfolgt:** Satz → `sendCurrentInput` → `ownerAreaLanes.serve` (offene Frage der Spur)
+bzw. `ownerAreaLanes.handle` (nach Senden und Briefing, vor dem Computer-Weg) → Zeile in `OwnerAreaRegistry` →
+`OwnerPhoneLane` → `AndroidPhoneDevice` (`host.launch`, SmsManager, TelecomManager, Content-Provider) → Antwort über
+`reply`, `replyPrivate` oder `say`. Adressbuch, Anrufliste und SMS werden über `runJob` auf der Arbeitsspur gelesen,
+das Ergebnis kommt auf dem UI-Thread zurück; Intents, Laufzeitfrage und Sende-Empfänger laufen auf dem UI-Thread.
+Paket-Sichtbarkeit über `QUERY_ALL_PACKAGES`; READ_CONTACTS steht im Hauptmanifest, die fünf gefährlichen
+Berechtigungen nur im Overlay.
+
+**Bericht des Erbauers – bestätigt:**
+
+- 150 Tests grün auf 7d985faa (eigener Lauf, s. u.).
+- Registry-Zeile und Reihenfolge; „Ruf Anna an“ bleibt beim Briefing.
+- Frage vor jeder Wirkung nach außen; Kurz- und Mehrwertnummern bekommen nur Wähltastatur oder Entwurf.
+- Lese-Ergebnisse nur über `replyPrivate` (FOREIGN, nicht gespeichert, Gerätestimme, im Kontext nur die Anfrage mit
+  festem Etikett, `DeviceLocalOnlyText`). Kein Netz, keine ToolRegistry. NewApi von Hand: alles über API 26 abgesichert.
+- Schalter selbst geprüft (Gradle unter der Bau-Sperre):
+  - `-PcontinuumVollversion=yes` → rc=1, „continuumVollversion must be true or false.“
+  - zusammen mit `-PcontinuumNotificationAccess=true` → rc=1, „continuumVollversion already contains the notification
+    listener; set only one of the two switches.“
+  - `:app:processDebugMainManifest -PcontinuumVollversion=true` → das gemischte Manifest enthält CALL_PHONE,
+    ANSWER_PHONE_CALLS, READ_CALL_LOG, READ_SMS, SEND_SMS, READ_CONTACTS und den Listener; ohne Schalter keine der fünf
+    und keinen Listener, READ_CONTACTS bleibt.
+
+**Eingeschränkt:** Der Bericht war ehrlich, aber unvollständig. Seine Punkte „Erkenner vor der Weiche nicht getestet“
+und „Empfänger bleibt nach dem Schließen registriert“ sind jetzt geprüft bzw. behoben; Mangel 1 und 2 nannte er nicht.
+
+**Mängel** – jeder zuerst mit einem neuen Test am alten Spur-Code rot belegt (`ERGEBNIS tests=41 failures=3 errors=0
+skipped=0`, `gradle rc=1`, nur OwnerPhoneLaneTest und PhoneLaneRouteTest, genau die drei neuen Spur-Tests rot), dann
+behoben:
+
+1. **mittel – offene Frage nicht an den Zug gebunden** (5ef496d6). „Soll ich … anrufen / die SMS senden / den Anruf
+   annehmen?“ galt 120 s lang, auch wenn ein früherer Weg den nächsten Zug genommen hatte (Fähigkeiten, Routine,
+   eingehende Nachricht, Frage einer anderen Spur über `ownerOpenQuestions`). Ein späteres „Ja“, das etwas anderem
+   galt, hätte angerufen, gesendet oder abgenommen. Briefing, Mail, Dokumenten-Tisch und Meldungs-Dialog binden ihre
+   Frage an `ownerTurn`; jetzt auch die Telefon-Spur. Der Test-Host zählt den Zug beim Übernehmen wie die Activity.
+   Test `aTurnAnEarlierLaneTookEndsTheQuestionSoALaterYesDoesNothing` (mit der Kette Empfänger → Auswahl → Text → Ja).
+2. **gering – Empfänger-Antwort schluckte Aufträge** (d0ccbe5d). Auf „An wen soll die SMS gehen?“ wurden „Starte
+   YouTube“, „Fass das zusammen“ oder „Sag Hallo“ als Name gesucht („finde ich niemanden“); der Auftrag ging verloren.
+   Jetzt `OwnerSendIntentParser.addressesContinuum` wie in der Senden-Spur. Test `anOrderOrQuestionToContinuumIsNoRecipient`.
+3. **gering – SMS-Meldung nach dem Schließen** (41692a6a). Die 90 s Wartezeit lief über `host.afterMillis`, das nach dem
+   Schließen der Activity nichts mehr ausführt: der Empfänger am App-Kontext blieb bis zum Prozessende, `say` hätte
+   einen geschlossenen Bildschirm erreicht, `registerReceiver` stand außerhalb des try (Absturz auf dem UI-Thread
+   möglich). Jetzt räumt ein Handler am Main-Looper ab (bei früherer Meldung entfernt), die Meldung geht über
+   `host.later`, ohne Empfänger wird nichts gesendet und das ehrlich gesagt. Test
+   `aReportAfterTheScreenIsGoneReachesNoClosedScreen`.
+4. **Gegenbeispiele** (28bcdc1c), neuer `PhoneLaneRouteTest`: Stimme, Korrektur und Unterbrechung, Geräte-, Cloud- und
+   Internet-Befehle, Meldungs-Befehle, Vorlese-Angebot, Fähigkeiten, Rollen-Schutz, Chef-Status, Routinen,
+   Systemdiagnose, Gesprächston, Name, Gruß, Initiative, gemeinsame Arbeit, Smalltalk und Dokumenten-Tisch nehmen
+   keinen Telefon-Auftrag und keine Antwort der Spur. Der Bot-Adress-Umweg („Jarvis, leg auf“, „Ja, ruf an“, „Schreib
+   Anna eine SMS: …“) wählt nie einen Bot und gibt den Satz unverändert und ohne Zugzählung zurück (`routeBotInput` →
+   `sendCurrentInput(botRoutingChecked = true)`).
+
+**Offen, nicht behoben:**
+
+- gering (Besitzer): Vollversion, CALL_PHONE oder SEND_SMS abgelehnt → „Ausgeführt habe ich nichts.“ Ausweichen auf
+  Wähltastatur bzw. Entwurf wäre hilfreicher; das ändert Verhalten und braucht eine Entscheidung.
+- gering: Mehrwertnummern kennt `PhoneNumbers` nur für Österreich (Entscheidung 8).
+- Koordinator (geteilte Datei, nicht geändert):
+  - Scheitert die Bot-Suche in `routeBotInput`, kommt nur der Toast „Bot-Zuordnung unklar …“ und der Satz ist weg;
+    das betrifft jede Spur.
+  - `ownerAreaLanes.reset()` ruft die Activity nie auf. Die Telefon-Spur deckt den Sitzungswechsel selbst ab.
+  - `interceptIncomingMessages` und `quiet()` kennen Fragen der Gebiets-Spuren nicht. Für die Telefon-Spur deckt das
+    „?“-Fenster (120 s, gleicher Zug) das ab.
+- Die Bestätigungsfrage mit Name, Nummer und SMS-Text geht den normalen Antwortweg (gespeichert, Cloud-Stimme
+  möglich), wie in der Senden-Spur; privat sind nur die Lese-Ergebnisse.
+
+**Prüfläufe** (`bauen.sh /home/user/wt/a-handy <liste> 'at.heinz.deviceai.phone.*'
+'at.heinz.deviceai.lanes.OwnerAreaLanesTest' 'at.heinz.deviceai.notifications.NormalInstallManifestTest'
+'at.heinz.deviceai.sending.OwnerSendBoundaryTest'`; Liste = `meine-tests.txt`, dort jetzt auch `PhoneLaneRouteTest.kt`):
+
+    vorher 7d985faa:  ERGEBNIS tests=150 failures=0 errors=0 skipped=0   gradle rc=0
+    nachher 28bcdc1c: ERGEBNIS tests=157 failures=0 errors=0 skipped=0   gradle rc=0
+
+`check-visual-source.mjs` war nicht nötig (keine Bühnen- oder Web-Datei). **Nicht geprüft:** Gerät (`getMode()` beim
+Klingeln, `acceptRingingCall`/`endCall`, Erteilen der „hard restricted“ Berechtigungen ohne Store, Sendemeldung mit
+FLAG_IMMUTABLE, Dual-SIM, Anrufliste bei Samsung), Lint, assembleDebug/assembleRelease, Release-Manifest mit Schalter
+(nur gelesen). Die Zwischen-Commits wurden nicht einzeln gebaut, nur der Endstand.

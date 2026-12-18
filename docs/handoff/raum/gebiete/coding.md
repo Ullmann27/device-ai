@@ -270,3 +270,101 @@ Nichts davon ist eingebaut; ich habe keine dieser Dateien angefasst.
   Satz nennt.
 - *koordinator:* die Anschlussstellen 1 bis 7 oben; und ob das vorhandene Paket `codingagents/` in dieser Welle
   jemandem gehört (ich habe es nur gelesen).
+
+## Anschluss Welle 3
+
+Zweig `claude/continuum-anschluss-coding-20261218` (auf `e4ce6e93`), Commits `7279fb84`, `1078f981`, `06f454bd`,
+`a17f8a39`; Entwurf https://github.com/Ullmann27/device-ai/pull/913 (Basis `claude/continuum-apk-integration-20261218`).
+**Keine eigene Spur, keine Registry-Zeile:** Der vorhandene Coding-Weg (`interceptCodingAgents` in
+`sendCurrentInput`, vor den Gebiets-Spuren und vor dem M8-Router) nimmt die Sätze schon; der Anschluss liegt in
+diesem Weg.
+
+### Gebaut
+
+**Prüfbefunde (hoch und mittel) behoben**
+
+- Plan-Schleife (hoch): Ein Plan wird nur angestoßen, wenn ein sauberes Ende erreichbar ist
+  (`CodingPlanCodec.fits`/`minimumSteps`, höchstens 12 Schritte zu je 3 Dateien). Darüber gibt es keinen
+  Plan-Auftrag, sondern den Satz „Plan nicht erstellt: mehr Dateien, als ein Plan abdecken kann …“. Die Werkstatt
+  nimmt höchstens 36 genannte Dateien und sagt, wie viele außen vor bleiben.
+- Paketkennung mit `Locale.ROOT`, auch in den Tests.
+- Einrückungsbreite nur bei klarer Mehrheit (60 % der Stimmen), sonst „step width not clear“; „1 space“.
+- Pfadregel mindestens so streng wie die Leseregel des M8-Workers (`UNREADABLE`, Wort für Wort im Test
+  nachgebaut) und Regel 4 der Cloud-Agents (Pipeline-Dateien überall). Ein Pfadteil mit führendem Bindestrich wird
+  abgewiesen.
+- Plan-Güte: offene Punkte `VAGUE_ACTION`/`VAGUE_CHECK` (mindestens 3 Wörter, 10 Buchstaben oder Ziffern);
+  unsichtbare und zeilenbrechende Zeichen werden abgewiesen. Seite und Texte sagen „nach festen Regeln geprüft (Form,
+  Zuständigkeit, Abdeckung, Mindestinhalt), nicht auf technische Richtigkeit“.
+- Anschluss 2: kein Anhängen an den Wortlaut mehr. Die Hinweise sind ein eigener, beschrifteter Abschnitt nach den
+  festen Regeln in `CodingAgentPrompt.outcomeDescription` (`WORKSHOP_HEADER`), jeder Teil ganz oder gar nicht,
+  zusammen höchstens 2 000 Zeichen. Sie werden mit dem Lauf gespeichert (`CodingAgentRun.workshopBrief`/`workshopSummary`)
+  und gehen zusätzlich durch den Redaktor.
+- Seite: kein Querüberlauf bei langen Pfaden und Wörtern; bleibt bei unvollständigem Zustand heil.
+
+**Anschluss an den vorhandenen Coding-Agenten**
+
+- Ablauf: Auftrag → GitHub lesen (Standardzweig, Kopf, Dateiliste dieses Commits, höchstens 12 Dateianfänge, nie
+  eine geschützte Datei) → Werkstatt (`coding/CodingWorkshop.kt`: genannte Dateien finden, Sprach-Experten und
+  Pakete, Stil messen) → Plan mit dem Modell auf dem Gerät über den vorhandenen `BoundedAgentOrchestrator`
+  (höchstens 3 Runden, 4 Minuten) → Frage mit „Werkstatt: …“ → „Ja“ → Lauf bei Anthropic mit dem eigenen Abschnitt.
+  Bis zum „Ja“ geht nichts an Anthropic.
+- Abschnitt in dieser Reihenfolge: Arbeitsaufteilung, geschützte genannte Dateien, gemessener Stil als Anweisung,
+  Plan (nur ohne offenen Punkt), Regeln der Experten, Prüfbefehle.
+- Planung nur mit dem Modell auf dem Gerät und nur bei freier Assistenz-Spur. Sonst steht in der Frage ein Satz
+  zum Grund: Claude als Gehirn gewählt, kein Modell geladen, Modell beschäftigt, Zeitgrenze erreicht oder kein
+  Fenster. „Stopp“ oder „Vorbereitung abbrechen“ lässt den Auftrag verfallen; nichts startet.
+- Coding-Agent-Fenster: „Werkstatt ansehen“ zeigt `continuum-coding/index.html` in einer abgesicherten WebView.
+- Erkenner: „Programmiere …“/„Entwickle …“ im vorhandenen `CodingAgentOrderParser`, aber nur, wenn das Objekt
+  Software ist oder eine Programmiersprache genannt wird. Nicht genommen: Fragen, Verneinungen, Geräte und deren
+  Programme, „Jarvis, programmiere …“ (bleibt M8-Weg) und Sätze der Nachbargebiete.
+- Geteilte Datei: nur `AgentActivity.kt`, fünf kleine Stellen: `planner = ::runCodingPlan`, `runCodingPlan` und
+  `activeCodingPlan`, Abbruch in `cancelLocalRequest` und `onDestroy`, `conversationLaneOccupied`.
+
+### Getestet
+
+    /home/user/continuum-raum/docs/handoff/raum/bauen.sh /home/user/wt/a-coding /home/user/wt/a-coding/meine-tests.txt \
+      'at.heinz.deviceai.coding.*' 'at.heinz.deviceai.codingagents.*' 'at.heinz.deviceai.ContinuumWorkerChatRouterTest' \
+      'at.heinz.deviceai.lanes.OwnerAreaLanesTest' 'at.heinz.deviceai.sending.OwnerSendBoundaryTest' \
+      'at.heinz.deviceai.localmodel.ClaudeBrainPolicyTest' 'at.heinz.deviceai.notifications.NormalInstallManifestTest' \
+      'at.heinz.deviceai.cognitive.OwnerContinuumIdentityTest' 'at.heinz.deviceai.cognitive.OwnerLanguageStyleTest' \
+      'at.heinz.deviceai.cognitive.LocalPromptSizeAndStabilityTest'
+
+Ergebnis des letzten Laufs (Stand `a17f8a39`), wörtlich:
+
+    ERGEBNIS tests=266 failures=0 errors=0 skipped=0
+    gradle rc=0
+
+20 Testklassen, alle mit frischem Zeitstempel. Neu sind `CodingWorkshopTest` (16), `CodingAgentWorkshopFlowTest` (6:
+ganzer Weg mit geskriptetem GitHub, Modell und Anthropic; Stopp; Zeitgrenze; ohne Fenster; ausgefallene
+Werkstatt; ohne Werkstatt wie bisher) und `CodingAgentProgramOrderTest` (6, mit Gegenbeispielen aller
+Nachbargebiete). `HttpCodingAgentGitHubTest` prüft jetzt auch Dateiliste und Dateianfang. Zwei Läufe davor waren
+rot (3 Testfehler, dann ein Übersetzungsfehler wegen fehlender Hilfsdateien in der Liste); beides ist behoben.
+Seite: mit Playwright/Chromium bei 300, 320, 412 und 884 px gerendert, drei erfundene Zustände; Bilder angesehen;
+kein Seitenfehler, kein Querüberlauf.
+
+### Nicht geprüft
+
+- Nichts auf dem Gerät: weder die Seite in der WebView noch die Planung mit dem echten Modell auf dem Gerät. Ob ein
+  Modell das Plan-Format einhält, ist offen.
+- Kein echter Aufruf von GitHub (Dateiliste, Dateiinhalt) und kein echter Lauf bei Anthropic mit dem Abschnitt.
+- Die übrigen Testklassen der App liefen nicht.
+- Nicht gebaut: Übergabe der Pakete an den M8-Worker (die M8-Prüfkette ist nur markiert), GitLab, Schutz vor
+  Dateinamen mit Satzinhalt (Befund „gering“; der Abschnitt ist als Material beschriftet), Navigationspunkt auf der
+  Bühne.
+- Der Text von Entwurf #913 endet auf GitHub mit „_Generated by [Claude Code](https://claude.ai/code)_“. Gesendet
+  habe ich den Schluss aus BAUEN.md; er wurde auf dem Weg ersetzt, auch nach einem zweiten Versuch (PATCH).
+
+### Offene Entscheidungen
+
+1. GitHub-Lesen vor dem „Ja“: Mit dem gespeicherten Token liest die Werkstatt Dateiliste und bis zu 12
+   Dateianfänge schon vor der Frage, nur lesend und nie geschützte Dateien; der Zustimmungstext sagt das. Darf
+   das so bleiben, oder soll erst nach dem „Ja“ gelesen werden? Dann ginge die Werkstatt nicht mehr in die Frage ein.
+2. Die kurze Form „Programmiere …“: Ohne eingerichteten Coding-Agenten bekommt der Besitzer jetzt den ehrlichen Satz,
+   was fehlt (Schlüssel, Zustimmung, Repository), statt einer Chat-Antwort. Gewollt?
+3. Wer führt Pakete aus, die die M8-Kette prüfen könnte (ANDROID/NODE)? Heute: der Cloud-Lauf; markiert ist nur die
+   Kette.
+4. GitLab: gitlab.com oder eigene Instanz, welcher Token (offen wie zuvor).
+5. Was davon kommt in die Kundenversion?
+6. Bei Platzmangel geht der Stil vor dem Plan. Soll ein sauberer Plan Vorrang haben?
+7. Koordinator: Eintrag in `THIRD_PARTY_NOTICES.md` für die zwei Linguist-Muster (MIT). ToolRegistry: kein Eintrag
+   nötig, weil kein neues Werkzeug für das Modell.

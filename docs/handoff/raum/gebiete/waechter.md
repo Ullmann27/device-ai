@@ -1,0 +1,199 @@
+# Gebiet: Wächter – österreichische Fristen und eigene Vorhaben
+
+## Stand
+
+- Zweig `claude/continuum-waechter-20261218`, Arbeitsverzeichnis `/home/user/wt/waechter`.
+- Basis `e92a67f7` (APK-Integration), Kopf `29f93dac`.
+- Entwurf: https://github.com/Ullmann27/device-ai/pull/914 (Ziel `claude/continuum-apk-integration-20261218`).
+- Spezifikation: `/tmp/claude-0/s/940099583528/scratchpad/beste-idee-spec.md`.
+- Paket `at.heinz.deviceai.duewatch`, Spur `OwnerIntentLane.DUE_WATCH`.
+
+Grundsätze:
+- Empfohlen wird immer der früheste sichere Tag. Eine spätere Variante gibt es nur mit ausgesprochener Bedingung.
+- Fristlänge und Rechtsmittel kommen nur vom Besitzer.
+- Fristen und Vorhaben gehen an kein Modell.
+- „Keine Rechtsberatung“ steht im Tafeltitel und wird einmal je Gespräch gesagt.
+
+## Gebaut
+
+| Datei | Zweck |
+|---|---|
+| `duewatch/law/AustrianHolidays.kt` | Gesetzliche Feiertage (Feiertagsruhegesetz) mit RIS-Namen; Werktage; nächster offener Tag für Gericht und AVG |
+| `duewatch/law/AustrianDeadlines.kt` | Zustelltag, Rohende, Verschiebung, Hemmung als Alternative mit Bedingung, Vorfrist, Rechenweg (je Regel NOR und Paragraph im Kommentar) |
+| `duewatch/SpokenDates.kt` | Gesprochene Tage („ab Montag“, „am 1. Dezember“, „Jänner“), Uhrzeiten, Fristlängen |
+| `duewatch/DueWishes.kt` | Erkenner: Fristfall, Vorhaben, Liste, Rechenweg, Kalender, Pflege; harte Ablehnungen (Wissensfragen, fremde Gebiete) |
+| `duewatch/DueBook.kt`, `DueFileStore.kt` | Merkbuch JSON v1, atomar geschrieben; ein kaputtes Buch wird nie überschrieben; `replace` für neu gerechnete Fristen |
+| `duewatch/DueText.kt` | Alle Sätze und Bühnenanzeigen (D2 zahl, TAFEL Rechenweg, D3 zeitachse); jede Anzeige steht vor einem gesprochenen Satz |
+| `duewatch/DueCalendar.kt`, `AndroidDueCalendar.kt` | Entwurf für den Kalender-Editor (`ACTION_INSERT`), Marker; Rückprüfung nur mit vorhandenem READ_CALENDAR |
+| `duewatch/DueBriefing.kt` | Briefing-Satz und Kartenzeilen; Begrüßungshinweis DUE_SOON (nur Stufe „Aktiv“) |
+| `duewatch/OwnerDueLane.kt` | Die Spur: Rückfragen (Zustellart, Tag, Länge), Vorhaben, Liste, Rechenweg, Erledigt/Verschieben/Löschen, Kalender nur nach Ja |
+
+- Code: 3 406 Zeilen, Tests: 2 071 Zeilen.
+- Kein Wecker, kein Hintergrunddienst, kein Netz zur Laufzeit, keine neue Berechtigung.
+- Keine Manifest-, Gradle- oder Web-Datei geändert.
+- Wiederkehrende Erinnerungen (Koordinator-Entscheidung 2):
+  - Die Spur nimmt den Satz an und sagt ehrlich, dass sie wiederkehrende Erinnerungen nicht führt.
+  - Nur nach Ja öffnet sie den Kalender-Editor mit dem ersten Termin.
+- Jede Rückfrage wartet nur auf den unmittelbar nächsten Zug des Besitzers im selben Chat (`host.ownerTurn`):
+  - höchstens 2 Minuten, nach dem Öffnen des Kalenders 10 Minuten;
+  - nimmt ein anderer Weg den Zug (Modell, frühere Spur), ist die Frage vorbei; ein späteres „Ja“ öffnet keinen Kalender und löscht nichts;
+  - Anlass: derselbe Mangel bei Zuhause, Handy und Medien (Brett 093, 095, 097).
+
+## Getestet
+
+Befehl:
+
+    bauen.sh /home/user/wt/waechter meine-tests.txt <88 Klassen>
+
+Die 94 Testquellen und 88 Testklassen:
+- alle Tests unter `duewatch/`, `understanding/`, `lanes/` und `briefing/`;
+- `ClaudeAbilityCatalogueTest`;
+- alle Tests, die OwnerInitiative oder OwnerContextSuggestions nennen (darunter `OwnerTalkSituationTest` und `DialogueBenchmarkTest`);
+- alle Tests unter `smarthome/`, `car/`, `navigation/`, `media/hub/`, `phone/` und `worldview/`.
+
+Ergebnis:
+
+    ERGEBNIS tests=1116 failures=0 errors=0 skipped=0
+    gradle rc=0
+
+Neue Tests, 83:
+
+| Test | Zahl | Inhalt |
+|---|---|---|
+| AustrianHolidaysTest | 8 | |
+| AustrianDeadlinesTest | 9 | Prüfvektoren aus der Spezifikation, vor dem Einbau mit eigener Referenzrechnung nachgerechnet |
+| SpokenDatesTest | 9 | |
+| DueWishesTest | 8 | |
+| DueBookTest | 10 | |
+| DueTextTest | 11 | |
+| OwnerDueLaneTest | 25 | alle Fälle aus § 12.7 und mehr |
+| DueHoloReplayTest | 1 | |
+| ContinuumBriefingDueTest | 2 | |
+
+Gegenprobe: drei Regeln absichtlich falsch gesetzt, danach zurückgestellt. Ergebnis `ERGEBNIS tests=17 failures=5`, gradle rc=1.
+- Hemmung ohne „einschließlich“: V1 ergibt als Alternative 14.01. statt 15.01.; auch der Fall „elektronisch und Rekurs“ fällt.
+- Samstag bei § 26 ZustG ausgeschlossen: Z6 ergibt als Zustelltag 21.12. statt 19.12.
+- 24.12. bei Gericht verschoben: Bei V3 fehlt die AVG-Bedingung; die Invariante „Minimum“ ist verletzt (24.12. → 28.12.).
+
+Überschneidungen (`AreaRecognizerOverlapTest`):
+- Keine neue Überschneidung. Die sechs neuen Sätze nimmt nur waechter.
+- „Erinnere mich jeden Morgen um 7 Uhr ans Wassertrinken“ (gedacht routinen, vorher von keinem Erkenner genommen) geht jetzt an waechter. Das ist nur eine Zeile im Bericht, kein Fehler.
+
+Bühne im echten Browser (Chromium, Playwright):
+- Sieben echte Antworten der Spur aus `DueHoloReplayTest` → `app/build/holo-replay/waechter.json`: Frist, Rechenweg, Liste, Liste-lang, Behörde, Elektronisch, Vorbei.
+- Je Antwort ist geprüft:
+  - die Sprech-Positionen sind nie leer;
+  - vor der Stimme ist nichts sichtbar;
+  - jede Anzeige erscheint vor dem letzten Wort.
+- `tools/command03-native-qa/holo-deck.checks.mjs` mit dieser Wiedergabe:
+  - Für Fold und Telefon grün: alle Antworten im Gleichlauf, der Endzustand ändert nichts, kein Querscrollen, keine Seitenfehler. Ebenso der verlorene Lichtimpuls, der fremde Impuls und die Bewegungsregeln, soweit sie vor der D1–D4-Prüfung stehen.
+  - Abbruch in Zeile 279 bei `report.shown == ['D1','D2','D3','D4']` (gezeigt waren D2, D3, D4). Diese Prüfung erwartet die vier Anzeigen der Bühnen-Themen; meine Antworten nutzen D2/D3/TAFEL.
+  - Deshalb nicht erreicht: die Prüfung, ob das Stylesheet gelesen wurde, die Musterprüfung von `holo-deck.js` und die Zeitgrenzen (Bild nach dem Lichtimpuls). Laut Brett 098 reißt diese Maschine die Zeitgrenzen auch beim Basis-Stand.
+- Eigenes Skript `scratchpad/waechter-holo-look.mjs`: 14 Bilder (7 × Fold 834x1112, 7 × Telefon 412x915), alle Prüfungen grün.
+- Bilder: `/tmp/claude-0/s/940099583528/scratchpad/waechter-bilder/` (`holo-*.png` aus dem Prüfskript, `waechter-*-{fold,phone}.png`).
+- Was man auf den Bildern sieht:
+  - D2 „Letzter sicherer Tag 17 Tage, bis Mo 04.01.2027“.
+  - D3 Fristverlauf: 21.12. zugestellt, 28.12. Vorfrist, 04.01. letzter Tag, 18.01. nur mit Hemmung.
+  - TAFEL „So habe ich gerechnet · keine Rechtsberatung“ mit allen acht Zeilen samt Paragraphen.
+  - Bei „Vorbei“ zeigt D2 „vorbei, bis Di 15.12.2026“.
+- Befunde für die Bühne (kein Fehler der Spur, auf dem Gerät prüfen):
+  - Auf dem Telefon bricht die D3-Zeitachse nach zwei bis drei Punkten ab. Beim Fristergebnis fehlt dort „04.01. letzter Tag“; er steht aber in D2 und auf der Tafel.
+  - Auf dem Fold verteilt die Tafel die Zeilen zeilenweise auf zwei Spalten. Die Überschrift „Ergebnis“ steht dadurch rechts neben der Rechenzeile. In Zeilenrichtung ist das lesbar, spaltenweise nicht.
+  - Lange Titel werden auf dem Telefon gekürzt („LETZTER SICHERER T…“, „FRISTEN UND VORHA…“).
+  - Auf dem Fold-Bild sind die Punkte der Zeitachse blasser als der übrige Text.
+
+## Nicht geprüft (nur auf dem Gerät, Fold7)
+
+1. Samsung-Kalender: Der Editor zeigt Titel, Beschreibung und ganztägig am richtigen Tag, in Winter und Sommer. Bei falschem Tag den Beginn auf UTC-Mitternacht umstellen.
+2. Timed-Vorhaben: 15-Minuten-Termin zur richtigen Uhrzeit; die Kalender-Erinnerung kommt auch bei geschlossener App.
+3. READ_CALENDAR: Der Dialog erscheint; die Rückprüfung findet den Marker in der Beschreibung. Auch nach frisch erteilter Freigabe kommt die Antwort (die Freigabe kommt vor onResume zurück, vgl. Brett 100).
+4. Rückkehr aus dem Kalender: Die Frage „gespeichert“ besteht noch, auch nach Auf- und Zuklappen.
+5. Spracheingabe: „am achtzehnten Dezember“, „vierzehn Tage“, „Jänner“, „RSa“, „Rekurs“ und Ziffern.
+6. Bühne:
+   - Tafel mit 8 Zeilen innen und außen lesbar.
+   - In rest und light bewegt sich nichts.
+   - Keine messbare Wärme.
+   - Die Bühnen-Befunde oben (D3 auf dem Telefon, Tafel und blasse Zeitachse auf dem Fold, gekürzte Titel).
+7. Briefing: gesprochener Fristsatz und Kartenzeile; Begrüßungshinweis nur in „Aktiv“.
+8. Antwortzeit unter 300 ms (ohne Kalenderabfrage).
+
+## Quellen (RIS, geltende Fassungen, gelesen am 18.12.2026, Abfragen ohne persönliche Daten)
+
+| Regel | NOR |
+|---|---|
+| § 125 ZPO | NOR12020258 |
+| § 126 ZPO | NOR40138482 |
+| § 222 ZPO | NOR40124564 |
+| § 23 AußStrG | NOR40124990 |
+| § 32 AVG | NOR12063019 |
+| § 33 AVG | NOR40254631 |
+| § 89 GOG | NOR40243585 |
+| § 89a GOG | NOR40137949 |
+| § 89d GOG | NOR40137951 |
+| § 13 ZustG | NOR40096028 |
+| § 16 ZustG | NOR40096030 |
+| § 17 ZustG | NOR40096031 |
+| § 26 ZustG | NOR40096041 |
+| § 35 ZustG | NOR40211388 |
+| § 1 Feiertagsruhegesetz | NOR40213432 |
+
+Adresse jeweils `https://ogd.ris.bka.gv.at/Dokumente/Bundesnormen/<NOR>/<NOR>.html`.
+
+- Die abgerufenen Wortlaute liegen nur als Prüfhilfe in `/tmp/claude-0/s/940099583528/scratchpad/waechter-ris/` und
+  `/tmp/claude-0/s/940099583528/scratchpad/waechter-ris2/`, nicht im Repo.
+- § 13, § 16 ZustG und § 89a GOG kamen gegenüber § 16 der Spezifikation dazu (persönliche Übergabe; Zustelldienste
+  auch für Gerichte).
+- Eigene Nachrechnung der Prüfvektoren: `/tmp/claude-0/s/940099583528/scratchpad/waechter-ref/ref.py` (nur Prüfhilfe).
+
+## Anschlussstellen (geteilte Dateien, nur hinzugefügt)
+
+Sieben bestehende Zeilen bekamen nur ein Komma oder eine Verlängerung.
+
+| Datei | Änderung |
+|---|---|
+| `understanding/OwnerIntentOrder.kt` | `DUE_WATCH` im Enum; in PROPOSED nach NAVIGATION, vor CASEFILE (vom Koordinator bestätigt) |
+| `lanes/OwnerAreaRegistry.kt` | `add(at.heinz.deviceai.duewatch.OwnerDueLane(host))` |
+| `cognitive/OwnerInitiative.kt` | `DUE_SOON(ACTIVE, CONTEXT)` |
+| `cognitive/OwnerLaneCatalogue.kt` | `Ability("due_watch", …, mapped = false)`, gekürzt (siehe unten) |
+| `briefing/ContinuumBriefingHost.kt` | `ContinuumDueSummary` und `fun due(today): ContinuumDueSummary? = null` |
+| `briefing/ContinuumBriefing.kt` | `ContinuumBriefingParts.due`; Satz nach dem Terminsatz; Zeilen vorne in „Offene Arbeit“; `due = runCatching { host.due(date) }.getOrNull()` |
+| `AgentActivity.kt` | Briefing-Adapter `override fun due(...)` über `DueBriefing.summary`; zweiter `OwnerSuggestionProvider` mit `DueBriefing.greeting` |
+| `OwnerContextSuggestions.kt` | ein Satz im Kommentar |
+| Tests | `AreaRecognizerOverlapTest` (when-Zweig `DUE_WATCH -> "waechter"`, sechs Sätze); `ClaudeAbilityCatalogueTest` (Zweig `due_watch` und Schlüssel) |
+
+Nicht eingetragen: `understanding/AreaOrders.kt`.
+- Die Weiche fragt registrierte Spuren schon über `ownerAreaLanes.winner(it)` (AgentActivity, `otherLaneTakes`).
+- `theAnswerGuardKnowsEveryOrderOfTheList` prüft nur Erkenner, die keine Spuren sind.
+- Die Zeile wäre also doppelt.
+
+## Abweichungen von der Spezifikation
+
+- Katalogzeile `due_watch` gekürzt:
+  - `ClaudeAbilityCatalogueTest` verbietet ein Tagesdatum im Katalog; deshalb „Rechtsstand Dezember 2026“ statt „18.12.2026“.
+  - Die Grenze ist 7 500 Zeichen. Mit dem Wortlaut der Spezifikation waren es 7 539, jetzt sind es 7 452.
+- `AreaOrders.kt`: nicht eingetragen (siehe oben).
+- Wiederkehrende Erinnerungen werden angenommen und ehrlich beantwortet (Koordinator-Entscheidung 2 statt § 14).
+- Elektronische Zustellung nach § 35 Abs 5 ZustG:
+  - Gerechnet wird ab dem Einlangen.
+  - Der fiktive Zustelltag (erster Werktag nach der Verständigung, Samstage gelten nicht als Werktage; § 35 Abs 6 ZustG, § 89d Abs 2 GOG) erscheint nur als Alternative mit Bedingung.
+- Feiertagsnamen wie im RIS („Weihnachten“, „Stephanstag“).
+- Satz zum Postlauf nach § 89 Abs 1 GOG, § 33 Abs 3 AVG und § 89d Abs 1 GOG.
+- Ein schon abgeholter Brief: „ab Montag“ liest den vergangenen Montag. Liegt der erste Tag in der Zukunft, wird nachgefragt.
+- Eine Frist ohne Namen heißt „Frist“ (nie „Frist Frist“).
+- Die Liste nennt zuerst „Du hast …“, dann Tafel, Zahl und Zeitachse, dann die nächsten Einträge. So kommt jede Anzeige mit der Stimme.
+- Ein schon vergangener letzter Tag (Satz J) wird nicht gespeichert.
+- Die Neuberechnung fragt neu und ersetzt den Eintrag in einem Schreibvorgang.
+
+## Offene Fragen
+
+An den Besitzer:
+1. Fristen auch in der Kundenversion? Die Option `deadlines` steht heute auf true (Koordinator-Entscheidung 1).
+2. Ist die Kalenderbezeichnung „Frist (Rekurs) – letzter Tag“ recht?
+3. Soll die Begrüßung Fristen auch in der Stufe „Normal“ nennen?
+
+An den Koordinator:
+1. Der Katalog hat jetzt 7 452 von 7 500 Zeichen. Bei weiteren Fähigkeiten muss die Grenze steigen.
+2. Das Prüfskript `holo-deck.checks.mjs` erwartet D1–D4 für fremde Wiedergaben. Soll es über eine Umgebungsvariable abschaltbar werden?
+3. Die Bühnen-Befunde: D3 auf dem Telefon nach zwei bis drei Punkten abgeschnitten; Tafel-Überschriften im Zwei-Spalten-Raster des Fold.
+
+An verstehen: DUE_SOON steht neben THINK_ALONG und fährt nie im Modellzug mit.

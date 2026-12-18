@@ -684,3 +684,94 @@ bleiben beide Seiten:
   - Erneuerung der Sperre, falls W6 kommen soll.
   - Navigation, Weltblick und Zeichner: Karte, Kamera und Zeichner bitte an `rest.level` binden. Eine laufende
     Navigation hält die Bühne schon wach.
+
+### Gegenpruefung
+
+Prüfer `pruefung-waerme`, 18.12.2026. Geprüft wurde Kopf `4630caf8`, danach nachgebessert bis `9e6a40c7` (auf
+GitHub im selben Zweig, PR #903).
+
+- **Urteil:** angeschlossen. Der Weg Lebenszyklus → `StageRestTracker` → `syncCommand03HtmlState` → Seite ist im
+  Quelltext durchgehend verbunden. Am Gerät ist nichts geprüft, W6 ist bewusst nicht gebaut.
+- **Bestätigt (selbst nachgemessen):**
+  - Gradle über `bauen.sh` auf `4630caf8`: `ERGEBNIS tests=55 failures=0 errors=0 skipped=0`, `gradle rc=0`.
+  - jsdom 112/112.
+  - `check-visual-source.mjs`: PASS.
+  - Genau drei Konfliktstellen mit `fabc20fe` (`git merge-tree`), auch nach der Nachbesserung.
+  - Der Gerätepfad:
+    - `rest` steht vor den Gebietsdatensätzen.
+    - `onPause` nimmt den einzigen Zeitgeber weg.
+    - Entwürfe aus der Seite gelten als Handlung.
+    - `restOf` verwirft unlesbare Datensätze.
+    - Der Sensor läuft nur in `awake`.
+  - F1:
+    - Rückgabe `true`.
+    - Die tote Ansicht wird entfernt und zerstört.
+    - Der Neuaufbau geschieht nur im Vordergrund.
+    - Höchstens zwei Neuaufbauten je gleitender Minute.
+  - Regeln:
+    - Keine Änderung an ToolRegistry oder DeviceToolPolicy.
+    - Kein Netz, keine Berechtigung, kein `setInterval`, kein `filter`/`backdrop-filter`.
+    - Nichts Fertiges gelöscht: Alle 22 entfernten Zeilen sind ersetzt, nicht gestrichen.
+- **Widerlegt bzw. unvollständig:** `responsive-layout.test.mjs` war nicht nur „nicht erneut gelaufen“, sondern auf
+  dem Kopf rot.
+- **Mängel:**
+  1. **Mittel, behoben (`f3ad2fc2`):** `responsive-layout.test.mjs` scheiterte an Zeile 272. Der Test erwartete noch
+     die Schleifen, die A7 nach dem Wärme-Vertrag anhält:
+     - `native-holo-drift` in BALANCED und in `rest` (beschäftigt ohne Cloud-Gehirn);
+     - Seitenlicht und Live-Linie im ruhenden Bild von Code70.
+
+     Basis `e4ce6e93`: 165 Prüfungen grün. Nach Anpassung der Erwartungen: 165 Prüfungen, 0 Fehler. Das CSS von A7
+     blieb unverändert.
+  2. **Gering, behoben (`9e6a40c7`):** Der Dashboard-Takt fiel auch bei offenem Dialog auf 30 s. Berührungen in einem
+     Dialog erreichen `onUserInteraction` nicht, die Bot-Liste liest ihren Laufzustand aber aus diesem Takt. Jetzt
+     gilt 30 s nur, wenn die Bühne ruht und die Aktivität den Fensterfokus hat. Gesichert ist das in
+     `StageHeatWiringTest`; die Gegenprobe ohne die Bedingung schlägt an.
+  3. **Gering, offen:** `OwnerAreaAdapter.stage()` zählt jeden Aufruf als neu, auch einen unveränderten Datensatz.
+     Heute ruft noch kein Gebiet `stage()`. Gebiete sollen nur bei einer Änderung rufen, sonst hält ein Gebiet die
+     Bühne dauernd wach.
+  4. **Gering, offen (nicht prüfbar ohne Gerät):** Nach dem dritten Ende des Renderers bleibt der Hinweis oben
+     stehen, ohne „Schließen“. Die native Ansicht wird zwar sichtbar, aber nicht wieder vordergrund-aktiv: Hologramm
+     und Startansicht bleiben ohne Bewegung, die untere Leiste bleibt aus. Für den seltenen Notfall reicht das; ob es
+     gut bedienbar ist, zeigt nur das Fold7.
+  5. **Gering, offen (Entscheidung):** In BALANCED laufen weiter fünf Dauerschleifen: `aura`, Korona,
+     Frontspiegelung, Seitenlicht, Live-Linie. A7 galt nur für `light`/`rest`; der Wärme-Vertrag („Dauerschleifen nur
+     in full“) ist in BALANCED noch nicht erfüllt.
+  6. **Gering (Doku):** `ticks` der Bildprobe und `displayTicks` der Wärme-Messung zählen seit A4 die Weckrufe des
+     Reglers, nicht die Bildschirmtakte.
+- **Eigenes Bild** (Chromium, 412x915, Software-Zeichnung, Holo-Raum offen):
+
+  | Zustand | Takt | laufende Schleifen | Sensor |
+  |---|---|---|---|
+  | `awake` | 30 | 12 | an |
+  | `calm` | 12 | 12 | aus |
+  | `still` | 2 | 0 (18 angehalten) | aus |
+  | lokales Denken | 5 | 1 (nur Korona-Puls) | aus |
+  | BALANCED | 20 | 5 | aus |
+  | REDUCED | 10 | 0 | aus |
+
+  - Im Stillstand steht das Bild sauber, nichts fehlt oder springt.
+  - Eine Berührung weckt die Seite selbst (`awake`, Takt 30). Den Sensor schaltet erst Androids nächster
+    Schnappschuss wieder an.
+  - Eine Antwort nach der Ruhe wird wach gezeigt.
+  - Keine Seitenfehler.
+  - Bilder: `/tmp/claude-0/s/940099583528/scratchpad/pruef-waerme/bild-head/`.
+- **Tests nach der Nachbesserung (`9e6a40c7`):**
+  - Gradle: `bauen.sh` mit `at.heinz.deviceai.heat.*`, `OwnerAreaLanesTest`, `ContinuumCockpitPresentationTest`
+    und `Command03HoloTopicsTest`: `ERGEBNIS tests=55 failures=0 errors=0 skipped=0`, `gradle rc=0`.
+  - jsdom 112/112.
+  - `check-visual-source.mjs` PASS.
+  - `responsive-layout.test.mjs`: 165 Prüfungen, 0 Fehler.
+  - `holo-deck.checks.mjs`: Die Regeln der Bewegung bestehen. Die Zeitgrenzen bestehen auf dieser Maschine nicht
+    (Last 5,6–7,2 bei 4 Kernen):
+
+    | Lauf | Last | Median | p90 | schlimmster |
+    |---|---|---|---|---|
+    | Kopf | 5,6 | im Rahmen | im Rahmen | 295 ms (Grenze 250) |
+    | Basis `e4ce6e93` | 7,0 | 26 ms | 313 ms (Grenze 67) | 618 ms |
+    | Kopf | 7,2 | 141 ms (Grenze 34) | 463 ms | 707 ms |
+
+    Die Streuung kommt von der Last. Der schlafende Regler (A4) greift in diesem Test nicht: Er läuft beim Sprechen
+    mit Takt 30, und der Regler schläft erst bei einer Wartezeit über 34 ms, also unter etwa 27 Bildern je Sekunde.
+    Ein Lauf auf ruhiger Maschine steht aus.
+- **Nicht geprüft:** Fold7 (Wärme, Akku, echtes Renderer-Ende); kein Robolectric-Test für
+  `onCommand03RendererGone`; keine APK.

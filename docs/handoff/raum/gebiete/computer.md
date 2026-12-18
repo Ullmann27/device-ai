@@ -269,3 +269,114 @@ Der Wärme-Vertrag gilt weiter: kein filter, keine neue Bewegung, kein setInterv
 - Für das Wärme-Gebiet: Das Signal „Computer-Bild arbeitet“ ist `computerDesk.working` (bzw.
   `computerController?.active`).
 
+### Gegenprüfung
+
+Unabhängige Gegenprüfung durch einen Prüf-Agenten am 18.12.2026:
+
+- geprüft ab `82430557`
+- nachgebessert bis `672eeb54`: 3 Commits, gepusht ohne Force
+- `git merge-tree` mit der APK-Integration `134a47a5`: konfliktfrei
+
+**Urteil: teilweise angeschlossen.**
+
+- Das Computer-Fenster hängt echt am vorhandenen Computer-Weg und läuft am Hauptfaden: Freigabe-Dialog →
+  `OwnerComputerSessionController` → `OwnerComputerWorkflow` → Projektion → `DeskStageFeed` → `command03Holo.panel` →
+  Seite. Die Vorschau wird im vorhandenen Hintergrund-Arbeiter verkleinert.
+- Schritt-Modell und schnelle Spur sind mit Absicht nicht angeschlossen. Das stimmt: Es gibt eine Freigabe je Auftrag,
+  also keine Wartezeit zu sparen.
+- Der Cloud-Computer ist nur Plan.
+- Am Gerät ist nichts geprüft.
+
+**Bestätigt**
+
+- Tests am Stand des Erbauers selbst laufen lassen: `ERGEBNIS tests=168 failures=0 errors=0 skipped=0`,
+  `gradle rc=0`.
+- `computer-desk.checks.mjs` selbst laufen lassen: `COMMAND03_COMPUTER_DESK_PASS {"fold":{"firstAckMs":440,
+  "presented":6},"cover":{"firstAckMs":412,"presented":5},"closedRoomPanel":{"firstAnswer":"frame-presented",
+  "firstAckMs":1308,"presented":2,"fed":2}}`.
+  - Die Zeiten liegen über denen des Erbauers, weil andere Gradle-Läufe die Maschine belasteten; die Logik hält.
+  - Bilder angesehen: FREIGABE-Raster; LIVE im richtigen Seitenverhältnis mit dem Ring auf dem Suchfeld.
+- `check-visual-source.mjs`: `COMMAND03_ORIGINAL_SOURCE_LOCK_PASS assets=35 …`.
+- `native-bridge-behavior.test.mjs`: 111/111 (jsdom über `COMMAND03_DOM_MODULE`).
+- Wärme-Vertrag im Asset-Diff eingehalten: kein filter, keine neue Bewegung, kein setInterval.
+- Die Ursache des Stopps vor dem ersten Klick stimmt: Das Bild lag unter dem Raum, die Seite meldete frame-hidden,
+  darauf folgte `computerController.stop()`. Der Rahmen im Computer-Fenster behebt sie.
+- Absturzwege:
+  - Projektion und `setPanels` laufen am Hauptfaden.
+  - Die Verkleinerung fängt mit `runCatching` auch OOM ab; `RejectedExecutionException` ist abgefangen.
+  - `close()` steht in `onDestroy`.
+  - Kein ortsabhängiges Format; `java.util.Base64` gibt es ab minSdk 26.
+- `FOCUS` ist nur Darstellung: Die Grenzen sind normiert, und der Reducer nimmt es nur ohne offenen Schritt.
+- Keine ToolRegistry-Änderung, keine Registry-Zeile, keine Berechtigung, kein Netz.
+- Das Stoppwort „Halt“ greift nur bei laufendem Auftrag (`computerController.active`) und nur als ganzer Satz.
+  „Halt mal, was heißt das?“ bleibt eine Frage.
+
+**Mängel und Nachbesserung** (jeder neue Test lief am alten Stand rot)
+
+1. MITTEL, behoben in `3b542488` (`computer/desk/DeskSteps.kt`): `DeskSafety` hielt diese Schritte für ungefährlich:
+   - Beschriftungen wie „Jetzt senden“, „E-Mail senden“, „Antrag übermitteln“, „Bestellung abschließen“, „Jetzt
+     buchen“, „Vertrag kündigen“, „Dateien hochladen“ und „Beitrag teilen“
+   - bloße Dialog-Antworten wie „OK“, „Ja“ und „Fortfahren“
+   - getippten Text mit Zeilenumbruch
+
+   Der Grund: `SendActionGuard` kennt nur die ganze Beschriftung oder ihr erstes Wort. Die Wörter stehen jetzt als ganze
+   Wörter in `RISKY_WORDS`, ein Umbruch fragt. „Buchungen anzeigen“, „Kaufberatung“ und „Japan“ bleiben ungefährlich.
+   Am alten Stand rot: „Jetzt senden“.
+2. MITTEL, behoben in `e769ac30` (`ui/Command03HoloDeck.kt`, `snapshot`): Stand aus einer früheren Frage noch ein
+   Hologramm (`beginTurn` behält die Szene), blieb der Raum während des Auftrags im Modus „scene“. Die Folge: Das Fenster
+   wurde nie gezeichnet, das erste Bild galt als verdeckt, und der Auftrag stoppte vor der ersten Eingabe ohne Wort.
+   - Im Browser nachgestellt (eigener Aufbau, nicht eingecheckt): vorher `{"first":"frame-hidden","mode":"scene"}`,
+     nachher `{"first":"frame-presented","mode":"big","inWindow":true}`. Ist das Fenster weg, steht das Hologramm
+     wieder.
+   - Jetzt nimmt das Fenster den Großschirm nur einem Hologramm aus einer früheren Runde ab. Hologramm, Schritte und
+     Anzeigen der laufenden Antwort bleiben davor.
+   - Am alten Stand rot: `scene` statt `big`.
+3. MITTEL, behoben in `672eeb54` (`ui/Command03HoloDeck.kt`, `panel` und `clearPanel`): Fenster und Navigationstafel
+   teilten sich einen Platz. Die Navigations-Spur der Integration (`OwnerNavigationLane.offerPanel`/`clearPanel`) bietet
+   ihre Tafel bei jeder Änderung der Führung neu an und räumt mit `panel(null)` ab. Beides hätte das Fenster eines
+   laufenden Auftrags ersetzt oder entfernt: Der Auftrag hätte ohne Wort gestoppt, und die Tafel kam danach nicht
+   zurück.
+   - Jetzt hat das Fenster einen eigenen Platz. Es steht vor der Tafel; die Tafel lebt dahinter weiter und steht danach
+     wieder. `panel(null)` einer Spur nimmt nur deren eigene Anzeige weg.
+   - Die Erwartung im Test `clearingTheComputerWindowLeavesAnotherAreasInstrument` ist angepasst: Die Tafel steht danach
+     wieder.
+   - Am alten Stand rot: `navigation` statt `computer`.
+
+Nachher lief der Befehl wie oben mit 17 Klassen: die 15 des Erbauers sowie `Command03HoloSceneTest` und
+`Command03HoloTopicsTest`, weil `Command03HoloDeck.kt` geändert ist. Ergebnis: `ERGEBNIS tests=192 failures=0
+errors=0 skipped=0`, `gradle rc=0`. Die Bühnen-Dateien habe ich nicht geändert.
+
+**Gering, offen**
+
+- Die Vorschau (etwa 20–40 KB Base64) geht bei jeder HTML-Zustandsmeldung mit (Takt 150 ms). Bei LIVE verdeckt das
+  Live-Bild sie aber. Vorschlag für weniger Wärme:
+  - bei LIVE nur `aspect` senden
+  - das Bild nur bei FREIGABE, PAUSIERT und HALT senden
+  - auf der Seite den Rahmen nach `aspect` setzen, auch ohne Bild
+- Bis die erste Vorschau da ist, füllt das Live-Bild das Fenster verzerrt (`object-fit: fill`; der Rahmen richtet sich
+  nur nach einer Vorschau mit Seitenverhältnis). Im eigenen Bild gesehen: Hochformat 360×640, quer gezogen. Misslingt
+  die Verkleinerung, bleibt es so. Vorschlag: Breite und Höhe aus dem Projektions-Paket als Seitenverhältnis nehmen.
+- `settling()` wartet auf jede endliche laufende Animation im Großschirm. Eine pausierte endliche Animation hielte die
+  erste Bestätigung über die 1,5-s-Frist hinaus auf; das Bild gälte als verdeckt, und der Auftrag stoppte. Heute gibt
+  es keine solche Animation.
+- FREIGABE hält 180 s ab dem Erscheinen des Dialogs. Zögert der Besitzer länger, geht das Fenster weg und kommt mit dem
+  Ja wieder.
+- Bringt die laufende Antwort ihre eigene Großanzeige, Szene oder einen Film, verdeckt das weiter das Fenster, und die
+  Sichtprüfung stoppt. Das bleibt die offene Entscheidung des Erbauers.
+- Ein Stopp über frame-hidden endet ohne Nachricht an den Besitzer. Das war im Computer-Weg schon vorher so.
+
+**Nicht geprüft**
+
+- Fold7: MediaProjection, WebView-Zeiten, Wärme.
+- `holo-deck.checks.mjs`.
+- Mangel 3 ist nur durch Lesen der Integration und durch Einheitstests belegt, nicht im Browser und nicht im gebauten
+  Zusammenschluss.
+
+**Für den Koordinator**
+
+- Den Zweig erneut zusammenführen (3 Commits).
+- Der Vorrang ist neu: Solange ein freigegebener Auftrag arbeitet, steht das Computer-Fenster vor der
+  Navigationstafel. Die Führungsansage läuft weiter, nur die Tafel ist so lange verdeckt.
+- Will der Besitzer es umgekehrt, darf beim Navigieren gar kein Auftrag starten. Den Auftrag ohne Wort zu stoppen ist
+  keine Lösung.
+

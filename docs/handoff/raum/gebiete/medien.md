@@ -538,3 +538,111 @@ Keine neue Berechtigung, keine Bibliothek, keine Kosten, keine ToolRegistry-Eint
 6. Netflix-Schreibweisen im Lexikon (`OwnerUnderstandingLexicon`, Gebiet `verstehen`).
 7. Koordinator: Vorschlag ToolRegistry `media_handover` (CONFIRM) und `media_key` (READ_ONLY/lokal); die Spur läuft
    auch ohne.
+
+### Gegenpruefung
+
+Prüfer `pruefung-medien`, 18.12.2026. Stand vorher 91e07c85, nachher **0972770b** (gepusht auf denselben Zweig, kein
+Force, PR #902; Commits 58d3e714, 922f690d, 5d975e26, 786f6786, 0972770b). Geändert: `media/hub/` (Spur, Leinwand,
+Erkenner), deren Tests und in der Bühnendatei `holo-deck.js` nur `layout()`/`reportScreen()`. Keine weitere geteilte
+Datei, keine ToolRegistry, keine Berechtigung, keine Bibliothek, keine Signatur.
+
+**Angeschlossen – Kette selbst verfolgt:** Satz → `ownerAreaLanes.serve` (offene Frage der Spur) bzw.
+`ownerAreaLanes.handle` (MEDIA nach Handy, Zuhause, Auto) → Zeile in `OwnerAreaRegistry` → `OwnerMediaLane` →
+`AndroidMediaDevice` (`host.launch` → `startActivity`; `resolveActivity` dank `QUERY_ALL_PACKAGES`; `AudioManager` ohne
+Berechtigung) bzw. Leinwand: `host.confirmWeb` (Rückruf auf dem UI-Thread) → `AndroidCinemaSurface.show` →
+`Command03HoloDeck.video` → Bühne im Kino-Zustand → `holo-screen` → `onHoloScreen` → `place` → Player-WebView. Alles
+auf dem UI-Thread; Zeitgeber über `host.afterMillis` (nach dem Schließen der Activity wirkungslos); im Hintergrund wird
+nicht gesprochen. INTERNET und QUERY_ALL_PACKAGES stehen im Manifest; `<queries>` oder ein Laufzeitrecht braucht es nicht.
+
+**Bericht des Erbauers – bestätigt:**
+
+- `ERGEBNIS tests=102 failures=0 errors=0 skipped=0`, `gradle rc=0` auf 91e07c85 (eigener Lauf, dieselben 9 Klassen).
+- Registry-Zeile; geteilte Dateien wie angegeben (AgentActivity +15, Vorgabe-Methode in OwnerAreaHost, 1 Zeile Registry).
+- Übergabe an andere Apps erst nach „Ja“; Ö3 nur als App oder Website, kein eigener Abspieler, keine Aufnahme;
+  „neuestes Video“ ehrlich, ohne Feed-Abruf.
+- Erkenner: eigene Probe mit 133 Sätzen. Fragen („Was läuft gerade?“, „Hast du Spotify?“, „Wie laut ist die Musik?“,
+  „Wer singt …?“) und nackte Befehle („Pause bitte“, „Mach weiter“, „Zurück“, „Nächste Seite“, „Lauter“) nimmt er
+  nicht. Im Sammelstand zeigt der AreaRecognizerOverlapTest der Integration für Medien nur die bekannte
+  Fernseher-Überschneidung.
+
+**Widerlegt oder eingeschränkt:**
+
+- „Endet die Freigabe oder wird das Internet abgeschaltet, ist das Video zu“ galt nur beim nächsten Ereignis des
+  Players. Die Freigabe endet bei jeder Pause der App (`onPause` → `webToolGate.cancel()`), beim Chatwechsel, bei Stopp
+  und bei Internet AUS; der Player lud weiter, bis er zufällig ein Ereignis schickte (Mangel 3).
+- „Über dem Player liegt nichts / kein Player ohne seinen Schirm“: Beim Schließen des Raums kam die Meldung nie bei
+  Android an (Mangel 1).
+- „Ersetzt eine laufende Vorführung“ (KDoc von `CinemaSurface.show`): Ein zweites Video kam nie auf die Leinwand
+  (Mangel 2).
+- „Bühnendateien nicht geändert“ stimmte. Jetzt ist `holo-deck.js` geändert; deshalb liefen check-visual-source und
+  holo-deck.checks.
+
+**Mängel.** Die Mängel 3 bis 6 wurden zuerst mit neuen Tests am alten Stand rot belegt:
+`ERGEBNIS tests=44 failures=5 errors=0 skipped=0`, `gradle rc=1`; nur OwnerMediaLaneTest und MediaWishTest liefen, rot
+waren genau die neuen bzw. erweiterten Prüfungen. Mangel 1 und 2 wurden mit einem Playwright-Prüfaufbau vorher/nachher
+belegt. Danach behoben:
+
+1. **hoch – geschlossener Raum ließ den Player stehen** (58d3e714, `holo-deck.js`).
+   - Ursache: `layout()` kehrte bei geschlossenem Raum vor `reportScreen()` zurück. Beim Verlassen des Raums, bei
+     Escape, bei „Tippen“ und bei Android open=false bekam Android nie das leere `holo-screen`.
+   - Folge: Die WebView mit dem YouTube-Player blieb über der normalen Bühne und spielte weiter. Auf dem Telefon lag
+     sie genau über Gespräch/Einstellungen/Dateien, Chats & Projekte und Stimme/KI-Modell/Internet/Hologramm.
+   - Jetzt meldet jeder frühe Ausgang den Schirm.
+   - Prüfaufbau (Chromium, Fold 834×1112 und Telefon 412×915): vorher bei keinem Schließweg eine Meldung. Nachher `""`
+     beim Schließen und beim Wiederöffnen wieder `13,66,808,564` bzw. `10,65,392,220`.
+   - check-visual-source PASS, holo-deck.checks PASS (7 Themen, 2 Größen). Bilder angesehen: nur Logik, das Aussehen
+     bleibt gleich. Wärme-Vertrag gehalten: keine Bewegung, kein Filter, kein eigener Takt.
+2. **mittel – ein zweites Video kam nie auf die Leinwand** (922f690d, `AndroidCinemaSurface`).
+   - Lief ein Video und kam ein zweiter Link, blieb die Bühne im Kino-Zustand am selben Platz und meldete darum keinen
+     neuen Platz (im Prüfaufbau belegt). Der neue Player wurde nie angelegt; nach 8 s hieß es „Die Leinwand ist gerade
+     nicht offen“.
+   - Jetzt nimmt der neue Player den zuletzt gemeldeten Platz: nach dem Bühnenwechsel, nur für dieselbe Vorführung,
+     und ohne Bühne gilt kein Platz.
+   - Dazu gering: Kann Android keine WebView anlegen, gilt das als „keine Leinwand“ statt eines Absturzes.
+   - Ohne Unit-Test: Android-Klassen, und Robolectric gehört nicht zum Standardlauf. Geprüft durch Lesen und den
+     Prüfaufbau.
+3. **mittel – Freigabe erst beim nächsten Player-Ereignis geprüft** (5d975e26).
+   - Jetzt alle 2 s, solange das Video auf der Leinwand ist, und vor „Spiel weiter“. Endet sie, ist das Video zu: „Die
+     Internetfreigabe gilt nicht mehr; ich habe das Video beendet.“
+   - Folge: Geht die App in den Hintergrund, endet das Video, denn die App beendet dabei jede Freigabe. So stimmt die
+     Zusage, dass die Netznutzung des Players mit der Freigabe endet.
+   - Test `anEndedGrantEndsTheVideoWithoutWaitingForThePlayer`.
+4. **mittel – „Spiel weiter“ mit verborgenem Player** (5d975e26).
+   - Bei geschlossenem Raum oder App nicht vorn startete `play()` den Player trotzdem. Das ist Ton ohne Bild, und
+     YouTubes Regeln verbieten Wiedergabe im Hintergrund. Die Spur sagte dazu „läuft weiter“.
+   - Jetzt `CinemaSurface.play(): Boolean`, das nur mit sichtbarem Player startet. Die Spur antwortet ehrlich: „Die
+     Leinwand ist gerade nicht offen; das Video bleibt angehalten.“ Vor dem Platz: „Das Video kommt gleich auf die
+     Leinwand.“
+   - Test `playingOnNeedsAVisiblePlayerAndAGrantThatStillHolds`.
+5. **mittel – offene Frage nicht an den Zug gebunden** (786f6786).
+   - „Soll ich „Queen“ in Spotify abspielen?“ galt 120 s lang, egal welche Züge dazwischen lagen. Ein späteres „Ja“ zu
+     einer Rückfrage des Modells hätte Spotify gestartet.
+   - Jetzt gilt wie bei Handy und Zuhause nur der unmittelbar nächste Zug im selben Chat (`host.ownerTurn`).
+   - Test `aYesInALaterTurnBelongsToSomethingElse`.
+6. **gering – „Spiel das Lied nochmal“ wurde ein Titel „nochmal“** (0972770b).
+   - Gleiches galt für „noch einmal“ und „von vorne“. Ein Titel, der nur aus einem Wiederholungswort besteht, ist jetzt
+     kein Wunsch; „Spiel das Lied Wieder da“ bleibt ein Titel.
+
+**Nachher:** eigener Lauf auf 0972770b über `bauen.sh` mit 11 Klassen (die 9 des Erbauers sowie Command03HoloDeckTest
+und Command03HoloTopicsTest): `ERGEBNIS tests=145 failures=0 errors=0 skipped=0` · `gradle rc=0`. Die 9 Medien- und
+Weichen-Klassen allein haben 105 Tests.
+
+- `git merge-tree` mit der Integration 134a47a5: konfliktfrei.
+- Mit navigation-bild (f3598000, ändert ebenfalls `holo-deck.js`) mischt sich `holo-deck.js` ohne Konflikt. Der
+  Konflikt in `AgentActivity.kt` zwischen beiden Zweigen bestand schon vor der Gegenprüfung (auch mit 91e07c85).
+
+**Offen, nicht behoben:**
+
+- gering: „Kannst du Videos auf YouTube abspielen?“ (eine Fähigkeitsfrage) wird zum Angebot „Soll ich „Videos“ …?“.
+  Harmlos, weil erst nach einem Ja etwas startet.
+- gering: „Spiel Musik im Auto“, „Mach das Video aus“, „Halt die Musik an“ und „Schalte die Musik aus“ nimmt keine Spur;
+  sie gehen ans Modell.
+- gering: „Nächstes Lied“ bei laufendem Kino geht als Medientaste an die zuletzt spielende App, nicht an das Video.
+- gering: Ein späteres Angebot der Spur (nach 8 s oder einem Player-Fehler) kann neben der offenen Frage einer früheren
+  Spur stehen; ein „Ja“ geht dann an die erste in der Reihenfolge.
+- Koordinator: Ob native Arbeitsfenster der App über der Bühne (Einstellungen u. a.) den Player verdecken, während der
+  Ton weiterläuft, ist nicht geprüft (nur am Gerät sichtbar).
+- Besitzer: Offene Entscheidungen 2 (App-ID als Referer) und 4 (Player-Netz nicht durch ToolGate) bleiben.
+
+**Nicht geprüft:** Gerät (echter Player und sein Freigabe-Takt am Fold, Vorder- und Hintergrundwechsel, Medientasten,
+Lautstärke), Lint, APK.
