@@ -583,8 +583,14 @@
     off: 'Live-Karte aus: Das Internet ist ausgeschaltet – die gezeichnete Straße bleibt.',
     ask: 'Live-Karte aus: Internet steht auf „Fragen“, und für Kartenkacheln während der Fahrt gibt es noch keine Freigabe.',
     none: 'Live-Karte nicht verfügbar: Es antwortet kein Kartenkanal – die gezeichnete Straße bleibt.',
+    offline: 'Live-Karte nicht verfügbar: Der Kartendienst ist gerade nicht erreichbar (kein Netz?) – die gezeichnete Straße bleibt.',
     nogl: 'Live-Karte nicht verfügbar: Hier steht kein WebGL zum Zeichnen bereit.',
     failed: 'Live-Karte konnte nicht geladen werden – die gezeichnete Straße bleibt.'};
+  /**
+   * Without a live map the drawn road stays; the map is asked again after this long (once, by a single timer – no loop):
+   * the channel's own answers (internet off, no drive) cost nothing, the tile server is asked more rarely. No WebGL stays.
+   */
+  const NAV_MAP_RETRY_MS = {idle: 5000, off: 5000, ask: 5000, none: 15000, offline: 60000, failed: 60000, nogl: Infinity};
   const NAV_CAMERA_NOTE = {
     loading: 'Kamera wird geöffnet …',
     on: 'Kamera-Ansicht · Pfeile nach der Route, keine erkannte Fahrspur',
@@ -631,10 +637,12 @@
     const head = el('div', 'holo-drive-head'); head.append(card, lanes, note);
     root.append(ground, el('i', 'holo-drive-shade'), ask, head, mark, foot, attribution, start);
     let live = null, camera = null, dead = false, last = null, mapState = null, cameraState = null;
+    // What the honest line says about the map: kept while the map is asked again, so the line does not flicker.
+    let mapNote = null, retryAt = 0, retryTimer = 0;
     let textKey = '', roadKey = '';
 
     function setNote() {
-      const value = last?.camera ? NAV_CAMERA_NOTE[cameraState] ?? '' : mapState && mapState !== 'on' ? NAV_MAP_NOTE[mapState] ?? '' : '';
+      const value = last?.camera ? NAV_CAMERA_NOTE[cameraState] ?? '' : mapNote && mapNote !== 'on' ? NAV_MAP_NOTE[mapNote] ?? '' : '';
       if (note.textContent !== value) note.textContent = value;
       note.dataset.empty = String(!value);
       root.dataset.map = last?.camera && cameraState === 'on' ? 'camera' : mapState === 'on' ? 'on' : 'none';
@@ -642,7 +650,25 @@
       if (attribution.textContent !== shown) attribution.textContent = shown;
       start.dataset.on = String(last?.camera === true && cameraState === 'tap');
     }
-    function reportMap(state) {if (!dead) {mapState = state; setNote();}}
+    function stopRetry() {
+      if (retryTimer) clearTimeout(retryTimer);
+      retryTimer = 0; retryAt = 0;
+    }
+    function reportMap(state) {
+      if (dead) return;
+      mapState = state;
+      // Asked again while the line names why not: that line stays until the new answer.
+      if (state !== 'loading' || !NAV_MAP_RETRY_MS[mapNote]) mapNote = state;
+      const wait = NAV_MAP_RETRY_MS[state];
+      if (wait) {
+        // This map shows nothing: down with it, the drawn road takes over; one timer asks again later.
+        live?.destroy(); live = null; mapHost.replaceChildren();
+        stopRetry();
+        retryAt = performance.now() + wait;
+        if (Number.isFinite(wait)) retryTimer = setTimeout(() => {retryTimer = 0; retryAt = 0; if (!dead && last) update(last);}, wait);
+      }
+      setNote();
+    }
     // When the camera cannot show a picture (refused, missing, resting) the map takes its place again.
     function reportCamera(state) {if (!dead) {cameraState = state; setNote(); if (last) update(last);}}
     start.addEventListener('click', event => {event.preventDefault(); camera?.play();});
@@ -694,7 +720,7 @@
       const wantCamera = cameraWanted(display), wantMap = mapWanted(display);
       if (wantMap) {
         if (live) live.update(display.map);
-        else if (mapState !== 'starting') {
+        else if (mapState !== 'starting' && performance.now() >= retryAt) {
           mapState = 'starting'; setNote();
           loadMapCode().then(code => {
             if (dead || live || !last || !mapWanted(last)) {if (mapState === 'starting') mapState = null; return;}
@@ -702,7 +728,9 @@
             live.update(last.map);
           }).catch(() => reportMap('failed'));
         }
-      } else if (live || mapState) {live?.destroy(); live = null; mapState = null; mapHost.replaceChildren();}
+      } else if (live || mapState) {
+        live?.destroy(); live = null; mapState = null; mapNote = null; stopRetry(); mapHost.replaceChildren();
+      }
       if (wantCamera) {
         if (camera) camera.update(display);
         else if (cameraState !== 'starting') {
@@ -717,7 +745,7 @@
     }
     return {root, update,
       resize() {live?.resize(); camera?.resize?.();},
-      destroy() {dead = true; live?.destroy(); camera?.destroy(); live = null; camera = null;}};
+      destroy() {dead = true; stopRetry(); live?.destroy(); camera?.destroy(); live = null; camera = null;}};
   }
   function drawComputer(display) {
     const root = el('div', 'holo-computer');

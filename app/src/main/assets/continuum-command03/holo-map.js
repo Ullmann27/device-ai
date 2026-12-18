@@ -6,7 +6,10 @@
  * Woher die Karte kommt: Die Seite selbst hat kein Netz (WebView mit blockNetworkLoads). Sie fragt nur ihren eigenen
  * Ort /map/v1/…; dort antwortet Android (navigation/bild/MapTileChannel.kt) – mit Vektor-Kacheln von OpenFreeMap
  * (Daten OpenStreetMap), aber nur, solange eine Fahrt mit Karte steht und der Besitzer das Internet erlaubt. Sonst sagt
- * /map/v1/status.json, warum nicht, und das Großbild bleibt bei der gezeichneten Straße.
+ * /map/v1/status.json, warum nicht, und das Großbild bleibt bei der gezeichneten Straße. Ebenso, wenn der Kanal offen
+ * ist, der Kartendienst aber nicht antwortet (kein Netz): Vor dem Zeichnen holt die Karte den Kachelsatz und die Kachel
+ * unter der Position; während der Fahrt meldet sie, wenn Kacheln verweigert werden oder ausbleiben. Nie eine schwarze
+ * Karte ohne Daten.
  *
  * Wärme: Die Karte zeichnet nur, wenn sich etwas ändert. Die Kamera gleitet nur mit Freigabe der Bühne
  * (data-native-effects full/balanced) und höchstens mit der Bildrate, die die Bühne gerade erlaubt (data-frame-limit);
@@ -20,6 +23,8 @@
   const ADDRESS = /^(planet\.json|tiles\/[0-9]{8}_[0-9]{6}_pt\/[0-9]{1,2}\/[0-9]{1,6}\/[0-9]{1,6}\.pbf|fonts\/Noto Sans (?:Regular|Bold|Italic)\/[0-9]{1,5}-[0-9]{1,5}\.pbf)$/;
   const FONT = ['Noto Sans Regular'], FONT_BOLD = ['Noto Sans Bold'];
   const GLIDE_MS = 900;
+  /** This many tiles in a row lost on the way (no answer from the tile server) and the map says it has no data. */
+  const TILE_FAILURES = 6;
 
   /* ---------- Bibliothek und Kanal ---------- */
   let library = null;
@@ -63,6 +68,35 @@
       const status = await response.json();
       return ['on', 'idle', 'off', 'ask'].includes(status?.state) ? status.state : 'none';
     } catch (_) {return 'none';}
+  }
+  /** The channel refused a question (403): why – or 'offline' if it still says it is open. */
+  async function refusedState() {
+    const state = await channelState();
+    return state === 'on' ? 'offline' : state;
+  }
+  /**
+   * Can a map get data here? Asked once before it is drawn: the tile set and the one tile under [place] at the map's
+   * zoom, both through the channel (Android answers from its cache or asks the tile server – the same tile the map
+   * needs first). 'on', or why not: 'offline' (the tile server does not answer, e.g. no signal) or the channel's state.
+   */
+  async function reachable(place, zoom) {
+    try {
+      const ask = path => fetch(CHANNEL + path, {cache: 'no-store', credentials: 'omit'});
+      const set = await ask('planet.json');
+      if (set.status === 403) return refusedState();
+      if (!set.ok) return 'offline';
+      const tileSet = await set.json();
+      const version = /^cnmap:\/\/tiles\/([0-9]{8}_[0-9]{6}_pt)\//.exec(String(tileSet?.tiles?.[0]))?.[1];
+      if (!version) return 'offline';
+      if (!place) return 'on';
+      const top = Number.isInteger(tileSet.maxzoom) ? Math.min(14, tileSet.maxzoom) : 14;
+      const z = Math.max(0, Math.min(top, Math.floor(zoom))), n = 2 ** z, lat = place[0] * Math.PI / 180;
+      const x = Math.min(n - 1, Math.max(0, Math.floor((place[1] + 180) / 360 * n)));
+      const y = Math.min(n - 1, Math.max(0, Math.floor((1 - Math.log(Math.tan(lat) + 1 / Math.cos(lat)) / Math.PI) / 2 * n)));
+      const tile = await ask(`tiles/${version}/${z}/${x}/${y}.pbf`);
+      if (tile.status === 403) return refusedState();
+      return tile.ok ? 'on' : 'offline';
+    } catch (_) {return 'offline';}
   }
 
   /* ---------- Holo-Stil (OpenMapTiles-Schema) ---------- */
@@ -191,14 +225,20 @@
 
   /**
    * A live map in [host]. [report] hears 'loading', 'on' (the map shows), or why not: 'idle', 'off', 'ask', 'none',
-   * 'nogl' (no WebGL), 'failed'. Returns {update(map), destroy()}; nothing is drawn after destroy().
+   * 'offline' (the tile server does not answer), 'nogl' (no WebGL), 'failed'. Every answer but 'loading' and 'on' means:
+   * this map shows nothing and will not – the caller takes it down and may try again later with a new one.
+   * Returns {update(map), destroy()}; nothing is drawn after destroy().
    */
   function create(host, report, avoid = () => []) {
     let map = null, ready = false, dead = false, wanted = null, lib = null;
     let routeKey = '', altKey = '', accuracyKey = '', destination = null, me = null, tags = [];
     let glide = null, frame = 0, lastStep = 0;
+    let failures = 0, checking = false;
+    // Told outside of the map's own event handling: the caller may take the map down right away.
+    const tell = state => Promise.resolve().then(() => {if (!dead) report(state);});
     report('loading');
-    channelState().then(state => {
+    channelState().then(state => state !== 'on' || dead ? state :
+      reachable(wanted?.position || wanted?.route?.[0] || null, wanted?.zoom ?? 16)).then(state => {
       if (dead) return;
       if (state !== 'on') {report(state); return;}
       return loadLibrary().then(loaded => {
@@ -218,10 +258,32 @@
           report('on');
           if (wanted) apply(wanted, false);
         });
-        map.on('error', event => {if (!ready && !dead && /webgl/i.test(String(event?.error?.message))) report('nogl');});
+        // A tile that arrived: the tile server answers.
+        map.on('data', event => {if (event?.dataType === 'source' && event.sourceId === 'omt' && event.tile) failures = 0;});
+        map.on('error', event => {
+          if (dead) return;
+          const message = String(event?.error?.message ?? '');
+          if (!ready && /webgl/i.test(message)) {tell('nogl'); return;}
+          if (event?.sourceId !== 'omt') return;
+          // Refused (403): the internet was switched off or the drive ended – the channel says which.
+          if (/\b403\b/.test(message)) {recheck(); return;}
+          // Busy (429): the channel keeps its budget; the tile comes again with the next move.
+          if (/\b429\b/.test(message)) return;
+          // The tile set itself, or tile after tile without an answer: no data for this map.
+          if (!event.tile || ++failures >= TILE_FAILURES) {failures = 0; tell('offline');}
+        });
       });
     }).catch(() => {if (!dead) report('failed');});
 
+    function recheck() {
+      if (checking || dead) return;
+      checking = true;
+      refusedState().then(state => {
+        checking = false;
+        // Still open: only this tile was refused (for instance at the end of a drive that is just being renewed).
+        if (!dead && state !== 'offline') report(state);
+      });
+    }
     function pad() {
       if (!map) return;
       const height = host.clientHeight || 0;
