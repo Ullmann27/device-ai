@@ -118,6 +118,12 @@ internal interface OwnerAreaHost {
     fun stage(key: String, payload: JSONObject?)
 
     /**
+     * What the avatar's figure lane reads of the stage: the last snapshot, the narrow layout and the installed figure
+     * (avatar/stagecraft/FigureStage). Null on a host without the stage; the figure then keeps the head.
+     */
+    fun figureStage(): at.heinz.deviceai.avatar.stagecraft.FigureStage? = null
+
+    /**
      * The standing large display of the holo deck: a navigation or computer display (kinds "navigation" and
      * "computer" of holo-deck.js). It stands until replaced or removed with null; an answer's own large display or
      * hologram stands in front of it.

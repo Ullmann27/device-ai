@@ -48,6 +48,12 @@ body[data-design="command03"].holo-on .center-stage .presence-orbit .orb-zone {
 body[data-design="command03"].holo-on .center-stage .presence-orbit .avatar-zone {
   left:50%;top:var(--holo-av-top,20px);width:var(--holo-av-w,330px);height:var(--holo-av-h,410px);
 }
+/* The whole figure (record "figure", native-bridge.js renderFigure): data-figure="body" stands only while the stage's
+   figure drawer draws it, and the figure lane allows the body only with the deck open. The head then gives way – a
+   plain switch, nothing moves. Without a drawer (today) the attribute stays "head" and this never applies. */
+body[data-design="command03"].holo-on[data-figure="body"] .center-stage .presence-orbit .avatar-zone {
+  opacity:0;visibility:hidden;
+}
 body[data-design="command03"].holo-on #holo-deck {display:contents;}
 
 /* ---------- Raum: Tiefe, Horizont, Boden ---------- */

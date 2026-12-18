@@ -15,5 +15,6 @@ internal object OwnerAreaRegistry {
         add(at.heinz.deviceai.car.OwnerCarLane(host))
         add(at.heinz.deviceai.documents.studio.OwnerDocumentLane(host))
         add(at.heinz.deviceai.legal.casefile.OwnerCaseFileLane(host))
+        add(at.heinz.deviceai.avatar.stagecraft.OwnerFigureLane(host))
     }
 }
