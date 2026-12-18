@@ -1,6 +1,7 @@
 package at.heinz.deviceai.documents.studio
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -58,6 +59,19 @@ class StudioWishesReviewTest {
         assertEquals("Bevölkerung von Wien", asked.title)
         assertNotNull(parse("Mach ein Säulendiagramm von einem Jahr: Jänner 3, Februar 5"))
         assertNull((parse("Mach mir eine Grafik") as StudioWish.Figures).data)
+    }
+
+    @Test fun thinkingAloudOrAnotherTurnIsNoAnswerToAQuestion() {
+        // To „Worüber soll der Bericht sein?“
+        listOf("Moment", "Warte kurz", "Hm", "Alles klar", "Danke, passt schon", "Super", "Ach so", "Ja bitte", "Gute Nacht",
+            "Interessant").forEach { assertNull(it, StudioWishes.topicAnswer(it, "Continuum")) }
+        assertEquals("Vulkane", StudioWishes.topicAnswer("Vulkane", "Continuum"))
+        assertEquals("Klimawandel in Österreich", StudioWishes.topicAnswer("Klimawandel in Österreich", "Continuum"))
+        // To „Welche Zahlen sollen in das Diagramm?“
+        listOf("Stell einen Timer auf 5 Minuten", "Wie viel ist 3 mal 4?", "Ruf Anna um 3 an", "Moment", "Stopp")
+            .forEach { assertTrue(it, StudioWishes.otherTurn(it, "Continuum")) }
+        listOf("Nimm drei, fünf und vier", "Jänner mehr als 3, Februar 5", "Die Werte sind 3, 5 und 4")
+            .forEach { assertFalse(it, StudioWishes.otherTurn(it, "Continuum")) }
     }
 
     @Test fun theStudiosOwnOrdersStayItsOwn() {

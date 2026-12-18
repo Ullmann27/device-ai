@@ -40,13 +40,21 @@ internal class OwnerDocumentLane(
     private class Made(val session: String, val composition: StudioComposition, val deliverable: OwnerDeliverable?,
                        val html: String, val name: String)
 
+    /**
+     * An open question. [turn] is the owner's turn it was asked in ([OwnerAreaHost.ownerTurn], read once that turn was
+     * accepted): only the very next turn answers it. After a turn of the model or of another lane a „Ja“ or a sentence
+     * belongs to that one, as in the lanes Zuhause, Handy and Medien.
+     */
     private sealed interface Question {
         val session: String
+        val turn: Long
         val asked: Long
 
-        class Data(override val session: String, override val asked: Long, val wish: StudioWish.Figures, val tries: Int = 0) : Question
-        class Topic(override val session: String, override val asked: Long, val template: StudioTemplate, val title: String?) : Question
-        class Print(override val session: String, override val asked: Long, val made: Made) : Question
+        class Data(override val session: String, override val turn: Long, override val asked: Long, val wish: StudioWish.Figures,
+                   val tries: Int = 0) : Question
+        class Topic(override val session: String, override val turn: Long, override val asked: Long, val template: StudioTemplate,
+                    val title: String?) : Question
+        class Print(override val session: String, override val turn: Long, override val asked: Long, val made: Made) : Question
     }
 
     private var last: Made? = null
@@ -71,7 +79,9 @@ internal class OwnerDocumentLane(
         return true
     }
 
-    override fun awaitingAnswer(): Boolean = question?.let { it.session == host.sessionId && host.nowMillis() - it.asked in 0..ANSWER_WINDOW } == true
+    override fun awaitingAnswer(): Boolean = question?.let {
+        it.session == host.sessionId && it.turn == host.ownerTurn && host.nowMillis() - it.asked in 0..ANSWER_WINDOW
+    } == true
 
     override fun answer(request: String): Boolean {
         val open = question ?: return false
@@ -95,7 +105,7 @@ internal class OwnerDocumentLane(
     private fun figures(request: String, studio: StudioDevice, wish: StudioWish.Figures) {
         val data = wish.data
         if (data == null) {
-            question = Question.Data(host.sessionId, host.nowMillis(), wish)
+            question = Question.Data(host.sessionId, host.ownerTurn, host.nowMillis(), wish)
             host.reply(request, if (wish.unreadable) StudioWords.unreadable() else StudioWords.askData(wish))
             return
         }
@@ -114,10 +124,11 @@ internal class OwnerDocumentLane(
         }
         val data = StudioDataReader.read(text)
         if (data == null) {
-            // Numbers that cannot be read get one more try with the example; anything else is not an answer.
-            if (!looksLikeNumbers(text) || open.tries >= 1) return false
+            // Numbers that cannot be read get one more try with the example; anything else is not an answer – nor is a
+            // question, „Moment“ or another lane's order that holds a number („Stell einen Timer auf 5 Minuten“).
+            if (!looksLikeNumbers(text) || open.tries >= 1 || StudioWishes.otherTurn(text)) return false
             host.acceptOwnerTurn(request)
-            question = Question.Data(open.session, host.nowMillis(), open.wish, open.tries + 1)
+            question = Question.Data(open.session, host.ownerTurn, host.nowMillis(), open.wish, open.tries + 1)
             host.reply(request, StudioWords.UNREADABLE_AGAIN)
             return true
         }
@@ -139,7 +150,7 @@ internal class OwnerDocumentLane(
     private fun fromLast(request: String, studio: StudioDevice, wish: StudioWish.FromLast, subject: OwnerDeliverable?) {
         if (subject == null) {
             if (wish.pointed) { host.reply(request, StudioWords.NOTHING); return }
-            question = Question.Topic(host.sessionId, host.nowMillis(), wish.template, wish.title)
+            question = Question.Topic(host.sessionId, host.ownerTurn, host.nowMillis(), wish.template, wish.title)
             host.reply(request, StudioWords.askTopic(wish.template))
             return
         }
@@ -149,7 +160,7 @@ internal class OwnerDocumentLane(
             val title = wish.title ?: subject.title.takeUnless { it == StudioCompose.GENERIC_TITLE }
             val figures = StudioWish.Figures(wish.chart, wish.table, data, title, wish.template, wish.show, wish.print)
             if (data == null) {
-                question = Question.Data(host.sessionId, host.nowMillis(), figures)
+                question = Question.Data(host.sessionId, host.ownerTurn, host.nowMillis(), figures)
                 host.reply(request, StudioWords.NO_NUMBERS)
                 return
             }
@@ -245,7 +256,7 @@ internal class OwnerDocumentLane(
                     last = kept
                     host.activity("DOKUMENT · ${template.label} · Vorschau auf der Bühne")
                     studio.show(request, (made.stage + say(made, render.slides)).joinToString("\n"))
-                    if (show) question = Question.Print(session, host.nowMillis(), kept)
+                    if (show) question = Question.Print(session, host.ownerTurn, host.nowMillis(), kept)
                     else printAfterSpeech(studio, kept)
                 }
             }
@@ -281,7 +292,7 @@ internal class OwnerDocumentLane(
                 is StudioPrintOutcome.Unavailable -> "Druckdialog nicht verfügbar"
             })
             host.say(StudioWords.printed(outcome, made.name))
-            if (outcome == StudioPrintOutcome.Cancelled) question = Question.Print(made.session, host.nowMillis(), made)
+            if (outcome == StudioPrintOutcome.Cancelled) question = Question.Print(made.session, host.ownerTurn, host.nowMillis(), made)
         }
     }
 

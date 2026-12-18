@@ -3,6 +3,7 @@ package at.heinz.deviceai.documents.studio
 import at.heinz.deviceai.cognitive.OwnerAppLookupIntent
 import at.heinz.deviceai.cognitive.OwnerExportCommand
 import at.heinz.deviceai.cognitive.OwnerVerbLexicon
+import at.heinz.deviceai.voice.dialog.SpokenControl
 import java.util.Locale
 
 /** The chart word the owner used; [ANY] stands for „Diagramm“, „Grafik“, „Schaubild“. */
@@ -243,9 +244,39 @@ internal object StudioWishes {
         if (QUESTION_WORDS.containsMatchIn(text.split(' ').first()) || order(text) != null) return null
         // „Schalte das Licht ein“, „Ruf Anna an“: an order of any lane is no topic.
         if (OwnerVerbLexicon.startsOrder(text)) return null
+        // „Moment“, „Warte kurz“, „Hm“, „Alles klar“: the owner thinks or acknowledges – nothing to write a report about.
+        if (SpokenControl.parse(text) != null || smallTalk(text)) return null
         val topic = TOPIC_INTRO.matchEntire(text)?.groupValues?.get(1) ?: text
         return topic(topic, assistantName)
     }
+
+    /**
+     * Not an answer to a question of the studio, even with a number in it: a question („Wie viel ist 3 mal 4?“), a
+     * dialogue word („Moment“, „Stopp“) or an order („Stell einen Timer auf 5 Minuten“) – „Nimm …“ gives the numbers.
+     */
+    fun otherTurn(answer: String, assistantName: String? = null): Boolean {
+        val text = OwnerAppLookupIntent.stripAddress(answer.trim(), assistantName).trim().trimEnd('.', '!', ' ')
+        if (text.isEmpty()) return false
+        if (text.endsWith("?") || QUESTION_WORDS.containsMatchIn(text.split(' ').first())) return true
+        if (SpokenControl.parse(text) != null) return true
+        val verb = OwnerVerbLexicon.leading(text) ?: return false
+        return verb.word.lowercase(Locale.GERMAN) !in GIVING
+    }
+
+    private fun smallTalk(text: String): Boolean {
+        val words = text.lowercase(Locale.GERMAN).split(Regex("[^\\p{L}]+")).filter { it.isNotEmpty() }
+        return words.isNotEmpty() && (words.joinToString(" ") in GREETINGS || words.all { it in SMALL_TALK })
+    }
+
+    /** Words without a subject – assent, thanks, fillers. An answer made only of them names no topic. */
+    private val SMALL_TALK = setOf("ja", "jo", "jep", "nein", "ne", "nö", "ok", "okay", "oke", "danke", "dankeschön", "vielen",
+        "bitte", "passt", "schon", "super", "cool", "toll", "prima", "perfekt", "gut", "sehr", "schön", "interessant",
+        "spannend", "alles", "klar", "ach", "so", "achso", "aha", "oh", "ah", "hm", "hmm", "hmmm", "äh", "ähm", "öhm", "genau",
+        "stimmt", "richtig", "hallo", "hi", "hey", "servus", "später", "spaeter", "mal", "noch", "egal", "lass", "sein", "es",
+        "das", "ist", "war")
+    private val GREETINGS = setOf("gute nacht", "guten abend", "guten tag", "guten morgen", "grüß gott", "grüss gott",
+        "schönen abend", "schönen tag")
+    private val GIVING = setOf("nimm", "nimmst", "nehm", "nehme")
 
     // ── The order ────────────────────────────────────────────────────────────────────────────────────────────────
 

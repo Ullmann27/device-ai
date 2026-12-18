@@ -310,6 +310,46 @@ class OwnerDocumentLaneTest {
         assertFalse(lane.awaitingAnswer())
     }
 
+    @Test fun aQuestionOfTheStudioIsAnsweredOnlyInTheVeryNextTurn() {
+        // A turn of the model or of another lane in between: a later sentence or „Ja“ belongs to that one.
+        val studio = FakeStudio()
+        val host = FakeHost(studio)
+        val lane = lane(host)
+        lane.handle("Mach mir eine Präsentation")
+        assertTrue(lane.awaitingAnswer())
+        host.acceptOwnerTurn("Wie wird das Wetter morgen?")
+        assertFalse(lane.awaitingAnswer())
+        assertFalse(lane.answer("Vulkane"))
+        assertTrue(studio.prompts.isEmpty())
+        lane.handle("Mach ein Balkendiagramm")
+        host.acceptOwnerTurn("Erzähl mir einen Witz")
+        assertFalse(lane.answer("Jänner 3, Februar 5"))
+        assertTrue(studio.shown.isEmpty())
+        lane.handle("Mach ein Säulendiagramm: Wien 12, Graz 7")
+        studio.printed!!(StudioPrintOutcome.Cancelled)
+        assertTrue(lane.awaitingAnswer())
+        host.acceptOwnerTurn("Wie spät ist es?")
+        assertFalse(lane.answer("Ja"))
+        assertEquals(1, studio.jobs.size)
+    }
+
+    @Test fun thinkingAloudOrAnotherLanesOrderIsNoAnswerToTheStudiosQuestion() {
+        val studio = FakeStudio()
+        val host = FakeHost(studio)
+        val lane = lane(host)
+        // „Worüber soll die Präsentation sein?“ – no report about „Moment“ or „Alles klar“.
+        lane.handle("Mach mir eine Präsentation")
+        listOf("Moment", "Warte kurz", "Hm", "Alles klar", "Danke, passt schon").forEach { assertFalse(it, lane.answer(it)) }
+        assertTrue(studio.prompts.isEmpty())
+        assertTrue(lane.answer("Über Photosynthese"))
+        assertEquals(1, studio.prompts.size)
+        // „Welche Zahlen …?“ – an order or a question with a number in it is no list that could not be read.
+        lane.handle("Mach ein Balkendiagramm")
+        listOf("Stell einen Timer auf 5 Minuten", "Wie viel ist 3 mal 4?", "Ruf Anna um 3 an").forEach { assertFalse(it, lane.answer(it)) }
+        assertTrue(lane.answer("Nimm drei, fünf und vier"))
+        assertEquals(StudioWords.UNREADABLE_AGAIN, host.replies.last())
+    }
+
     @Test fun aChartThatCannotHoldTheNumbersSaysWhy() {
         val studio = FakeStudio()
         val host = FakeHost(studio)
