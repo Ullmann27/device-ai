@@ -448,6 +448,28 @@ class OwnerCaseFileLaneTest {
     }
 
     /**
+     * While the file is built the lane says that „Stopp“ ends it. The stop button reaches the job through the chat
+     * turn's cancellation; the stop word of the hands-free conversation reached only a mission and a desk job. The
+     * Activity is no unit under test, so its wiring is read from the source: the job keeps its own mark while it runs,
+     * and the stop word ends it when neither a mission nor a desk job took the word.
+     */
+    @Test
+    fun theStopWordOfTheHandsFreeConversationEndsTheJobToo() {
+        val activity = listOf(File("src/main/java/at/heinz/deviceai/AgentActivity.kt"),
+            File("app/src/main/java/at/heinz/deviceai/AgentActivity.kt")).first { it.isFile }.readText()
+        val stopBranch = activity.substringAfter("ContinuousConversationMode.Decision.STOP -> {").substringBefore("}")
+        assertTrue(stopBranch, stopBranch.contains("if (!ownerMission.intercept(spoken.trim()) && " +
+            "!ownerDocumentDesk.stop(spoken.trim())) stopOwnerAreaDeviceJob()"))
+        val job = activity.indexOf("override fun <T> runDeviceJob(")
+        val worker = activity.indexOf("localAgentExecutor.execute {", job)
+        assertTrue(job in 0 until worker)
+        assertTrue(activity.indexOf("ownerAreaDeviceCancellation = token", job) in job until worker)
+        assertTrue(activity.indexOf("if (ownerAreaDeviceCancellation === token) ownerAreaDeviceCancellation = null", job) > worker)
+        val stop = activity.substringAfter("private fun stopOwnerAreaDeviceJob(): Boolean {").substringBefore("\n    }")
+        assertTrue(stop, stop.indexOf("token.cancel()") in 0 until stop.indexOf("cancelLocalRequest("))
+    }
+
+    /**
      * The displays of the lane's answers on the real deck: every directive is taken ([Command03HoloDeck.present]) and,
      * once everything is spoken, stands in the deck's snapshot. The snapshots are written for a look at the page in a
      * browser (build/akte-holo/answers.json); the papers are the invented ones of [CaseFixture].

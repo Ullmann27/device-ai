@@ -13113,6 +13113,20 @@ class AgentActivity : Activity() {
         at.heinz.deviceai.lanes.OwnerAreaLanes(at.heinz.deviceai.lanes.OwnerAreaRegistry.lanes(host),
             log = { line -> android.util.Log.i("ContinuumAreaLanes", line) })
     }
+    /** The own mark of the area job on the device that runs now (OwnerAreaAdapter.runDeviceJob); null while none runs. */
+    private var ownerAreaDeviceCancellation: at.heinz.deviceai.cognitive.DeliberationCancellation? = null
+
+    /**
+     * The hands-free stop word also ends a running area job on the device (the case file's build, a quote check), as
+     * it ends a desk job: the job's own mark first, then the general STOP of the running job. The lane says what was
+     * not done once the worker has returned. @return false when no area job runs.
+     */
+    private fun stopOwnerAreaDeviceJob(): Boolean {
+        val token = ownerAreaDeviceCancellation ?: return false
+        token.cancel()
+        cancelLocalRequest(preserveContinuousMode = continuousConversation.active, announceDraftStop = false)
+        return true
+    }
 
     private fun ownerAreaPermissionResult(requestCode: Int, grantResults: IntArray): Boolean {
         if (requestCode != OWNER_AREA_PERMISSION_CODE) return false
@@ -13271,6 +13285,7 @@ class AgentActivity : Activity() {
             activeChiefTurn = turn
             turn.acknowledge()?.let { cockpitTriggers.commandAcknowledged(turn.turnId, request) }
             activeChatCancellation = token
+            ownerAreaDeviceCancellation = token
             activeLocalRequest = true
             setBusy(true)
             fun stopped() = runCatching { token.throwIfCancelled() }.isFailure
@@ -13328,6 +13343,7 @@ class AgentActivity : Activity() {
             localAgentExecutor.execute {
                 val result = runCatching { work(job) }
                 runOnUiThread {
+                    if (ownerAreaDeviceCancellation === token) ownerAreaDeviceCancellation = null
                     if (isFinishing || isDestroyed) return@runOnUiThread
                     val ended = stopped()
                     val ours = activeChatCancellation === token
@@ -19697,8 +19713,9 @@ class AgentActivity : Activity() {
             }
             at.heinz.deviceai.cognitive.ContinuousConversationMode.Decision.STOP -> {
                 // „Stopp“ also ends a running document-desk job (search, page summary); it says what was not done.
-                // A mission takes the stop word first, so its remaining steps are not started.
-                if (!ownerMission.intercept(spoken.trim())) ownerDocumentDesk.stop(spoken.trim())
+                // A mission takes the stop word first, so its remaining steps are not started. An area job on the
+                // device (the case file's build) ends the same way, as its lane tells the owner.
+                if (!ownerMission.intercept(spoken.trim()) && !ownerDocumentDesk.stop(spoken.trim())) stopOwnerAreaDeviceJob()
                 endContinuousConversation("Gesprächsmodus beendet.")
             }
             at.heinz.deviceai.cognitive.ContinuousConversationMode.Decision.PAUSE ->
