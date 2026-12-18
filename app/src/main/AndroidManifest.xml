@@ -12,6 +12,14 @@
     <uses-feature android:name="android.hardware.camera.autofocus" android:required="false" />
     <!-- Required on Android 14+ to schedule JobScheduler network-constrained tasks. -->
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <!-- Auto („Lies die Fehler vom Auto aus“): a serial Bluetooth connection to an OBD plug the owner has already
+         paired. BLUETOOTH_CONNECT (Android 12+) is asked at runtime the first time he asks for the car; BLUETOOTH
+         covers Android 11 and older. No scan, no location, no pairing, Bluetooth is never switched on, and the plug
+         is only read (see car/AndroidObdTransport and NormalInstallManifestTest). Devices without Bluetooth can still
+         install the app. -->
+    <uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" />
+    <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
+    <uses-feature android:name="android.hardware.bluetooth" android:required="false" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />

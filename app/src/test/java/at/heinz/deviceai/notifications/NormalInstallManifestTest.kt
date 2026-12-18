@@ -50,7 +50,42 @@ class NormalInstallManifestTest {
             "android.permission.MANAGE_EXTERNAL_STORAGE",
             // Added deliberately for the daily briefing (19.11.2026), see readCalendarIsTheOnlyPermissionAddedForTheBriefing.
             "android.permission.READ_CALENDAR",
+            // Added deliberately for the car lane (18.12.2026), see bluetoothConnectIsTheOnlyPermissionAddedForTheCarLane.
+            "android.permission.BLUETOOTH", "android.permission.BLUETOOTH_CONNECT",
             "com.termux.permission.RUN_COMMAND"))
+    }
+
+    /**
+     * Car lane („Lies die Fehler vom Auto aus“, area auto, 18.12.2026): a serial Bluetooth connection to an OBD plug the
+     * owner has already paired. BLUETOOTH_CONNECT is the one runtime permission added for it (Android 12+, Android asks
+     * the owner the first time he asks for the car); BLUETOOTH, a normal permission, only up to Android 11
+     * (maxSdkVersion 30). No scan, advertise, admin or privileged Bluetooth permission comes with it: the lane never
+     * searches, pairs or switches Bluetooth on, so it needs no location either. Bluetooth is not required to install.
+     * Whether Play Protect accepts a normally installed build with this declaration is NOT verified by this test –
+     * only the device can show that.
+     */
+    @Test fun bluetoothConnectIsTheOnlyPermissionAddedForTheCarLane() {
+        val manifest = source("src/main/AndroidManifest.xml").replace(Regex("<!--[\\s\\S]*?-->"), "")
+        val declared = Regex("<uses-permission\\s+android:name=\"([^\"]+)\"").findAll(manifest).map { it.groupValues[1] }.toList()
+        assertTrue(declared.count { it == "android.permission.BLUETOOTH_CONNECT" } == 1)
+        assertTrue(declared.count { it == "android.permission.BLUETOOTH" } == 1)
+        listOf("BLUETOOTH_SCAN", "BLUETOOTH_ADMIN", "BLUETOOTH_ADVERTISE", "BLUETOOTH_PRIVILEGED", "ACCESS_BACKGROUND_LOCATION").forEach {
+            assertFalse(it, declared.contains("android.permission.$it"))
+        }
+        // The legacy permission ends with Android 11, and the hardware is optional.
+        assertTrue(Regex("<uses-permission\\s+android:name=\"android.permission.BLUETOOTH\"\\s+android:maxSdkVersion=\"30\"\\s*/>")
+            .containsMatchIn(manifest))
+        assertTrue(Regex("<uses-feature\\s+android:name=\"android.hardware.bluetooth\"\\s+android:required=\"false\"\\s*/>")
+            .containsMatchIn(manifest))
+        // A paired plug, the serial port profile, nothing else: no search, no pairing, no switching on.
+        val transport = source("src/main/java/at/heinz/deviceai/car/AndroidObdTransport.kt")
+        assertTrue(transport.contains("createRfcommSocketToServiceRecord(SERIAL_PORT)"))
+        assertTrue(transport.contains("00001101-0000-1000-8000-00805F9B34FB"))
+        assertTrue(transport.contains("bondedDevices"))
+        listOf("startDiscovery", "cancelDiscovery", "createBond", "setPin", "ACTION_REQUEST_ENABLE", ".enable()",
+            "createInsecureRfcomm", "getMethod(", "BluetoothLeScanner", "BLUETOOTH_SCAN").forEach {
+            assertFalse(it, transport.contains(it))
+        }
     }
 
     /**
