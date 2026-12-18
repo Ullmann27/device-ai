@@ -114,6 +114,29 @@ class NormalInstallManifestTest {
         assertTrue(build.contains("manifest.srcFile(\"src/notificationAccess/AndroidManifest.xml\")"))
     }
 
+    /**
+     * Full edition of the owner (area handy, 18.12.2026): call, call-log and SMS permissions plus the listener come only
+     * from app/src/vollversion and only with -PcontinuumVollversion=true – never by default, never together with
+     * continuumNotificationAccess (one manifest file per source set), and the switch touches no signing setting. The
+     * normal build stays as pinned above. Whether Play Protect lets such an APK install outside adb is NOT verified here.
+     */
+    @Test fun theFullEditionIsMergedOnlyOnExplicitRequestAndNeverWithTheListenerSwitch() {
+        val build = source("build.gradle.kts")
+        assertTrue(build.contains("providers.gradleProperty(\"continuumVollversion\").orNull"))
+        assertTrue(build.contains("if (continuumVollversionText == \"true\")"))
+        assertTrue(build.contains("manifest.srcFile(\"src/vollversion/AndroidManifest.xml\")"))
+        assertTrue(build.contains("require(continuumVollversionText == null || continuumVollversionText in setOf(\"true\", \"false\"))"))
+        assertTrue(build.contains("require(continuumVollversionText != \"true\" || providers.gradleProperty(\"continuumNotificationAccess\").orNull != \"true\")"))
+        val block = build.substring(build.indexOf("val continuumVollversionText"), build.indexOf("manifest.srcFile(\"src/vollversion/AndroidManifest.xml\")"))
+        for (signing in listOf("signingConfig", "storeFile", "storePassword", "keyAlias", "keyPassword", "continuumLocalRenderUnsigned"))
+            assertFalse(signing, block.contains(signing))
+        val overlay = source("src/vollversion/AndroidManifest.xml").replace(Regex("<!--[\\s\\S]*?-->"), "")
+        for (permission in listOf("CALL_PHONE", "ANSWER_PHONE_CALLS", "READ_CALL_LOG", "READ_SMS", "SEND_SMS"))
+            assertTrue(permission, overlay.contains("android.permission.$permission"))
+        for (never in listOf("RECEIVE_SMS", "WRITE_SMS", "READ_PHONE_STATE", "WRITE_CALL_LOG", "PROCESS_OUTGOING_CALLS"))
+            assertFalse(never, overlay.contains("android.permission.$never"))
+    }
+
     @Test fun theSettingsSayHonestlyWhenAnnouncementsAreNotPartOfTheInstallation() {
         val activity = source("src/main/java/at/heinz/deviceai/AgentActivity.kt")
         assertTrue(activity.contains("NotificationAnnouncementSettings.isSupported(this)"))

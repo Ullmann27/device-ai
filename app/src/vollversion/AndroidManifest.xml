@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Overlay of the FULL edition (the owner's own installation). NOT merged by any build yet: wiring it in is a change
-     to app/build.gradle.kts and belongs to the coordinator (proposed switch: -PcontinuumVollversion=true, never
-     together with -PcontinuumNotificationAccess=true, because a source set has one manifest file).
+<!-- Overlay of the FULL edition (the owner's own installation). Merged into debug and release only with
+     -PcontinuumVollversion=true (app/build.gradle.kts), never together with -PcontinuumNotificationAccess=true, because
+     a source set has one manifest file. The app reads its edition from the installed manifest (OwnerPhoneLane).
 
      It declares exactly what the phone abilities of the full edition need (at.heinz.deviceai.phone.PhoneAbilities
      .overlayPermissions; the test PhoneOverlayManifestTest keeps both in step) and the notification listener, which
