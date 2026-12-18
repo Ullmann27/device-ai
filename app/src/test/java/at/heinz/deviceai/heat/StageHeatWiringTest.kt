@@ -85,6 +85,8 @@ class StageHeatWiringTest {
         val code = collector.lines().map { it.substringBefore("//") }.joinToString("\n")
         assertEquals("the walk over all files runs only inside the throttle", 2, Regex("\\bstorage\\(\\)").findAll(code).count())
         assertTrue(collector.contains("val storage = storageStats.get(SystemClock.elapsedRealtime())"))
-        assertTrue(activity.contains("if (stageRest.level == at.heinz.deviceai.heat.StageRestPolicy.Level.AWAKE) 5_000L else 30_000L"))
+        val refresh = body(activity, "private val dashboardRefresh = object : Runnable")
+        assertTrue(refresh.contains("if (stageRest.level == at.heinz.deviceai.heat.StageRestPolicy.Level.AWAKE || !hasWindowFocus()) 5_000L"))
+        assertTrue("slow only while the stage rests and no dialog is in front", refresh.contains("else 30_000L"))
     }
 }
