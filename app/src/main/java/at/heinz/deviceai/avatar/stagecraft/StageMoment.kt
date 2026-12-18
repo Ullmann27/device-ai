@@ -25,7 +25,10 @@ data class StageMoment(
     val board: Boolean,
     val presence: AvatarState,
     val quality: Quality,
-    /** The page's effects tier is "rest": the device itself computes, so nothing on the stage may move. */
+    /**
+     * Nothing on the stage may move: the device itself computes (the page's effects tier "rest"), or the stage's rest
+     * level of the Wärme area is not "awake" ([fromSnapshot], board 050).
+     */
     val resting: Boolean,
     /** A work scene (computer, mail, cleaning …) owns the middle of the stage. */
     val workScene: Boolean,
@@ -77,6 +80,8 @@ data class StageMoment(
         private val DISPLAY_SLOTS = setOf("D1", "D2", "D3", "D4")
         /** No token of the stage is longer; anything longer is not looked at. */
         private const val MAX_TOKEN = 24
+        /** The one rest level at which the stage may move (heat/StageRestPolicy.Level.AWAKE). */
+        private const val REST_AWAKE = "awake"
         /** More entries than the room has places are not walked. */
         private const val MAX_DISPLAY_ENTRIES = 16
 
@@ -115,9 +120,18 @@ data class StageMoment(
         /**
          * Reads the moment from the stage snapshot. A snapshot without a `holo` field is a stage without the
          * Holo-Deck: readable, deck closed. [narrow] is not part of the snapshot; the caller knows the stage's width.
+         * The Wärme area's record `rest` ({level: "awake" | "calm" | "still", …}), once the stage carries it, rests the
+         * moment at every level but "awake" – also when it cannot be read; without the record nothing changes.
          */
         fun fromSnapshot(snapshot: JSONObject?, narrow: Boolean, wish: OwnerWish = OwnerWish.AUTO): StageMoment {
             if (snapshot == null) return QUIET.copy(readable = false, quality = Quality.REDUCED, narrow = narrow, wish = wish)
+            val rest = snapshot.opt("rest")
+            val restLevelQuiet = rest != null && rest != JSONObject.NULL && (rest as? JSONObject)?.opt("level") != REST_AWAKE
+            val moment = fromStage(snapshot, narrow, wish)
+            return if (restLevelQuiet) moment.copy(resting = true) else moment
+        }
+
+        private fun fromStage(snapshot: JSONObject, narrow: Boolean, wish: OwnerWish): StageMoment {
             val holo = snapshot.optJSONObject("holo")
             var count = 0
             holo?.optJSONArray("displays")?.let { list ->

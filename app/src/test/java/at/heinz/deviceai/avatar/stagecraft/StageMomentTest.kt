@@ -160,6 +160,26 @@ class StageMomentTest {
         assertTrue(resting("THINKING", busy = false, cloudBrain = JSONObject.NULL))
     }
 
+    @Test fun theWaermeRestLevelRestsTheStageAtEveryLevelButAwake() {
+        // Board 050: the body only at rest level "awake". Without the record (today's snapshot) nothing changes.
+        fun resting(rest: Any?) = StageMoment.fromSnapshot(snapshot(presence = "IDLE", cloudBrain = true)
+            .also { if (rest != null) it.put("rest", rest) }, narrow = false).resting
+        assertFalse(resting(null))
+        assertFalse(resting(JSONObject.NULL))
+        assertFalse(resting(JSONObject().put("level", "awake").put("frameCap", 30)))
+        assertTrue(resting(JSONObject().put("level", "calm").put("frameCap", 12)))
+        assertTrue(resting(JSONObject().put("level", "still")))
+        // A record that cannot be read is no permission to move.
+        for (value in listOf<Any>(JSONObject(), JSONObject().put("level", "AWAKE"), JSONObject().put("level", 1),
+            JSONObject().put("level", JSONObject.NULL), "awake", true, 0)) assertTrue(value.toString(), resting(value))
+        // The rest level only adds rest: a device that computes rests whatever the level says.
+        assertTrue(StageMoment.fromSnapshot(snapshot(presence = "THINKING", cloudBrain = false)
+            .put("rest", JSONObject().put("level", "awake")), narrow = false).resting)
+        // Everything else of the moment is read as before.
+        val calm = StageMoment.fromSnapshot(snapshot(focus = "D1").put("rest", JSONObject().put("level", "calm")), narrow = false)
+        assertEquals(StageMoment.fromSnapshot(snapshot(focus = "D1"), narrow = false).copy(resting = true), calm)
+    }
+
     @Test fun readRefusesDisplayCountsTheRoomCannotHave() {
         fun read(displays: Int) = StageMoment.read(deckOpen = true, mode = "talk", focus = null, displays = displays,
             board = false, presence = "IDLE", quality = "FULL", busy = false, cloudBrain = true, workScene = false, narrow = false)
