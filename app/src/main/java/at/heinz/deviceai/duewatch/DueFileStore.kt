@@ -28,9 +28,10 @@ internal class DueFileStore(dir: File) : DueStore {
         }
     }
 
+    /** Deletes the book; a book that is still there afterwards is an [IOException] – „Gelöscht“ is said only when it is gone. */
     override fun delete() {
         temp.delete()
-        file.delete()
+        if (!file.delete() && file.exists()) throw IOException("book not deleted")
     }
 
     companion object {

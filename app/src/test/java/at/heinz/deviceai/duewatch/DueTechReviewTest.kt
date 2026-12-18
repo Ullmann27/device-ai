@@ -7,8 +7,12 @@ import at.heinz.deviceai.lanes.OwnerAreaHost
 import at.heinz.deviceai.lanes.OwnerAreaLanes
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.File
+import java.io.IOException
+import java.nio.file.Files
 import java.time.Clock
 import java.time.Instant
 import java.time.LocalDate
@@ -222,5 +226,60 @@ class DueTechReviewTest {
             time = LocalTime.of(9, 0)), vienna)
         assertFalse(timed.allDay)
         assertEquals(LocalDateTime.of(2026, 12, 19, 9, 0).atZone(vienna).toInstant().toEpochMilli(), timed.beginMillis)
+    }
+
+    // ---------------------------------------------------------------------------------------------------------------
+    // (g) Nothing is claimed that is not known.
+
+    @Test fun afterTheEditorANoClaimsNothingAboutTheCalendar() {
+        assertTrue(say("Ich hab einen gelben Zettel vom Gericht, abholbereit ab Montag"))
+        assertTrue(say("Rekurs, vierzehn Tage"))
+        assertTrue(say("ja"))
+        assertEquals(1, calendar.opened.size)
+        // The owner may have saved it or not: the app does not know, so it says nothing about the calendar.
+        assertTrue(say("passt schon"))
+        assertFalse(host.replies.last(), host.replies.last().contains("kein Kalendereintrag"))
+        assertEquals(DueCalendarState.OPENED, book().single().calendar)
+    }
+
+    @Test fun aFailedChangeDoesNotSayTheEntryIsGone() {
+        store.text = DueBook.encode(listOf(DueEntry(id = "plan01", kind = DueKind.PLAN, title = "die Vignette",
+            due = LocalDate.of(2026, 12, 25))))
+        store.failWrites = true
+        assertTrue(say("Erledigt: Vignette"))
+        assertFalse(host.replies.single(), host.replies.single().contains("steht es nicht"))
+        assertTrue(host.replies.single(), host.replies.single().contains("unverändert"))
+        val entry = book().single()
+        assertFalse(entry.done)
+    }
+
+    @Test fun aFileThatCannotBeDeletedIsNoSilentSuccess() {
+        val dir = Files.createTempDirectory("waechter-technik").toFile()
+        try {
+            // The book's place is taken by something that cannot be removed with it.
+            val place = File(dir, DueFileStore.FOLDER + "/" + DueFileStore.NAME)
+            check(place.mkdirs())
+            File(place, "inhalt").writeText("x")
+            val failed = runCatching { DueFileStore(dir).delete() }.exceptionOrNull()
+            assertTrue("delete() must fail loudly when the book is still there", failed is IOException)
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test fun aRemovedEverythingIsOnlySaidWhenTheFileIsGone() {
+        val dir = Files.createTempDirectory("waechter-technik").toFile()
+        try {
+            val real = DueFileStore(dir)
+            val own = OwnerAreaLanes(listOf(OwnerDueLane(host, clock, store = { real }, calendar = { calendar })))
+            assertTrue(own.handle("Erinnere mich am Freitag an die Vignette"))
+            assertTrue(own.handle("Lösch alle Fristen und Vorhaben"))
+            assertTrue(own.serve("ja"))
+            assertTrue(host.replies.last(), host.replies.last().startsWith("Gelöscht"))
+            assertFalse(real.file.exists())
+            assertNull(real.read())
+        } finally {
+            dir.deleteRecursively()
+        }
     }
 }

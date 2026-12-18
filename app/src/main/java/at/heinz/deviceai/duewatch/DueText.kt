@@ -190,6 +190,8 @@ internal object DueText {
     const val GONE = "Den Eintrag finde ich nicht mehr in meiner Liste."
     const val DROPPED = "Gut, dann lasse ich es."
     const val NOT_SAVED = "Speichern ging gerade nicht – in meiner Liste steht es nicht. Versuch es bitte gleich noch einmal."
+    /** A change of the list (done, deleted, moved, recalculated) that could not be written: the list is as it was. */
+    const val NOT_CHANGED = "Speichern ging gerade nicht – meine Liste ist unverändert. Versuch es bitte gleich noch einmal."
     const val NO_VORFRIST = "Gut, kein Vorfrist-Eintrag."
 
     /** „Rechne die Frist neu“: the questions again; the new result replaces the old entry. */
@@ -347,6 +349,8 @@ internal object DueText {
         "Sag danach ‚gespeichert‘, dann schau ich nach."
     const val CALENDAR_NO_DEADLINE = "Gut, kein Kalendereintrag. Die Frist bleibt in meiner Liste, ich nenne sie dir im Briefing."
     const val CALENDAR_NO_PLAN = "Gut, kein Kalendereintrag. Es bleibt in meiner Liste."
+    /** „Nein“ after the editor was open: whether the owner saved there is not known, so nothing is said about it. */
+    const val NOT_LOOKED = "Gut, dann schau ich nicht nach. In meiner Liste steht es so oder so."
     const val CALENDAR_FAILED = "Ich konnte den Kalender nicht öffnen. Es steht trotzdem in meiner Liste."
     const val READ_PERMISSION = "Damit ich nachsehen kann, ob der Eintrag drin ist, brauche ich das Leserecht für den Kalender."
     const val READ_REFUSED = "Ohne Leserecht kann ich nicht prüfen, ob der Eintrag drin ist."

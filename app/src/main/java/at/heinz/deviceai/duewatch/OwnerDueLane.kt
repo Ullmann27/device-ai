@@ -309,7 +309,9 @@ internal class OwnerDueLane(
             length = AustrianDeadlines.lengthText(length, unit), authority = f.authority, remedy = f.remedy, exception = f.exception,
             steps = DueText.tafelLines(result), created = created(), vorfrist = AustrianDeadlines.vorfrist(result.lastDay, today))
         val old = case.replaces?.let(book::byId)
-        val added = saving(request) { if (old != null) book.replace(old.id, entry) else book.add(entry) }.getOrElse { return }
+        val added = saving(request, if (old != null) DueText.NOT_CHANGED else DueText.NOT_SAVED) {
+            if (old != null) book.replace(old.id, entry) else book.add(entry)
+        }.getOrElse { return }
         when (added) {
             is AddResult.Added -> {
                 lastComputed = Computed(added.entry.id, host.sessionId, host.nowMillis())
@@ -450,12 +452,9 @@ internal class OwnerDueLane(
         take(request)
         val entry = entry(request, ask.id) ?: return true
         if (!saved) {
-            if (!ask.vorfrist) runCatching { book.update(entry.copy(calendar = DueCalendarState.NONE)) }
-            host.reply(request, when {
-                ask.vorfrist -> DueText.NO_VORFRIST
-                entry.kind == DueKind.DEADLINE -> DueText.CALENDAR_NO_DEADLINE
-                else -> DueText.CALENDAR_NO_PLAN
-            })
+            // The editor was open: whether he saved there is not known. The entry stays „opened“ – the list looks
+            // again when it may read the calendar – and nothing is said about the calendar.
+            host.reply(request, DueText.NOT_LOOKED)
             return true
         }
         check(request, entry, ask.vorfrist)
@@ -764,12 +763,12 @@ internal class OwnerDueLane(
     private fun perform(request: String, act: Act, entry: DueEntry, whenText: String?) {
         when (act) {
             Act.DONE -> {
-                val done = saving(request) { book.done(entry.id) }.getOrElse { return }
+                val done = saving(request, DueText.NOT_CHANGED) { book.done(entry.id) }.getOrElse { return }
                 host.activity(LOG_CHANGED)
                 host.reply(request, DueText.done(done ?: entry))
             }
             Act.REMOVE -> {
-                val gone = saving(request) { book.remove(entry.id) }.getOrElse { return }
+                val gone = saving(request, DueText.NOT_CHANGED) { book.remove(entry.id) }.getOrElse { return }
                 host.activity(LOG_CHANGED)
                 host.reply(request, DueText.removed(gone ?: entry))
             }
@@ -792,7 +791,7 @@ internal class OwnerDueLane(
 
     private fun moveTo(request: String, id: String, day: LocalDate, time: LocalTime?) {
         val before = book.byId(id) ?: return host.reply(request, DueText.GONE)
-        val moved = saving(request) { book.move(id, day, time) }.getOrElse { return }
+        val moved = saving(request, DueText.NOT_CHANGED) { book.move(id, day, time) }.getOrElse { return }
         if (moved == null) return host.reply(request, DueText.G9)
         host.activity(LOG_CHANGED)
         host.reply(request, DueText.moved(moved, today(), before.calendar != DueCalendarState.NONE))
@@ -819,7 +818,8 @@ internal class OwnerDueLane(
         }
         if (!read()) return true.also { broken(request) }
         val hadCalendar = book.all().any { matches(it, ask.filter) && it.calendar != DueCalendarState.NONE }
-        val removed = saving(request) { book.removeAll(ask.filter) }.getOrElse { return true } ?: return true.also { broken(request) }
+        val removed = saving(request, DueText.NOT_CHANGED) { book.removeAll(ask.filter) }.getOrElse { return true }
+            ?: return true.also { broken(request) }
         host.activity(LOG_CHANGED)
         host.reply(request, if (removed == 0) DueText.NOTHING_TO_REMOVE else DueText.removedAll(removed, hadCalendar))
         return true
@@ -902,11 +902,15 @@ internal class OwnerDueLane(
         DueFilter.PLANS -> entry.kind == DueKind.PLAN
     }
 
-    /** A change of the book; a failure of the file is said, nothing is pretended. */
-    private inline fun <T> saving(request: String, change: () -> T): Result<T> = runCatching(change).onFailure {
-        host.activity(LOG_NOT_SAVED)
-        host.reply(request, DueText.NOT_SAVED)
-    }
+    /**
+     * A change of the book; a failure of the file is said, nothing is pretended: [failed] is [DueText.NOT_SAVED] for a
+     * new entry and [DueText.NOT_CHANGED] for a change of the list (the book changes only after a write that worked).
+     */
+    private inline fun <T> saving(request: String, failed: String = DueText.NOT_SAVED, change: () -> T): Result<T> =
+        runCatching(change).onFailure {
+            host.activity(LOG_NOT_SAVED)
+            host.reply(request, failed)
+        }
 
     private fun ask(question: Ask, limit: Long = QUESTION_MS) {
         open = Open(question, host.sessionId, host.ownerTurn, host.nowMillis(), limit)
