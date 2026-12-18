@@ -116,6 +116,10 @@ internal class OwnerDueLane(
             recurring(request, wish)
             return true
         }
+        if (wish is DueWish.Soon) {
+            host.reply(request, DueText.SOON)
+            return true
+        }
         if (!read()) {
             broken(request)
             return true
@@ -135,7 +139,7 @@ internal class OwnerDueLane(
             is DueWish.Delete -> act(request, Act.REMOVE, wish.ref, wish.kind)
             is DueWish.DeleteAll -> deleteAll(request, wish.filter)
             is DueWish.Recalc -> wish.ref?.let { act(request, Act.RECALC, it, DueKind.DEADLINE) } ?: recent(request, Act.RECALC)
-            is DueWish.Recurring -> Unit
+            is DueWish.Recurring, is DueWish.Soon -> Unit
         }
         return true
     }

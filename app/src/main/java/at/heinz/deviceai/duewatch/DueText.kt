@@ -400,6 +400,9 @@ internal object DueText {
         "eingetragen ist erst dann etwas."
     const val RECURRING_NO = "Gut, dann lasse ich es."
     const val RECURRING_FAILED = "Ich konnte den Kalender nicht öffnen."
+    /** „Erinnere mich in zehn Minuten …“: no alarm, no timer – said, nothing noted. */
+    const val SOON = "So kurzfristig melde ich mich nicht von selbst – einen Wecker habe ich nicht. Stell dir dafür bitte " +
+        "einen Timer in der Uhr-App. Vorhaben mit einem Tag merke ich mir gern."
 
     // § 4 D–G: list, keeping, calculation.
     const val EMPTY = "Es laufen keine Fristen und du hast nichts vorgemerkt."

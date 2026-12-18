@@ -67,6 +67,8 @@ internal sealed interface DueWish {
     data class Recurring(val what: String, val text: String, val cadence: DueCadence, val weekday: DayOfWeek?) : DueWish
     /** „Ich muss bis Freitag noch die Unterlagen abgeben“: noted only after the owner's yes. */
     data class NoteDue(val what: String, val dayText: String) : DueWish
+    /** „Erinnere mich in zehn Minuten an den Herd“: the lane has no alarm; it says so, notes nothing and opens nothing. */
+    data class Soon(val what: String) : DueWish
     data class ListAll(val filter: DueFilter, val ref: String? = null) : DueWish
     data class Explain(val ref: String? = null) : DueWish
     data class CalendarCheck(val ref: String? = null) : DueWish
@@ -141,6 +143,38 @@ internal object DueWishes {
     private val RECURRING = rx("""\b(jeden|jede|jedes|immer am|täglich|wöchentlich|monatlich|jährlich|stündlich|""" +
         """$EVERY_N (minuten|stunden|tage|wochen|monate))\b""")
     private val SHORT_CADENCE = rx("""\b($EVERY_N (minuten|stunden)|stündlich|jede (minute|stunde|halbe stunde|viertelstunde))\b""")
+    // Technical cross-check: what is no reminder of this area – it goes on to the other areas or the model. A negated
+    // one („Erinnere mich morgen nicht an …“), one bound to a condition, a place or a moment the lane cannot see („…,
+    // wenn ich in Linz bin“, „beim Tanken“), a look back („an gestern“, „daran, was ich dir gesagt habe“), two orders in
+    // one sentence („… und ruf Anna an“, two days). A vague time („später“, „im März“) is no title: the lane asks the
+    // day. Minutes and hours: no alarm here, said honestly ([DueWish.Soon]).
+    private val FILLERS = rx("""^(?:(?:bitte|unbedingt|auf jeden fall|rechtzeitig|nochmal|noch einmal|noch mal|noch|ja|doch|mal|""" +
+        """einmal|lieber|bloß|besser|eher|also|aber|dann|eigentlich|vielleicht|halt|eben|schon|gleich)\b,?\s*)+""")
+    private val NEGATED = rx("""^(?:nicht|nie|niemals|nimmer|keinesfalls|nichts|kein\p{L}*|auf keinen fall)\b""")
+    private val CONDITION = rx("""\b(wenn|sobald|falls|sofern|bevor|nachdem|während|solange)\b""")
+    private val PAST = rx("""\b(gestern|vorgestern|vorhin|damals|neulich|letzte woche|letzten monat|letztes jahr|letztes mal|""" +
+        """das letzte mal)\b""")
+    private const val MONTH_NAMES = """jänner|januar|feber|februar|märz|april|mai|juni|juli|august|september|oktober|""" +
+        """november|dezember"""
+    private val VAGUE_LEAD = rx("""^(?:später|bald|demnächst|irgendwann|bei gelegenheit|in nächster zeit|in den nächsten tagen|""" +
+        """diese woche|unter der woche|(?:am )?(?:anfang|mitte|ende) (?:der|nächster|kommender) woche|""" +
+        """(?:am|übers|nächstes|kommendes|dieses) wochenende|nächstes jahr|nächsten monat|""" +
+        """kommenden monat|im (?:$MONTH_NAMES|frühling|frühjahr|sommer|herbst|winter))\b,?\s*""")
+    private val PLACE_LEAD = rx("""^(?:(?:in|im|ins|beim|bei|auf|am|an der|an dem|vor|vorm|nach|zur|zum)\s+""" +
+        """(?!(?:an|ans|daran|dran|mittag|abend|morgen|vormittag|nachmittag|ende)\b)\p{L}|""" +
+        """(?:unterwegs|daheim|zuhause|zu hause|dort|hier|draußen)\b)""")
+    private val SHORT_TERM = rx("""\b(?:gleich|sofort|nachher|in kürze|in (?:einer|einer halben|einer viertel|einer dreiviertel|""" +
+        """\d{1,3}|ein paar|paar|zwei|drei|vier|fünf|zehn|fünfzehn|zwanzig|dreißig|vierzig|fünfzig) """ +
+        """(?:minute|minuten|stunde|stunden|viertelstunde))\b""")
+    private val SECOND_ORDER = rx("""(?:\b(?:und|oder|dann|danach|außerdem)|[,;])\s+(?:dann\s+)?(?:ruf|rufe|schalt|schalte|""" +
+        """navigier|navigiere|spiel|spiele|zeig|zeige|öffne|öffn|schreib|schreibe|schick|schicke|sende|sag|sage|lies|such|suche|""" +
+        """stell|stelle|dreh|drehe|start|starte|erinner|erinnere|erinnre|merk|merke|lösch|lösche|trag|trage|setz|setze|weck|""" +
+        """wecke|berechne|rechne|prüf|prüfe|lade|druck|drucke|speicher|speichere|mach|mache|fahr|fahre|leg|lege)\b""")
+    private val FUNCTION_ONLY = rx("""^(?:an|ans|am|daran|dran|das|dies|es|dich|mich|dort|da|hier|was|etwas|alles)$""")
+    private val AND = rx("""\bund\b""")
+    private val LOOK_BACK = rx("""^(?:(?:das|dies|dem|den|der|die|alles),?\s+)?(?:was|wer|wen|wem|wie|wo|wohin|woher|warum|wieso|""" +
+        """weshalb|wann|ob|welche[nmrs]?)\b""")
+
     private val NOTE_SENTENCE = rx("""^ich (muss|soll|sollte|will|möchte) (bis|spätestens)( zum| am| bis)? (DAY) (noch )?(.{2,120})$""")
     private val NOTE_FRONT = rx("""^bis (DAY) (muss|soll|sollte) ich (noch )?(.{2,120})$""")
     private val NOT_A_NOTE = rx("""\b(kannst du|hast du|weißt du|wie|was|warum|tipps?|hilf)\b""")
@@ -156,6 +190,21 @@ internal object DueWishes {
     private val EVENT = rx("""\b(bekommen|gekriegt|erhalten|zugestellt|abgeholt|hinterlegt|zugegangen|eingelangt|gekommen|gehabt|""" +
         """gefunden|liegt|lag|abholbereit|abholbar|im (post|brief)kasten|über justizonline|elektronisch)\b|^(ich )?(hab|habe)\b""")
     private val QUESTION_OK = rx("""\b(bis wann|wann endet|frist|letzte tag|letzter tag)\b""")
+    // Technical cross-check: a deadline case begins only with the owner's own report. An order of another area that
+    // names a letter („Fass den Beschluss zusammen, den ich bekommen habe“, „Schreib Anna eine SMS: …“), a question
+    // said without „?“ („Hab ich einen Bescheid bekommen“, „Was steht im Beschluss …“) or a letter that did not come
+    // („Ich habe keinen Beschluss bekommen“) is none. „Hab einen gelben Zettel gefunden“ (without „ich“) stays a report.
+    private val ORDER_START = rx("""^(?:bitte )?(?:fass|lies|les|öffne|öffn|zeig|zeige|such|suche|mach|mache|speicher|speichere|""" +
+        """scann|scanne|schreib|schreibe|sag|sage|schick|schicke|sende|leite|lade|druck|drucke|übersetz|übersetze|kopier|""" +
+        """kopiere|teil|teile|exportier|exportiere|vergleich|vergleiche|prüf|prüfe|analysier|analysiere|erstell|erstelle|leg|""" +
+        """lege|fotografier|fotografiere|notier|notiere|trag|trage|ruf|rufe|spiel|spiele|navigier|navigiere|hol|hole|bring|""" +
+        """bringe)\b(?! mal\b)(?! einmal\b)""")
+    private val QUESTION_START = rx("""^(?:bitte )?(?:(?:hab|habe|hätte|hatte) ich|hast|hat|hattest|ist|sind|war|waren|wurde|""" +
+        """wurden|kam|kommt|gibt|gab|liegt|lag|kann|kannst|könnte|könntest|weißt|wisst|muss|musst|soll|sollte|darf|wann|was|wo|""" +
+        """wie|warum|wieso|weshalb|wer|wem|wen|welche[nmrs]?|ob)\b""")
+    private val NO_BEFORE = rx("""\b(?:kein|keine|keinen|keinem|keiner|keines)\s+(?:\p{L}+\s+)?$""")
+    private val NOT_RECEIVED = rx("""\b(?:nicht|nie|niemals)\s+(?!(?:da|dort|zu ?hause|daheim|zuhause|im)\b)(?:\p{L}+\s+){0,2}""" +
+        """(?:bekommen|erhalten|gekriegt|zugestellt|gekommen|zugegangen|eingelangt)\b""")
     private val COMPUTE = listOf(
         rx("""^(bitte )?berechne (mir )?(die|meine|eine) frist"""),
         rx("""^(kannst|könntest) du (mir )?(die|meine|eine) frist (aus|be)rechnen"""),
@@ -207,6 +256,7 @@ internal object DueWishes {
         """vom briefträger|von der briefträgerin|vom postler)\b""")
     private val UNKNOWN = rx("""\b(weiß (ich )?nicht|weiß ich nimmer|keine ahnung|unsicher|kann mich nicht erinnern)\b""")
     private val PICKED_UP = rx("""\b(abgeholt|geholt)\b""")
+    private val NOT_PICKED_UP = rx("""\b(?:nicht|nie|noch nicht|noch nie)\s+(?:\p{L}+\s+){0,2}?(?:abgeholt|geholt)\b""")
     // § 17 Abs 3 ZustG (NOR40096031): the first day of the pick-up period – „abholbereit ab Montag“, „ab Montag“, „liegt
     // seit Montag“. A bare „seit“ is no start („ich habe seit gestern einen gelben Zettel“ is the day it was found).
     private val PERIOD_START = rx("""\b(?:(?:abholbereit|abholbar|bereit|hinterlegt|liegt|liegen)\s+(?:ab|seit)|ab)\s+""" +
@@ -294,14 +344,23 @@ internal object DueWishes {
         return null
     }
 
-    /** „Erinnere mich …“ and „Kannst du mich … erinnern?“; recurring ones become [DueWish.Recurring]. */
+    /**
+     * „Erinnere mich …“ and „Kannst du mich … erinnern?“; recurring ones become [DueWish.Recurring], minutes and hours
+     * [DueWish.Soon]. A condition, a look back or a second day is no reminder of this area (see [FILLERS]).
+     */
     private fun remind(s: String): DueWish? {
         val rest = REMIND.matchEntire(s)?.groupValues?.get(4)
             ?: REMIND_QUESTION.matchEntire(s)?.groupValues?.get(3)?.let { " $it" }
             ?: REMIND_QUESTION_THAT.matchEntire(s)?.let { m -> " " + m.groupValues[3] + " daran, " + m.groupValues[6] }
             ?: return null
+        if (CONDITION.containsMatchIn(rest) || PAST.containsMatchIn(rest)) return null
+        if (AND.split(rest).count { SpokenDates.containsTime(it) } > 1) return null
+        val recurring = RECURRING.containsMatchIn(s)
+        if (!recurring && !SpokenDates.containsTime(rest) && SHORT_TERM.containsMatchIn(rest)) {
+            return what(SHORT_TERM.replace(rest, " "))?.let { DueWish.Soon(it) }
+        }
         val what = what(rest) ?: return null
-        if (RECURRING.containsMatchIn(s)) {
+        if (recurring) {
             val cadence = when {
                 SHORT_CADENCE.containsMatchIn(s) -> DueCadence.SHORT
                 DAILY.containsMatchIn(s) -> DueCadence.DAILY
@@ -314,9 +373,16 @@ internal object DueWishes {
         return DueWish.Remind(what, s.takeIf { SpokenDates.containsTime(rest) })
     }
 
-    /** The „was“ of a reminder: after „an“, „ans“, „daran, (dass|zu)“, „, dass“ or „,“, time words taken out. */
+    /**
+     * The „was“ of a reminder: after „an“, „ans“, „daran, (dass|zu)“, „, dass“ or „,“, time words, fillers and a vague
+     * time taken out; null for a negated reminder, one bound to a place, a bare word or a second order.
+     */
     private fun what(rest: String): String? {
-        val withoutTime = SpokenDates.withoutTimes(rest).trim().trimStart(',').trim()
+        var withoutTime = SpokenDates.withoutTimes(rest).trim().trimStart(',').trim()
+        withoutTime = FILLERS.replace(withoutTime, "")
+        if (NEGATED.containsMatchIn(withoutTime)) return null
+        withoutTime = FILLERS.replace(VAGUE_LEAD.replace(withoutTime, ""), "").trim().trimStart(',').trim()
+        if (PLACE_LEAD.containsMatchIn(withoutTime)) return null
         // The word must end after the preposition: „an“ of „Anna anzurufen“ is no preposition.
         val m = PREPOSITION.matchEntire(withoutTime) ?: return null
         var what = m.groupValues[1].trim().trimStart(',').trim().trimEnd(',', ' ')
@@ -324,7 +390,8 @@ internal object DueWishes {
         THAT.matchEntire(what)?.let { what = it.groupValues[1] }
         if (what.lowercase(Locale.GERMAN).startsWith("ans ")) what = what.substring(4)
         what = DueText.sanitize(what).trim()
-        if (what.count(Char::isLetter) < 2) return null
+        if (what.count(Char::isLetter) < 2 || FUNCTION_ONLY.matches(what) || NEGATED.containsMatchIn(what)) return null
+        if (LOOK_BACK.containsMatchIn(what) || SECOND_ORDER.containsMatchIn(what)) return null
         return what.take(80).trim()
     }
 
@@ -333,10 +400,12 @@ internal object DueWishes {
         val day = SpokenDates.DAY_EXPRESSION
         Regex(NOTE_SENTENCE.pattern.replace("DAY", day)).matchEntire(s)?.let { m ->
             val what = DueText.sanitize(m.groupValues.last()).trim()
+            if (NEGATED.containsMatchIn(what)) return null
             if (what.count(Char::isLetter) >= 2) return DueWish.NoteDue(what.take(80).trim(), m.groupValues[4])
         }
         Regex(NOTE_FRONT.pattern.replace("DAY", day)).matchEntire(s)?.let { m ->
             val what = DueText.sanitize(m.groupValues.last()).trim()
+            if (NEGATED.containsMatchIn(what)) return null
             if (what.count(Char::isLetter) >= 2) return DueWish.NoteDue(what.take(80).trim(), m.groupValues[1])
         }
         return null
@@ -360,15 +429,24 @@ internal object DueWishes {
         val remedyAndLength = REMEDY_RX.containsMatchIn(s) && SpokenDates.length(s) != null
         val paper = PAPER.containsMatchIn(s) && EVENT.containsMatchIn(s)
         if (!compute && !remedyAndLength && !paper) return null
-        if (question && !compute && !QUESTION_OK.containsMatchIn(s)) return null
+        if (!compute && (ORDER_START.containsMatchIn(s) || noLetter(s))) return null
+        val asks = question || QUESTION_START.containsMatchIn(s)
+        if (asks && !compute && !QUESTION_OK.containsMatchIn(s)) return null
         if (lower.startsWith("in ") && !paper && !compute && REMEDY_RX.find(s)?.range?.first?.let { it > 30 } == true) return null
         return DueWish.NewDeadline(facts(s))
+    }
+
+    /** „Ich habe keinen Beschluss bekommen“, „Mir wurde nie ein Urteil zugestellt“: the letter did not come. */
+    private fun noLetter(s: String): Boolean {
+        val first = PAPER.find(s) ?: return false
+        return NO_BEFORE.containsMatchIn(s.substring(0, first.range.first)) || NOT_RECEIVED.containsMatchIn(s)
     }
 
     /** Every fact of a deadline sentence or of an answer to one of the lane's questions. */
     fun facts(text: String): DueFacts {
         val s = text.take(MAX_CHARS)
-        val pickedUp = PICKED_UP.containsMatchIn(s)
+        // „noch nicht abgeholt“ is no fetching: the pick-up period may still lie ahead (§ 17 Abs 3 ZustG).
+        val pickedUp = PICKED_UP.containsMatchIn(NOT_PICKED_UP.replace(s, " "))
         val delivery = when {
             PLAIN_MAIL.containsMatchIn(s) -> DueDelivery.PLAIN_MAIL
             DEPOSITED.containsMatchIn(s) -> DueDelivery.DEPOSITED
