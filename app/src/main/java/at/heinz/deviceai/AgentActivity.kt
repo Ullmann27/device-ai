@@ -2494,6 +2494,19 @@ class AgentActivity : Activity() {
             getSharedPreferences("continuum-command03", MODE_PRIVATE).getBoolean("holo_deck", true))
     }
     private val command03HoloSpeech = at.heinz.deviceai.ui.Command03HoloSpeech()
+    /**
+     * Navigation – Bild: the stage's local map channel for the drive's live map. It fetches only while a navigation
+     * with a map stands and follows the owner's internet switch (OFF nothing, ALWAYS_ON yes, ASK: off until he
+     * decides how a drive is to be asked for); only its one fixed tile host, bounded per minute.
+     */
+    private val command03MapTiles by lazy {
+        at.heinz.deviceai.navigation.bild.MapTileChannel(
+            mode = { internetConsent.mode },
+            fetch = at.heinz.deviceai.navigation.bild.MapTileFetcher::fetch,
+            now = android.os.SystemClock::elapsedRealtime)
+    }
+    /** Navigation – Bild: the standing drive asked for the camera view (the page may then ask for the rear camera). */
+    @Volatile private var command03NavigationCamera = false
 
     /**
      * Holo-Deck: the displays of a model answer – its own directives, otherwise what its structure gives (a
@@ -2960,7 +2973,13 @@ class AgentActivity : Activity() {
                 if (command03ComputerProjection.hidden(ack)) computerController?.stop()
             },
             onPresentationLost = { command03ComputerProjection.suspend() },
-            canFocusComposer = { foregroundLearningActive && !isFinishing && !isDestroyed })
+            canFocusComposer = { foregroundLearningActive && !isFinishing && !isDestroyed },
+            mapTiles = command03MapTiles,
+            cameraAllowed = {
+                command03NavigationCamera && foregroundLearningActive && !isFinishing && !isDestroyed &&
+                    checkSelfPermission(android.Manifest.permission.CAMERA) ==
+                    android.content.pm.PackageManager.PERMISSION_GRANTED
+            })
         command03MainStage = web
         command03Binding()
         web.tag = "continuum-command03-main-stage"
@@ -13216,6 +13235,10 @@ class AgentActivity : Activity() {
         }
 
         override fun panel(display: org.json.JSONObject?) {
+            // Navigation – Bild: the map channel and the camera follow the standing drive (and end with it).
+            val drive = display?.optString("kind") == "navigation"
+            command03MapTiles.navigation(drive && display?.optJSONObject("map") != null)
+            command03NavigationCamera = drive && display?.optBoolean("camera", false) == true
             if (command03Holo.panel(display)) scheduleCommand03HtmlState()
         }
 
