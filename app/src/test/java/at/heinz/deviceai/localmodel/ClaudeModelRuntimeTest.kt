@@ -570,6 +570,31 @@ class ClaudeModelRuntimeTest {
         } finally { DeviceLocalOnlyText.clear() }
     }
 
+    /**
+     * Gegenprüfung (image input): answers about the owner's pictures are kept device-local like read-out
+     * notifications, so the refusal that stops a cloud request carrying one must name them too.
+     */
+    @Test fun theLocalOnlyRefusalNamesAnswersAboutTheOwnersPictures() {
+        val message = ClaudeBrainFailure.ownerMessage(ClaudeBrainFailure.LOCAL_ONLY_MESSAGE_CONTENT)
+        assertTrue(message, message.contains("Benachrichtigungen") && message.contains("Bildern und Videos"))
+    }
+
+    /**
+     * Gegenprüfung (image input): what the app answered about the owner's picture is kept on the device – a later
+     * cloud request that carries it is refused before any network use. Fictitious content only.
+     */
+    @Test fun anAnswerAboutTheOwnersPictureNeverReachesTheCloudBrain() {
+        val answer = "Auf dem Foto ist ein Kontoauszug der fiktiven Testbank Alpha mit dem Saldo 1234,56 Euro zu sehen."
+        DeviceLocalOnlyText.clear()
+        try {
+            assertEquals(answer, at.heinz.deviceai.vision.ImageAnswerText.keepOnDevice(answer))
+            val runtime = runtime()
+            val quoted = ownerPrompt + "Aktueller Auftrag:\nErkläre mir das: " + answer + "\n"
+            assertEquals(ClaudeBrainFailure.LOCAL_ONLY_MESSAGE_CONTENT, failure(run { runtime.stream(quoted, it) }))
+            assertTrue(endpoint.requests.isEmpty())
+        } finally { DeviceLocalOnlyText.clear() }
+    }
+
     /** A response that names another tool is never put in as the proposed call's result (review 19.11.2026, point 6). */
     @Test fun aResultOfAnotherToolIsNeverAssignedToTheProposedCall() {
         endpoint.enqueue(Reply.Stream(listOf(messageStart()) + toolUse(0, "toolu_c", "get_battery_info", "{}") + stop("tool_use")),

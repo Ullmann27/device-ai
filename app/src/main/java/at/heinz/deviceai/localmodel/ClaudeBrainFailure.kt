@@ -87,8 +87,9 @@ object ClaudeBrainFailure {
             "Bitte stelle den Auftrag noch einmal.",
         LOCAL_ONLY_SCREEN_DATA to "Bildschirminhalte anderer Apps sind in dieser App als „nur auf dem Gerät“ " +
             "markiert. Ich sende sie nicht in die Cloud; diese Anfrage wurde nicht gesendet.",
-        LOCAL_ONLY_MESSAGE_CONTENT to "Inhalte von Benachrichtigungen und Nachrichten anderer bleiben auf dem Gerät. In dieser " +
-            "Anfrage stand so ein Inhalt, deshalb habe ich sie nicht in die Cloud gesendet.",
+        LOCAL_ONLY_MESSAGE_CONTENT to "Inhalte von Benachrichtigungen, Nachrichten anderer und Antworten zu deinen Bildern " +
+            "und Videos bleiben auf dem Gerät. In dieser Anfrage stand so ein Inhalt, deshalb habe ich sie nicht in die " +
+            "Cloud gesendet.",
         LOCAL_ONLY_OWNER_VETO to "Du hast für diese Nachricht Internet oder Cloud ausgeschlossen. Mein Gehirn läuft " +
             "gerade in der Cloud, deshalb habe ich die Nachricht nicht gesendet.",
         LOCAL_ONLY_MEMORY to "Für diese Frage bräuchte mein Cloud-Gehirn eine bestätigte Erinnerung, die als „nur auf dem " +

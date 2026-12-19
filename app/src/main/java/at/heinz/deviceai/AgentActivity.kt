@@ -812,6 +812,7 @@ class AgentActivity : Activity() {
             }.getOrNull()
         activeChat?.let { sessionId = it }
         restoreDocumentSelection(savedInstanceState)
+        restoreImageSelection(savedInstanceState)
         restoreOpenDocument(savedInstanceState)
         // Only a recreated instance of the same chat restores its last local answer anchor.
         if (savedInstanceState != null) {
@@ -1139,6 +1140,16 @@ class AgentActivity : Activity() {
                 putString("session", selection.session)
                 putString("request", selection.request)
                 putBoolean("draft", selection.wantsDraft)
+                putBoolean("maya", selection.allowMaya)
+                putInt("code", selection.requestCode)
+            })
+        }
+        // Paket 8: the open picture question survives a rebuilt activity like the PDF picker's (restoreImageSelection).
+        pendingImageSelection?.takeIf(::currentImageSelection)?.let { selection ->
+            outState.putBundle(at.heinz.deviceai.vision.SavedImageQuestion.STATE_KEY, Bundle().apply {
+                putString("session", selection.session)
+                putString("request", selection.request)
+                putBoolean("video", selection.video)
                 putBoolean("maya", selection.allowMaya)
                 putInt("code", selection.requestCode)
             })
@@ -3086,6 +3097,22 @@ class AgentActivity : Activity() {
         !isFinishing && !isDestroyed && sessionId == selection.session &&
             workPresentationGeneration == selection.generation && ownerReplyRevision == selection.replyRevision
 
+    /**
+     * Gegenprüfung: Android may rebuild this activity while the photo picker is in front (Fold7 unfolded: density,
+     * theme, font; the process ended under memory pressure). Without the saved question the returned picture found
+     * nothing to answer and was dropped without a word. Same chat only, still the same picture question, bound to the
+     * current presentation; whether the cloud voice may speak is decided again ([at.heinz.deviceai.vision.SavedImageQuestion]).
+     */
+    private fun restoreImageSelection(state: Bundle?) {
+        val saved = state?.getBundle(at.heinz.deviceai.vision.SavedImageQuestion.STATE_KEY) ?: return
+        val question = at.heinz.deviceai.vision.SavedImageQuestion.restore(at.heinz.deviceai.vision.SavedImageQuestion(
+            saved.getString("session") ?: return, saved.getString("request") ?: return, saved.getBoolean("video", false),
+            saved.getBoolean("maya", false), saved.getInt("code", -1)),
+            sessionId, IMAGE_ANALYSIS_REQUEST, VIDEO_ANALYSIS_REQUEST) ?: return
+        pendingImageSelection = ImageSelection(sessionId, workPresentationGeneration, ownerReplyRevision,
+            question.request, question.video, question.allowMaya, question.requestCode)
+    }
+
     /** Ends everything of the image input that has not started yet; a running generation ends with STOP itself. */
     private fun clearImageInput() {
         imageInputGeneration++
@@ -3183,8 +3210,9 @@ class AgentActivity : Activity() {
             return
         }
         val support = localRuntime.imageSupport
-        addToolActivity(if (selection.video) "VIDEO · Einzelbilder werden auf dem Gerät gelesen – nichts verlässt das Gerät"
-            else "BILD · wird auf dem Gerät gelesen und verkleinert – nichts verlässt das Gerät")
+        addToolActivity(if (selection.video)
+            "VIDEO · Einzelbilder werden auf dem Gerät gelesen – nichts verlässt das Gerät, Antwort mit der Gerätestimme"
+            else "BILD · wird auf dem Gerät gelesen und verkleinert – nichts verlässt das Gerät, Antwort mit der Gerätestimme")
         runImageStep(selection) { cancellation ->
             val reader = at.heinz.deviceai.vision.ImageInputReader(contentResolver)
             if (!selection.video) {
@@ -3231,8 +3259,11 @@ class AgentActivity : Activity() {
                 val keep = activeWorkArea == ContinuumWorkArea.START
                 outcome.fold(onSuccess = { result ->
                     when (result) {
-                        is ImageStep.Answer -> addAssistantMessage(result.text, true, keepCockpit = keep,
-                            allowMaya = selection.allowMaya, persist = false)
+                        // Gegenprüfung: an answer about the owner's picture never goes to ElevenLabs as speech text
+                        // and is marked device-local for the cloud brain (ImageAnswerText.keepOnDevice).
+                        is ImageStep.Answer -> addAssistantMessage(
+                            at.heinz.deviceai.vision.ImageAnswerText.keepOnDevice(result.text), true, keepCockpit = keep,
+                            allowMaya = false, persist = false)
                         is ImageStep.Refused -> addAssistantMessage(result.text, true, keepCockpit = keep,
                             allowMaya = selection.allowMaya, persist = false)
                         is ImageStep.OfferCloud -> offerLongVideo(selection, result)
@@ -3300,7 +3331,7 @@ class AgentActivity : Activity() {
                     allowMaya = selection.allowMaya, persist = false)
                 return
             }
-            addToolActivity("VIDEO · " + reason + " Grobe Auswertung auf dem Gerät.")
+            addToolActivity("VIDEO · " + reason + " Grobe Auswertung auf dem Gerät, Antwort mit der Gerätestimme.")
             startCoarseVideo(selection, uri, local)
             return
         }
@@ -3364,7 +3395,8 @@ class AgentActivity : Activity() {
                 keepCockpit = activeWorkArea == ContinuumWorkArea.START, allowMaya = selection.allowMaya, persist = false)
             return
         }
-        addToolActivity("VIDEO · " + positions.size + " Einzelbilder gehen mit deiner Freigabe einmalig ans Cloud-Modell")
+        addToolActivity("VIDEO · " + positions.size +
+            " Einzelbilder gehen mit deiner Freigabe einmalig ans Cloud-Modell, Antwort mit der Gerätestimme")
         runImageStep(selection) { cancellation ->
             val reader = at.heinz.deviceai.vision.ImageInputReader(contentResolver)
             val frames = reader.videoFrames(uri, positions, at.heinz.deviceai.localmodel.ClaudeImageRequest.CLOUD_MAX_EDGE_PX,
@@ -20167,11 +20199,17 @@ class AgentActivity : Activity() {
                 }
             }
             IMAGE_ANALYSIS_REQUEST, VIDEO_ANALYSIS_REQUEST -> {
-                val selection = pendingImageSelection ?: return
-                if (selection.requestCode != requestCode) return
-                pendingImageSelection = null
-                if (!currentImageSelection(selection)) return
+                val selection = pendingImageSelection?.takeIf { it.requestCode == requestCode }
+                if (selection != null) pendingImageSelection = null
                 val uri = data?.data
+                if (selection == null || !currentImageSelection(selection)) {
+                    // A chosen picture whose question is gone (STOP, another chat, a newer question, a rebuild that could
+                    // not keep it) is said instead of being dropped without a word; nothing was read.
+                    if (resultCode == RESULT_OK && uri != null) addAssistantMessage(
+                        at.heinz.deviceai.vision.ImageAnswerText.SELECTION_LOST, true,
+                        keepCockpit = activeWorkArea == ContinuumWorkArea.START)
+                    return
+                }
                 if (resultCode == RESULT_OK && uri != null) {
                     val returned = ReturnedImage(uri, selection)
                     if (foregroundLearningActive) analyzeSelectedImage(returned)

@@ -1,6 +1,7 @@
 package at.heinz.deviceai.vision
 
 import at.heinz.deviceai.ContinuumUiCopy
+import at.heinz.deviceai.localmodel.DeviceLocalOnlyText
 import at.heinz.deviceai.localmodel.LocalImageInput
 import at.heinz.deviceai.localmodel.LocalModelThermalGuard
 
@@ -25,11 +26,25 @@ object ImageAnswerText {
         "brich die Auswahl ab."
     /** In front of a coarse on-device answer to a long video. */
     const val COARSE_NOTE = "Grobe Auswertung auf dem Gerät: Das Video ist lang, ich habe nur wenige Einzelbilder angesehen."
+    /** A picture came back from the picker, but its question is gone (STOP, another chat, a newer question). */
+    const val SELECTION_LOST = "Die Auswahl gehört zu keiner offenen Bild- oder Videofrage mehr – es wurde nichts " +
+        "ausgewertet. Stell die Frage bitte noch einmal."
 
     /** Answer as shown and spoken; [note] (if any) stands in front of it as its own paragraph. */
     fun answer(modelText: String, note: String?): String {
         val text = modelText.trim().take(MAX_ANSWER_CHARACTERS)
         return if (note.isNullOrBlank()) text else note + "\n\n" + text
+    }
+
+    /**
+     * An answer about the owner's picture or video stays on this device (Gegenprüfung Paket 8): it is marked for the
+     * cloud brain's last check, so a later cloud request that carries it is refused before any network use
+     * ([DeviceLocalOnlyText]), and the caller speaks it with the device voice only (allowMaya = false) – never as
+     * speech text to ElevenLabs. Returns [answer] unchanged.
+     */
+    fun keepOnDevice(answer: String): String {
+        DeviceLocalOnlyText.remember(answer)
+        return answer
     }
 
     /** The honest sentence for a failed or refused image request; nothing was evaluated or sent. */

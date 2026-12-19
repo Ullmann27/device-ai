@@ -2,9 +2,10 @@ package at.heinz.deviceai.localmodel
 
 /**
  * Texts of others the app has read out or shown on this device – notifications, incoming messages, what the
- * incoming-message conversation repeats of them. The consent text promises that such content is not sent to the
- * cloud brain; this is the runtime's last check for it, independent of how a prompt was assembled: a request that
- * contains one of these texts is refused before any network use (see [ClaudeModelRuntime]).
+ * incoming-message conversation repeats of them – and the answers about the owner's own pictures and videos (image
+ * input, see ImageAnswerText.keepOnDevice). The consent text promises that such content is not sent to the cloud
+ * brain; this is the runtime's last check for it, independent of how a prompt was assembled: a request that contains
+ * one of these texts is refused before any network use (see [ClaudeModelRuntime]).
  *
  * Process memory only, bounded, nothing is written anywhere. Short texts are not kept: a common phrase must never
  * block an ordinary question.

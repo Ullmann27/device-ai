@@ -39,7 +39,8 @@ class ImageInputWiringTest {
         assertEquals(1, Regex("= 2253\\b").findAll(activity).count())
         val result = flat(body("override fun onActivityResult("))
         assertTrue(result.contains("IMAGE_ANALYSIS_REQUEST, VIDEO_ANALYSIS_REQUEST -> {"))
-        assertTrue(result.contains("if (!currentImageSelection(selection)) return"))
+        // A stale or missing question is checked before anything is read (and said, see anOpenPictureQuestionSurvives…).
+        assertTrue(result.contains("if (selection == null || !currentImageSelection(selection)) {"))
         assertTrue(result.contains("if (foregroundLearningActive) analyzeSelectedImage(returned) else pendingReturnedImage = returned"))
     }
 
@@ -105,6 +106,54 @@ class ImageInputWiringTest {
         val admission = flat(body("private fun cloudImageRefusal("))
         assertTrue(admission.contains("NetworkTurnConstraint.forbidsExternalSpeech(request)"))
         assertTrue(admission.contains("internetMode = internetConsent.mode"))
+    }
+
+    /**
+     * Gegenprüfung: Android may rebuild the activity while the photo picker is in front (Fold7 unfolded: density,
+     * theme, font; the process ended under memory pressure). The open picture question is kept in the saved state like
+     * the PDF picker's (Field P0 Code54) and restored into the same chat after the chat id; a chosen picture that still
+     * finds no open question is said instead of being dropped without a word.
+     */
+    @Test fun anOpenPictureQuestionSurvivesARebuiltActivity() {
+        val save = flat(body("override fun onSaveInstanceState("))
+        assertTrue(save.contains("pendingImageSelection?.takeIf(::currentImageSelection)?.let { selection -> " +
+            "outState.putBundle(at.heinz.deviceai.vision.SavedImageQuestion.STATE_KEY, Bundle().apply {"))
+        val kept = save.substringAfter("SavedImageQuestion.STATE_KEY")
+        listOf("putString(\"session\", selection.session)", "putString(\"request\", selection.request)",
+            "putBoolean(\"video\", selection.video)", "putBoolean(\"maya\", selection.allowMaya)",
+            "putInt(\"code\", selection.requestCode)").forEach { assertTrue(it, kept.contains(it)) }
+        val create = body("override fun onCreate(")
+        val chat = create.indexOf("activeChat?.let { sessionId = it }")
+        assertTrue(chat >= 0 && chat < create.indexOf("restoreImageSelection(savedInstanceState)"))
+        val restore = flat(body("private fun restoreImageSelection("))
+        assertTrue(restore.contains("state?.getBundle(at.heinz.deviceai.vision.SavedImageQuestion.STATE_KEY) ?: return"))
+        assertTrue(restore.contains("at.heinz.deviceai.vision.SavedImageQuestion.restore("))
+        assertTrue(restore.contains("sessionId, IMAGE_ANALYSIS_REQUEST, VIDEO_ANALYSIS_REQUEST) ?: return"))
+        assertTrue(restore.contains("pendingImageSelection = ImageSelection(sessionId, workPresentationGeneration, " +
+            "ownerReplyRevision, question.request, question.video, question.allowMaya, question.requestCode)"))
+        val result = flat(body("override fun onActivityResult(")).substringAfter("IMAGE_ANALYSIS_REQUEST, VIDEO_ANALYSIS_REQUEST -> {")
+            .substringBefore("PDF_DOCUMENT_REQUEST, in PDF_SELECTION_CODE_FIRST")
+        assertFalse(result.contains("pendingImageSelection ?: return"))
+        assertTrue(result.contains("if (selection == null || !currentImageSelection(selection)) {"))
+        assertTrue(result.contains("if (resultCode == RESULT_OK && uri != null) addAssistantMessage( " +
+            "at.heinz.deviceai.vision.ImageAnswerText.SELECTION_LOST"))
+    }
+
+    /**
+     * Gegenprüfung: an answer about the owner's picture is spoken with the device voice only – never sent to
+     * ElevenLabs as speech text – and marked device-local for the cloud brain; the tool lines say so.
+     */
+    @Test fun answersAboutPicturesNeverGoToTheCloudVoice() {
+        val step = flat(body("private fun runImageStep("))
+        val answer = step.substringAfter("is ImageStep.Answer ->").substringBefore("is ImageStep.Refused ->")
+        assertTrue(answer.contains("at.heinz.deviceai.vision.ImageAnswerText.keepOnDevice(result.text)"))
+        assertTrue(answer.contains("allowMaya = false"))
+        assertFalse(answer.contains("selection.allowMaya"))
+        assertTrue(answer.contains("persist = false"))
+        val analyze = flat(body("private fun analyzeSelectedImage("))
+        assertEquals(2, Regex("nichts verlässt das Gerät, Antwort mit der Gerätestimme\"").findAll(analyze).count())
+        assertTrue(flat(body("private fun startCloudVideo(")).contains("einmalig ans Cloud-Modell, Antwort mit der Gerätestimme\""))
+        assertTrue(flat(body("private fun offerLongVideo(")).contains("Grobe Auswertung auf dem Gerät, Antwort mit der Gerätestimme.\""))
     }
 
     @Test fun noNewPermissionOrStageElementIsNeeded() {
