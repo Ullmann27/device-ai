@@ -46,6 +46,7 @@ am 17.12.2026 nicht laden (Maven Central antwortete mit 429). Was nicht gelaufen
 |---|---|---|
 | Schalter „Schneller schreiben" (Entwurfsmodell/MTP) für Gemma 4 E4B | #881 | ENTWURF OFFEN · PORTIERT · VERIFIZIERT (303 gezielte Tests) · nicht gerätebestätigt |
 | Mundbewegung folgt der gemessenen Wortdauer der Stimme | #882 | ENTWURF OFFEN · PORTIERT · VERIFIZIERT (380 gezielte Tests) · nicht gerätebestätigt |
+| Bilder und Videos ins lokale Modell (Paket 8) | #918 | ENTWURF OFFEN · PORTIERT · VERIFIZIERT (voller Unit-Lauf 6616/0, 7 übersprungen, Kopf `76fbd25e`) · nicht gerätebestätigt |
 | Dieser Plan | #883 | ENTWURF OFFEN (zählt nicht für die Grenze von fünf) |
 
 Modellsuche 17.12.2026: Gemma 4 E4B bleibt das stärkste auf dem Fold7 lauffähige Modell; die Qwen4-35B-LiteRT-Dateien
@@ -99,7 +100,7 @@ Reihenfolge = Bearbeitungsreihenfolge. Ein Paket mit „WARTET" wird übersprung
 | 5 | Fernseher steuern | Ein/Aus (Wake-on-LAN, Herstellerschnittstelle), Sender, Lautstärke, Tasten; je Marke ein Adapter; jede Aktion über die vorhandene Werkzeug-Freigabe | VORHANDEN im Integrationszweig #897 (`smarthome/WakeOnLan.kt`, `smarthome/HomeTvAppControl.kt`) · nicht gerätebestätigt |
 | 6 | Handy-Fähigkeiten | Musik steuern, Anruf starten, SMS senden, Wecker und Timer, Lautstärke, Navigation; jeweils mit Bestätigung | VORHANDEN im Integrationszweig #897 (Paket `phone/`); Umfang gegen diese Liste nicht abgeglichen · nicht gerätebestätigt |
 | 7 | Weckwort | Dauerhaftes Lauschen auf „Hey Jarvis" mit lokalem Erkennungsmodell, Stromverbrauch begrenzt | WARTET (Lizenzfrage, Abschnitt 6) |
-| 8 | Bilder ins lokale Modell | Bildeingang für Gemma 4 E4B verdrahten; Video über Einzelbilder; lange Videos über das Cloud-Modell | OFFEN |
+| 8 | Bilder ins lokale Modell | Bildeingang für Gemma 4 E4B verdrahten; Video über Einzelbilder; lange Videos über das Cloud-Modell | ENTWURF OFFEN (#918) |
 | 9 | Dokumente | Moderne PDF-Vorlagen (Titelseite, Inhaltsverzeichnis, Diagramme), lange Dokumente abschnittsweise | TEILWEISE · Dokument-Studio im Integrationszweig #897; Abgleich offen |
 | 10 | Android Auto | Eigene Fahrzeugansicht mit Sprache und Fahrzeugwerten; echte Motordaten über OBD-II-Adapter | WARTET (Adapter und Fahrzeug, Abschnitt 6) |
 | 11 | Raum als Startansicht | Zusätzliches Stilprofil, kein Ersatz der vom Besitzer gewählten Kommando-03-Ansicht | WARTET auf Paket 3 |
@@ -129,3 +130,9 @@ freihändiges Gespräch mit Unterbrechen, Auftragsleiste mit echten Schritten.
 - 19.12.2026 (täglicher Lauf): kein neues Paket begonnen. Die Arbeitsliste war nicht mehr aktuell: Mehrere Pakete sind im
   Integrationszweig #897 bereits vorhanden (Zustände oben, nur nach vorhandenen Dateien, Umfang nicht abgeglichen).
   Nächstes echtes OFFEN-Paket: Nr. 8 (Bilder ins lokale Modell).
+- 19.12.2026: Paket 8 gebaut (#918, Kopf `76fbd25e`): Fotoauswahl, Bildeingang nur bei bildfähiger Modelldatei, Video über
+  Einzelbilder (lokal bis 60 s), lange Videos nur nach einmaliger Freigabe ins Cloud-Modell. Unabhängig gegengeprüft: 9 Befunde,
+  die 3 mittleren behoben (Auswahl übersteht Neuaufbau, Bildantworten nur mit Gerätestimme, genauere Satzerkennung).
+  Offen (gering): Statusfrage schaltet den nach Absturz gesperrten Bildteil wieder ein; Bildantwort wird nach einer erlaubten
+  Nur-Lese-Frage verworfen; Cloud-Bildeinstieg nur per Quelltext geprüft; Sackgassen-Satz bei gewähltem Cloud-Gehirn.
+  Besitzer-Entscheidung: Bildantworten im Verlauf speichern (derzeit nicht); Einwilligungstext nennt Bilder nicht ausdrücklich.
