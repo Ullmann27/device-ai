@@ -491,6 +491,19 @@ body[data-design="command03"][data-native-light-motion="off"] .native-instrument
 body[data-design="command03"].native-light-paused *,
 body[data-design="command03"].native-light-paused *::before,
 body[data-design="command03"].native-light-paused *::after {animation-play-state:paused!important;}
+/* Heat (W1): Android's rest level "still" – nothing happened for long and nobody waits; the loops stand like a
+   hidden page's (native-bridge.js sets the class; any touch, word or new content wakes the stage). */
+body[data-design="command03"].native-rest-still *,
+body[data-design="command03"].native-rest-still *::before,
+body[data-design="command03"].native-rest-still *::after {animation-play-state:paused!important;}
+/* Heat (W7): endless loops belong to the "full" tier only. The light field drifts only there; in "light" and "rest"
+   the two remaining loops of the original files stand (the thinking pulse of the corona stays, see Code67). */
+body[data-design="command03"][data-native-effects]:not([data-native-effects="full"]) .native-holo-field::before,
+body[data-design="command03"][data-native-effects]:not([data-native-effects="full"]) .native-holo-field::after {animation:none;}
+body[data-design="command03"][data-native-effects="light"] .workspace-sidewall>span,
+body[data-design="command03"][data-native-effects="light"] .live-line i,
+body[data-design="command03"][data-native-effects="rest"] .workspace-sidewall>span,
+body[data-design="command03"][data-native-effects="rest"] .live-line i {animation-play-state:paused;}
 @container presence-orbit (min-width:750px) {
  body[data-design="command03"] .presence-wing-left {padding-left:10px;}
  body[data-design="command03"] .presence-wing-right {padding-right:10px;}

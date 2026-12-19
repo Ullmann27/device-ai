@@ -15,6 +15,25 @@ internal class LocalSpeechSession(
         fun ready()
         fun result(text: String)
         fun failed(failure: LocalSpeechInputPolicy.Failure)
+        /** The recogniser heard the owner begin / stop speaking in this round. Optional: not every recogniser says it. */
+        fun speechBegan() {}
+        fun speechEnded() {}
+        /** Confidence 0..1 of the result that follows; null when the recogniser gives none. Optional. */
+        fun scored(confidence: Float?) {}
+    }
+
+    /**
+     * Optional events of one round for a caller that follows the owner's turn (voice/dialog/DialogConductor). Only
+     * the current round reports them, never after it ended; dictation passes none and nothing changes for it.
+     */
+    interface RoundEvents {
+        fun began() {}
+        fun ended() {}
+        /**
+         * 0..1, or null: no score. Android documents -1 as "not available"; 0 and anything outside (0, 1] count as no
+         * score too, because a recogniser that reports 0 for every result would otherwise make every turn "unsure".
+         */
+        fun scored(confidence: Float?) {}
     }
     interface Platform {
         fun available(): Boolean
@@ -30,6 +49,7 @@ internal class LocalSpeechSession(
         val onText: (String) -> Unit,
         val onError: (String) -> Unit,
         val onFailure: ((LocalSpeechInputPolicy.Failure) -> Unit)?,
+        val events: RoundEvents? = null,
         var recognizer: Recognizer? = null,
         var cancelTimeout: (() -> Unit)? = null
     )
@@ -56,12 +76,16 @@ internal class LocalSpeechSession(
         old?.let { release(it, cancel = true) }
     }
 
-    /** [onFailure] (optional) receives the structured reason before the owner-facing [onError] text. */
+    /**
+     * [onFailure] (optional) receives the structured reason before the owner-facing [onError] text. [events]
+     * (optional) receives speech begin/end and the confidence of the current round.
+     */
     fun start(
         onState: (Boolean) -> Unit,
         onText: (String) -> Unit,
         onError: (String) -> Unit,
-        onFailure: ((LocalSpeechInputPolicy.Failure) -> Unit)? = null
+        onFailure: ((LocalSpeechInputPolicy.Failure) -> Unit)? = null,
+        events: RoundEvents? = null
     ) {
         val requestedRevision = ++revision
         cancelCurrent()
@@ -78,10 +102,15 @@ internal class LocalSpeechSession(
             }
             return
         }
-        val current = Active(turn.start(), onState, onText, onError, onFailure)
+        val current = Active(turn.start(), onState, onText, onError, onFailure, events)
         active = current
         val callbacks = object : Callbacks {
             override fun ready() { if (isCurrent(current) && turn.isActive(current.token)) current.onState(true) }
+            override fun speechBegan() { if (isCurrent(current) && turn.isActive(current.token)) current.events?.began() }
+            override fun speechEnded() { if (isCurrent(current) && turn.isActive(current.token)) current.events?.ended() }
+            override fun scored(confidence: Float?) {
+                if (isCurrent(current)) current.events?.scored(confidence?.takeIf { !it.isNaN() && it > 0f && it <= 1f })
+            }
             override fun result(text: String) {
                 if (!isCurrent(current)) return
                 if (!runCatching { platform.microphoneGranted() }.getOrDefault(false)) {

@@ -1,0 +1,302 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Continuum-Coding</title>
+<!--
+  The Werkstatt page of the coding agent. CodingAgentScreen opens it with "Werkstatt ansehen" while a cloud run waits
+  for the owner's yes; it shows what the app's workshop (at.heinz.deviceai.coding.CodingWorkshop) prepared for that
+  run: the experts and their files, the measured style of the existing code, the plan from the on-device model and
+  what of it goes out with the run. It shows nothing of its own: the host calls ContinuumCoding.show(state).
+  Every text is set as text, never as markup. The page loads nothing from the net and starts nothing.
+  Heat contract of the stage: no filter, no backdrop-filter, no timers, no motion at all on this page.
+-->
+<style>
+@font-face{font-family:Manrope;font-weight:400;src:url('../fonts/Manrope-Regular.ttf')}
+@font-face{font-family:Manrope;font-weight:500;src:url('../fonts/Manrope-Medium.ttf')}
+@font-face{font-family:Manrope;font-weight:600;src:url('../fonts/Manrope-SemiBold.ttf')}
+:root{--cyan:#69e7ff;--ice:#e3f9ff;--violet:#9d8cfc;--amber:#efbc7b;--muted:#8ba6b9;--glass:#071827;
+  --border:rgba(107,213,255,.3);--line:rgba(107,213,255,.14);color-scheme:dark}
+*{box-sizing:border-box}
+html{background:#030812}
+body{margin:0;font-family:Manrope,Arial,sans-serif;font-size:14px;line-height:1.5;color:var(--ice);min-width:300px}
+main{max-width:1040px;margin:0 auto;padding:20px 18px 40px}
+header{display:flex;flex-wrap:wrap;align-items:flex-end;justify-content:space-between;gap:10px 18px;
+  padding-bottom:14px;border-bottom:1px solid var(--line)}
+header>div{min-width:0}
+.eyebrow{margin:0;font-size:10px;letter-spacing:2.4px;text-transform:uppercase;color:var(--muted)}
+h1{margin:4px 0 0;font-size:26px;font-weight:500;letter-spacing:-.4px}
+h2{margin:0 0 10px;font-size:11px;font-weight:600;letter-spacing:2px;text-transform:uppercase;color:var(--muted)}
+.state{margin:0;padding:6px 12px;border:1px solid var(--border);border-radius:16px;font-size:12px;color:var(--ice);
+  max-width:100%;overflow-wrap:anywhere}
+.state[data-tone="good"]{border-color:var(--cyan);color:var(--cyan)}
+.state[data-tone="warn"]{border-color:var(--amber);color:var(--amber)}
+section{margin-top:22px}
+.goal{margin:0;font-size:17px;font-weight:500;overflow-wrap:anywhere}
+.meta{margin:6px 0 0;font-size:12px;color:var(--muted);overflow-wrap:anywhere}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(250px,100%),1fr));gap:10px;align-items:start;margin:0;
+  padding:0;list-style:none}
+.card{min-width:0;padding:12px 14px;background:var(--glass);border:1px solid var(--border);border-radius:12px}
+.card-head{display:flex;flex-wrap:wrap;align-items:baseline;justify-content:space-between;gap:2px 8px;min-width:0}
+.card-head b{min-width:0;font-size:15px;font-weight:600;overflow-wrap:anywhere}
+.card-head span{min-width:0;font-size:11px;letter-spacing:1.5px;color:var(--muted);overflow-wrap:anywhere}
+.files,.plain{margin:8px 0 0;padding:0;list-style:none}
+.files li{font-family:ui-monospace,"Roboto Mono",Consolas,monospace;font-size:12px;color:#c8e6f2;overflow-wrap:anywhere;
+  padding:2px 0}
+.tags{display:flex;flex-wrap:wrap;gap:6px;margin:10px 0 0;padding:0;list-style:none}
+.tags li{padding:2px 8px;border-radius:6px;font-size:11px;border:1px solid var(--line);color:var(--muted);overflow-wrap:anywhere}
+.tags li[data-kind="chain"]{border-color:rgba(157,140,252,.5);color:var(--violet)}
+.tags li[data-kind="generated"]{border-color:rgba(239,188,123,.5);color:var(--amber)}
+.plain li{padding:6px 0;border-top:1px solid var(--line);font-size:13px;overflow-wrap:anywhere}
+.plain li:first-child{border-top:0}
+.plain small{display:block;font-size:11px;color:var(--muted)}
+.steps{margin:0;padding:0;list-style:none;counter-reset:step}
+.steps>li{position:relative;min-width:0;padding:10px 0 10px 34px;border-top:1px solid var(--line);counter-increment:step}
+.steps>li:first-child{border-top:0}
+.steps>li::before{content:counter(step);position:absolute;left:0;top:10px;width:22px;height:22px;border-radius:50%;
+  border:1px solid var(--border);font-size:11px;line-height:20px;text-align:center;color:var(--cyan)}
+.steps b{font-weight:600;overflow-wrap:anywhere}
+.steps p{margin:2px 0 0;font-size:13px;overflow-wrap:anywhere;font-variant-ligatures:none;font-feature-settings:"liga" 0,"calt" 0}
+.steps p.check{color:var(--muted)}
+h3{margin:16px 0 2px;font-size:12px;font-weight:600;color:var(--amber)}
+.verdict{margin:0 0 8px;font-size:13px;overflow-wrap:anywhere}
+.verdict[data-tone="good"]{color:var(--cyan)}
+.verdict[data-tone="warn"]{color:var(--amber)}
+.sent{margin:0;font-size:13px;overflow-wrap:anywhere}
+.empty{margin:0;padding:18px;border:1px dashed var(--border);border-radius:12px;color:var(--muted)}
+.note{margin:26px 0 0;font-size:11px;color:var(--muted)}
+[hidden]{display:none}
+@media (min-width:760px){main{padding:28px 32px 48px}h1{font-size:30px}}
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <div>
+      <p class="eyebrow">Continuum · Coding</p>
+      <h1>Werkstatt</h1>
+    </div>
+    <p class="state" id="state" role="status">Kein Auftrag</p>
+  </header>
+
+  <p class="empty" id="empty">Noch kein Auftrag. Sobald einer vorliegt, stehen hier die Experten, ihre Dateien, der gemessene Stil des Bestands und der Plan.</p>
+
+  <div id="order" hidden>
+    <section aria-labelledby="h-goal">
+      <h2 id="h-goal">Auftrag</h2>
+      <p class="goal" id="goal"></p>
+      <p class="meta" id="meta"></p>
+    </section>
+    <section aria-labelledby="h-packages" id="packages-section">
+      <h2 id="h-packages">Experten und Pakete</h2>
+      <ul class="grid" id="packages"></ul>
+    </section>
+    <section aria-labelledby="h-style" id="style-section">
+      <h2 id="h-style">Stil des Bestands</h2>
+      <ul class="grid" id="styles"></ul>
+    </section>
+    <section aria-labelledby="h-plan" id="plan-section">
+      <h2 id="h-plan">Plan</h2>
+      <p class="verdict" id="plan-note"></p>
+      <p class="meta" id="plan-meta"></p>
+      <ol class="steps" id="steps"></ol>
+      <h3 id="h-findings">Offene Punkte</h3>
+      <ul class="plain" id="findings" aria-labelledby="h-findings"></ul>
+    </section>
+    <section aria-labelledby="h-rest" id="rest-section">
+      <h2 id="h-rest">Nicht zugeteilt</h2>
+      <ul class="plain" id="unassigned"></ul>
+    </section>
+    <section aria-labelledby="h-notes" id="notes-section">
+      <h2 id="h-notes">Hinweise der Werkstatt</h2>
+      <ul class="plain" id="notes"></ul>
+    </section>
+    <section aria-labelledby="h-sent">
+      <h2 id="h-sent">Geht mit dem Lauf mit</h2>
+      <p class="sent" id="sent"></p>
+    </section>
+  </div>
+
+  <p class="note">Die Seite zeigt nur, was die Werkstatt vorbereitet hat; sie startet nichts und ändert nichts. Der Plan ist nach festen Regeln geprüft (Form, Zuständigkeit, Abdeckung, Mindestinhalt), nicht auf technische Richtigkeit.</p>
+</main>
+<script>
+(function () {
+  'use strict';
+  var STATUS = {
+    CONTINUE: ['Planung läuft', ''],
+    DONE_CLEAN: ['Plan geprüft: kein offener Punkt', 'good'],
+    DONE_NO_BETTER_PLAN: ['Beendet: kein besserer Plan gefunden', 'warn'],
+    DONE_ROUND_LIMIT: ['Beendet: Rundengrenze erreicht', 'warn'],
+    DONE_NO_USABLE_PLAN: ['Beendet: kein brauchbarer Plan', 'warn']
+  };
+  var REASON = {
+    NO_EXPERT: 'kein Experte für diese Datei',
+    BINARY: 'keine Textdatei',
+    DUPLICATE: 'doppelt genannt',
+    PROTECTED_PIPELINE: 'geschützt: Pipeline',
+    PROTECTED_SIGNING: 'geschützt: Signatur',
+    PROTECTED_SECRET: 'geschützt: Geheimnis',
+    PROTECTED_GENERATED_OR_DEPENDENCY: 'geschützt: erzeugt oder Abhängigkeit',
+    PROTECTED_VERSION_CONTROL: 'geschützt: Versionsverwaltung'
+  };
+  var BASIS = { MEASURED: 'gemessen', CONVENTION: 'veröffentlichte Konvention', NONE: 'nichts gemessen' };
+  var FINDING = {
+    INVALID_PATH: 'Schritt nennt einen ungültigen Pfad',
+    PROTECTED_PATH: 'Schritt nennt eine geschützte Datei',
+    OUT_OF_SCOPE_FILE: 'Schritt nennt eine Datei außerhalb des Auftrags',
+    WRONG_EXPERT: 'Datei beim falschen Experten',
+    UNCOVERED_FILE: 'Datei ohne Schritt',
+    DUPLICATE_STEP: 'Schritt doppelt',
+    CHECK_REPEATS_ACTION: 'Prüfung wiederholt nur die Änderung',
+    VAGUE_ACTION: 'Änderung zu knapp beschrieben',
+    VAGUE_CHECK: 'Prüfung zu knapp beschrieben'
+  };
+  function byId(id) { return document.getElementById(id); }
+  function text(value) { return value === undefined || value === null ? '' : String(value); }
+  function el(tag, value, cls) {
+    var node = document.createElement(tag);
+    if (cls) node.className = cls;
+    if (value !== undefined && value !== null) node.textContent = String(value);
+    return node;
+  }
+  function list(value) { return Array.isArray(value) ? value : []; }
+  // Entries that are no objects are left out instead of breaking the page.
+  function objects(value) { return list(value).filter(function (item) { return !!item && typeof item === 'object'; }); }
+  function count(value) { var n = Number(value); return isFinite(n) && n > 0 ? Math.floor(n) : 0; }
+  // A path may wrap after each slash; it is still set as text.
+  function path(tag, value) {
+    var node = document.createElement(tag);
+    text(value).split('/').forEach(function (part, index, parts) {
+      node.appendChild(document.createTextNode(index < parts.length - 1 ? part + '/' : part));
+      if (index < parts.length - 1) node.appendChild(document.createElement('wbr'));
+    });
+    return node;
+  }
+  function fill(target, items, build) {
+    while (target.firstChild) target.removeChild(target.firstChild);
+    items.forEach(function (item) { target.appendChild(build(item)); });
+  }
+  function reason(code) {
+    var key = text(code);
+    return REASON[key] || (key.indexOf('INVALID_') === 0 ? 'kein gültiger Pfad' : key);
+  }
+  function tone(node, value) {
+    if (value) node.setAttribute('data-tone', value); else node.removeAttribute('data-tone');
+  }
+
+  function show(state) {
+    var has = !!state && typeof state === 'object' && typeof state.goal === 'string';
+    byId('empty').hidden = has;
+    byId('order').hidden = !has;
+    var badge = byId('state');
+    if (!has) { badge.textContent = 'Kein Auftrag'; tone(badge, ''); return; }
+
+    byId('goal').textContent = state.goal;
+    var packages = objects(state.packages);
+    var files = packages.reduce(function (sum, pkg) { return sum + list(pkg.files).length; }, 0);
+    var mentioned = list(state.mentioned).map(text);
+    var meta = [];
+    if (state.repository) meta.push(text(state.repository));
+    meta.push(packages.length + (packages.length === 1 ? ' Paket' : ' Pakete') + ', ' + files + (files === 1 ? ' Datei' : ' Dateien'));
+    if (mentioned.length) meta.push('Genannt, aber ohne Datei: ' + mentioned.join(', '));
+    byId('meta').textContent = meta.join(' · ');
+
+    byId('packages-section').hidden = packages.length === 0;
+    fill(byId('packages'), packages, function (pkg) {
+      var card = el('li', null, 'card');
+      var head = el('div', null, 'card-head');
+      head.appendChild(el('b', text(pkg.language)));
+      head.appendChild(el('span', text(pkg.id)));
+      card.appendChild(head);
+      var names = el('ul', null, 'files');
+      list(pkg.files).forEach(function (file) { names.appendChild(path('li', file)); });
+      card.appendChild(names);
+      var tags = el('ul', null, 'tags');
+      if (pkg.chain) { var chain = el('li', 'M8-Prüfkette ' + text(pkg.chain)); chain.setAttribute('data-kind', 'chain'); tags.appendChild(chain); }
+      if (pkg.generated === true) { var made = el('li', 'vom Werkzeug erzeugt'); made.setAttribute('data-kind', 'generated'); tags.appendChild(made); }
+      if (tags.firstChild) card.appendChild(tags);
+      return card;
+    });
+
+    var styles = objects(state.styles);
+    byId('style-section').hidden = styles.length === 0;
+    fill(byId('styles'), styles, function (style) {
+      var card = el('li', null, 'card');
+      var head = el('div', null, 'card-head');
+      head.appendChild(el('b', text(style.language)));
+      head.appendChild(el('span', BASIS[style.basis] || BASIS.NONE));
+      card.appendChild(head);
+      var lines = el('ul', null, 'plain');
+      list(style.lines).forEach(function (line) { lines.appendChild(el('li', text(line))); });
+      card.appendChild(lines);
+      return card;
+    });
+
+    var plan = state.plan && typeof state.plan === 'object' ? state.plan : null;
+    var planNote = text(state.planNote);
+    byId('plan-section').hidden = !plan && !planNote;
+    var status = plan ? (STATUS[plan.status] || [text(plan.status), '']) :
+      [packages.length ? 'Aufgeteilt, kein Plan' : 'Kein Plan', ''];
+    badge.textContent = status[0];
+    tone(badge, status[1]);
+    var noteNode = byId('plan-note');
+    noteNode.textContent = planNote;
+    noteNode.hidden = !planNote;
+    tone(noteNode, plan && plan.sent === true ? 'good' : (plan ? status[1] : ''));
+    var steps = plan ? objects(plan.steps) : [];
+    var findings = plan ? objects(plan.findings) : [];
+    var planMeta = [];
+    if (plan) {
+      planMeta.push('Runde ' + count(plan.round));
+      var open = count(plan.open);
+      planMeta.push(open + (open === 1 ? ' offener Punkt' : ' offene Punkte'));
+      if (count(plan.blocking)) planMeta.push(count(plan.blocking) + ' davon blockierend');
+      if (steps.length) planMeta.push(plan.sent === true ? 'geht mit dem Lauf mit' : 'geht nicht mit');
+    }
+    byId('plan-meta').textContent = planMeta.join(' · ');
+    byId('plan-meta').hidden = planMeta.length === 0;
+    fill(byId('steps'), steps, function (step) {
+      var item = el('li');
+      item.appendChild(el('b', text(step.expert)));
+      var touched = item.appendChild(el('ul', null, 'files'));
+      list(step.files).forEach(function (file) { touched.appendChild(path('li', file)); });
+      item.appendChild(el('p', text(step.action)));
+      item.appendChild(el('p', 'Prüfung: ' + text(step.check), 'check'));
+      return item;
+    });
+    byId('h-findings').hidden = findings.length === 0;
+    fill(byId('findings'), findings, function (finding) {
+      var item = el('li', FINDING[finding.code] || text(finding.code));
+      if (count(finding.count) > 1) item.appendChild(el('small', count(finding.count) + '-mal'));
+      return item;
+    });
+
+    var rest = objects(state.unassigned);
+    var omitted = count(state.omitted);
+    byId('rest-section').hidden = rest.length === 0 && omitted === 0;
+    fill(byId('unassigned'), rest, function (entry) {
+      var item = text(entry.display) === '' ? el('li', '(leerer Pfad)') : path('li', entry.display);
+      item.appendChild(el('small', reason(entry.reason)));
+      return item;
+    });
+    if (omitted > 0) {
+      byId('unassigned').appendChild(el('li', omitted + (omitted === 1 ? ' weitere Datei' : ' weitere Dateien') +
+        ' über der Grenze – nicht bearbeitet und hier nicht einzeln genannt.'));
+    }
+
+    var notes = list(state.notes).map(text).filter(function (note) { return note !== ''; });
+    byId('notes-section').hidden = notes.length === 0;
+    fill(byId('notes'), notes, function (note) { return el('li', note); });
+
+    var sent = list(state.sent).map(text).filter(function (part) { return part !== ''; });
+    byId('sent').textContent = sent.length ?
+      'Getrennt von deinem Wortlaut gehen als Hinweise der Werkstatt mit: ' + sent.join(', ') + '.' :
+      'Nichts – der Lauf bekommt nur deinen Auftrag und die festen Regeln.';
+  }
+
+  window.ContinuumCoding = { show: show };
+})();
+</script>
+</body>
+</html>

@@ -178,6 +178,7 @@ class AgentActivity : Activity() {
         private const val READINESS_MIC_PERMISSION_REQUEST = 2243
         private const val READINESS_SPEECH_REQUEST = 2244
         private const val OWNER_SEND_CONTACTS_PERMISSION_CODE = 2251
+        private const val OWNER_AREA_PERMISSION_CODE = 2261
         private const val MODEL_IMPORT_REQUEST = 2208
         private const val DEV_SOURCE_REQUEST = 2209
         private const val DEV_EXPORT_REQUEST = 2210
@@ -425,6 +426,24 @@ class AgentActivity : Activity() {
     private val bargeInMonitor by lazy { AndroidBargeInMonitor(this) { onVoiceBargeIn() } }
     private fun voiceBargeInEnabled(): Boolean =
         getSharedPreferences("continuum-voice", MODE_PRIVATE).getBoolean("voice_barge_in", false)
+    /**
+     * Dialogue course of the hands-free conversation (voice/dialog/DialogConductor): thinking pause, spoken controls,
+     * asking back and the moment for announcements, inside the existing mode. Switchable in the conversation settings.
+     */
+    private val dialogConductor by lazy { at.heinz.deviceai.voice.dialog.DialogConductor(DialogHostAdapter()) }
+    private val dialogTick = Runnable { if (!isFinishing && !isDestroyed) dialogConductor.tick(dialogNow()) }
+    /** The recogniser round of this speech scope generation belongs to the dialogue course while [dialogRoundOpen]. */
+    private var dialogRoundGeneration = -1L
+    private var dialogRoundOpen = false
+    private var dialogRoundConfidence: Float? = null
+    /** What the owner said while the conductor hears it (DialogHostAdapter.cancelWork decides by it); null otherwise. */
+    private var dialogHeard: String? = null
+    private var dialogPromptUtteranceId: String? = null
+    /** A failed round is re-armed by the existing recovery; the dialogue starts none of its own before this time. */
+    private var dialogRetryUntilMs = 0L
+    /** The microphone tap in progress comes from the level monitor over the own voice (interrupting by voice). */
+    private var dialogBargeInTap = false
+    private fun dialogFlowEnabled(): Boolean = at.heinz.deviceai.voice.DialogCourseAndroid.flowEnabled(this)
 
     /** Drive mode: voice-first use while driving. A policy object; every effect is applied explicitly here. */
     private val driveMode = at.heinz.deviceai.cognitive.DriveMode()
@@ -641,7 +660,12 @@ class AgentActivity : Activity() {
             refreshDashboard()
             refreshSendButtonPresentation()
             botRosterDialog?.refreshRuntimeStatus()
-            mainHandler.postDelayed(this, 5_000L)
+            // Heat/W4: a resting stage needs no five-second readouts; waking it re-arms this at once. A dialog in
+            // front (the bot roster reads its live status from this tick) keeps them: touches in a dialog never
+            // reach onUserInteraction, so the stage behind it rests although the owner is busy in front of it.
+            mainHandler.postDelayed(this,
+                if (stageRest.level == at.heinz.deviceai.heat.StageRestPolicy.Level.AWAKE || !hasWindowFocus()) 5_000L
+                else 30_000L)
         }
     }
 
@@ -672,6 +696,8 @@ class AgentActivity : Activity() {
     private val sessionResetLifetime = java.util.concurrent.atomic.AtomicBoolean(true)
     private var busy = false
         get() = field || ownerFactDeletionPending.get()
+    /** The lease of the single assistant lane (lanes/BusyLaneLease); the lane's state itself stays [busy]. */
+    private val busyLane = at.heinz.deviceai.lanes.BusyLaneLease { busy }
     private var activeLocalRequest = false
     private val internetConsent = at.heinz.deviceai.cognitive.InternetConsentPolicy()
     private val webToolGate = at.heinz.deviceai.cognitive.ApprovedWebToolGate(internetConsent)
@@ -966,6 +992,10 @@ class AgentActivity : Activity() {
             }, 2_500L)
         }
         val nativeStageVisible = nativeStagePresentationActive()
+        // Heat/F1: a stage whose renderer ended in the background is built again now that the owner looks at it.
+        command03StageRebuildRoot?.let(::rebuildCommand03Stage)
+        // Heat/W1: coming back to the app is the owner's action; the snapshot below carries the awake level.
+        stageRest.ownerActed(android.os.SystemClock.elapsedRealtime())
         command03MainStage?.onResume()
         scheduleCommand03HtmlState()
         airbusCockpitOrchestrator?.setForeground(nativeStageVisible)
@@ -1040,6 +1070,7 @@ class AgentActivity : Activity() {
         }
         mainHandler.removeCallbacks(command03HtmlStateTick)
         command03HtmlStateScheduled = false
+        mainHandler.removeCallbacks(stageRestRecheck)
         cancelPendingConversationSelection()
         routineRuntime?.detachChief(routineWake)
         if (!isInMultiWindowMode) computerViewVisible = false
@@ -1160,6 +1191,7 @@ class AgentActivity : Activity() {
         pendingComputerLaunch = null
         computerController?.close()
         computerController = null
+        computerDesk.close()
         pendingDocumentFailure = null
         botTeam?.close()
         ownerRecoveryReview?.close()
@@ -1204,6 +1236,7 @@ class AgentActivity : Activity() {
             activeOrchestrator?.cancel()
             activeChatCancellation?.cancel()
             activeDevCoordinator?.cancel()
+            activeCodingPlan?.cancel()
             activeResearchCancellation?.cancel()
             localRuntime.cancel()
             // A kept dialogue conversation belongs to this window's dialogue state; it is never carried over.
@@ -2299,6 +2332,33 @@ class AgentActivity : Activity() {
 
     /** One local page shares the existing Android input, history and owner-gated tools. */
     private var command03MainStage: at.heinz.deviceai.ui.ContinuumCommand03OriginalStage? = null
+    /**
+     * Heat/W1: the stage's rest level (awake, calm, still) from the time since the owner or the stage last did
+     * something. It only ever lowers the page's frame limit; work, speech and a live computer image never rest.
+     * One timer: the decision names when it changes next (heat/StageRestPolicy).
+     */
+    private val stageRest = at.heinz.deviceai.heat.StageRestTracker()
+    private val stageRestRecheck = Runnable { scheduleCommand03HtmlState() }
+
+    /** Heat/W1: one call per gesture (Android calls it for the touch-down and for keys), cheap. */
+    override fun onUserInteraction() {
+        super.onUserInteraction()
+        if (stageRest.ownerActed(android.os.SystemClock.elapsedRealtime())) stageRestWoke()
+    }
+
+    /** The stage was resting and something happened: a snapshot now, and fresh readouts soon. */
+    private fun stageRestWoke() {
+        scheduleCommand03HtmlState()
+        if (foregroundLearningActive && !isFinishing && !isDestroyed) {
+            mainHandler.removeCallbacks(dashboardRefresh)
+            mainHandler.postDelayed(dashboardRefresh, 1_000L)
+        }
+    }
+
+    /** Something new is on the stage without the owner's doing (a reply, an announcement, an area's record). */
+    private fun stageRestChanged() {
+        if (stageRest.stageChanged(android.os.SystemClock.elapsedRealtime())) stageRestWoke()
+    }
     private var command03ComputerFeed: at.heinz.deviceai.cognitive.LiveMonitorFeed<AndroidLiveFrame>? = null
     private val command03SpeechProjection = at.heinz.deviceai.ui.Command03SpeechProjection { packet ->
         command03MainStage?.presentSpeech(packet)
@@ -2308,8 +2368,17 @@ class AgentActivity : Activity() {
             work = { action -> backlogExecutor.execute(action) },
             ui = { action -> mainHandler.post(action) },
             encode = at.heinz.deviceai.ui.Command03FrameEncoder::encode,
-            emit = { packet -> command03MainStage?.presentComputer(packet) },
+            emit = { packet -> command03MainStage?.presentComputer(packet); computerDesk.packet(packet) },
             invalidateView = { command03MainStage?.invalidateComputerPresentation() })
+    }
+    /** The stage's computer window (holo kind "computer"): app, state, preview and next spot of the running task. */
+    private val computerDesk by lazy {
+        at.heinz.deviceai.computer.desk.DeskStageFeed(mainHandler, { action -> backlogExecutor.execute(action) },
+            publish = { display: org.json.JSONObject? ->
+                val changed = if (display != null) command03Holo.panel(display)
+                    else command03Holo.clearPanel(at.heinz.deviceai.computer.desk.DeskPanel.KIND)
+                if (changed) scheduleCommand03HtmlState()
+            })
     }
     private val command03ComputerTick = object : Runnable {
         override fun run() {
@@ -2341,6 +2410,7 @@ class AgentActivity : Activity() {
     }
 
     private fun pauseCommand03Media() {
+        command03Cinema?.pause()
         mainHandler.removeCallbacks(command03ComputerTick)
         command03ComputerProjection.suspend()
         command03SpeechProjection.clear()
@@ -2484,6 +2554,62 @@ class AgentActivity : Activity() {
     /** The briefing board's revision this activity last showed; only what is published during its life is taken over. */
     private var command03BoardRevision = at.heinz.deviceai.briefing.ContinuumBriefingBoard.revision()
     private var command03BoardPrimed = false
+    /**
+     * Holo-Deck: the room's four displays, board and caption (schema in ui/Command03HoloDeck.kt), and the voice's
+     * place in the answer being spoken. The owner's switch is kept; the room is on until he leaves it.
+     */
+    private val command03Holo by lazy {
+        at.heinz.deviceai.ui.Command03HoloDeck(
+            getSharedPreferences("continuum-command03", MODE_PRIVATE).getBoolean("holo_deck", true))
+    }
+    private val command03HoloSpeech = at.heinz.deviceai.ui.Command03HoloSpeech()
+    /**
+     * Navigation – Bild: the stage's local map channel for the drive's live map. It fetches only while a navigation
+     * with a map stands and follows the owner's internet switch (OFF nothing, ALWAYS_ON yes, ASK: only for a drive whose
+     * route question also named the live map – the display's "mapGrant", see panel() – and only until the owner switches
+     * the mode); only its one fixed tile host, bounded per minute.
+     */
+    private val command03MapTiles by lazy {
+        at.heinz.deviceai.navigation.bild.MapTileChannel(
+            mode = { internetConsent.mode },
+            fetch = at.heinz.deviceai.navigation.bild.MapTileFetcher::fetch,
+            now = android.os.SystemClock::elapsedRealtime,
+            modeRevision = { internetConsent.modeRevision() })
+    }
+    /** Navigation – Bild: the standing drive asked for the camera view (the page may then ask for the rear camera). */
+    @Volatile private var command03NavigationCamera = false
+
+    /**
+     * Holo-Deck: the displays of a model answer – its own directives, otherwise what its structure gives (a
+     * numbered list, labelled figures, a table). They appear as the voice reaches them; what a running draft
+     * already showed stays, and the voice then only moves the beam.
+     */
+    private fun presentHoloAnswer(question: String, answer: String,
+                                  directives: List<at.heinz.deviceai.ui.Command03HoloScript.Cue>) {
+        val cues = directives.ifEmpty { at.heinz.deviceai.ui.Command03HoloScript.auto(answer) }
+        command03Holo.present(sessionId, question, cues, staged = !command03Holo.hasCues, finished = true)
+        command03HoloSpeech.arm(if (cues.isEmpty()) null else at.heinz.deviceai.cognitive.ChatReplyFormatter.plain(answer))
+    }
+
+    /** Holo-Deck: the answer is on screen. Without a voice speaking it, nothing waits for one. */
+    private fun settleHoloAnswer() {
+        command03HoloSpeech.arm(null)
+        if (!command03HoloSpeech.boundToAnswer && command03Holo.revealAll()) scheduleCommand03HtmlState()
+    }
+
+    /**
+     * Holo-Deck: what the voice just reported. A display the voice reached, a moved beam and the next sentence all
+     * go out at once with the light cue; the page already holds the waiting displays from the answer's snapshot,
+     * so nothing waits for the merged snapshot (150 ms) at the moment a word is spoken.
+     */
+    private fun holoSpeech(update: at.heinz.deviceai.ui.Command03HoloSpeech.Update?) {
+        update ?: return
+        val change = update.progress?.let(command03Holo::advance) ?: at.heinz.deviceai.ui.Command03HoloDeck.Change.NONE
+        val sentence = command03Holo.caption(update.caption)
+        if (change == at.heinz.deviceai.ui.Command03HoloDeck.Change.NONE && !sentence) return
+        // The view that is bound right now; a light cue never binds a view itself.
+        command03MainStage?.let { stage -> stage.binding?.let { scope -> stage.presentHolo(scope, command03Holo.live()) } }
+    }
 
     /**
      * Hands the stage what the briefing lane really measured: the system check of this moment and the info cards.
@@ -2562,6 +2688,8 @@ class AgentActivity : Activity() {
             chats.put(org.json.JSONObject().put("id", item.id)
                 .put("title", item.title.take(96)))
         }
+        val quality = command03Quality()
+        val presence = at.heinz.deviceai.ui.Command03StageSignals.presence(command03RuntimeSignals)
         val data = command03Envelope(scope)
             .put("viewKind", if (selectedBot == null) "CENTRAL" else "BOT")
             .put("viewLabel", selectedBot?.displayName ?: "JARVIS")
@@ -2573,8 +2701,8 @@ class AgentActivity : Activity() {
             .put("listening", voiceListening)
             .put("speaking", voiceSpeaking)
             .put("appearance", at.heinz.deviceai.ui.Command03AppearanceSettings.snapshot(this))
-            .put("presence", at.heinz.deviceai.ui.Command03StageSignals.presence(command03RuntimeSignals))
-            .put("quality", command03Quality())
+            .put("presence", presence)
+            .put("quality", quality)
             // The stage rests its heavy motion only while the ON-DEVICE model computes.
             .put("cloudBrain", claudeBrain?.claudeSelected == true || heatMeasurement.stageFullEffects)
             .put("activity", command03Activity.snapshot() ?: org.json.JSONObject.NULL)
@@ -2586,6 +2714,8 @@ class AgentActivity : Activity() {
                 internetConsent.mode.name, currentThermalStatusOrNull(), system?.batteryPercent, system?.charging))
             .put("systemCheck", command03Board.systemCheck())
             .put("briefingCards", command03Board.briefingCards())
+            // Holo-Deck: the room's displays, board and caption for this conversation.
+            .put("holo", command03Holo.snapshot(scope.sessionId))
             // What the approved computer task really did (tap target, text, scroll, confirmed or not) for the monitor.
             .put("computerWork", command03ComputerWork.snapshot(scope.sessionId, homeView?.state?.computer,
                 computerController?.awaitingConsent == true) ?: org.json.JSONObject.NULL)
@@ -2619,9 +2749,29 @@ class AgentActivity : Activity() {
         else if (::input.isInitialized) data.put("draft", org.json.JSONObject()
             .put("text", input.text.toString()).put("selectionStart", input.selectionStart.coerceAtLeast(0))
             .put("selectionEnd", input.selectionEnd.coerceAtLeast(0)))
+        // Heat/W1: the rest level. Work, speech, a live computer image and a running navigation never rest; waiting
+        // for the owner (open microphone, a consent, an approval) calms but never stands still.
+        val navigating = ownerAreaStage["navigation"]?.optBoolean("active", false) == true
+        val rest = stageRest.decide(
+            at.heinz.deviceai.heat.StageRestPolicy.Signals(
+                working = busy || voiceSpeaking || voiceUtteranceId != null || pendingCommand03Input != null ||
+                    computerFeedbackActive() || (command03ComputerFeed != null && command03ComputerVisible()) || navigating,
+                attentive = voiceListening || continuousConversation.active || presence == "WAITING_FOR_APPROVAL" ||
+                    computerController?.awaitingConsent == true),
+            android.os.SystemClock.elapsedRealtime(),
+            at.heinz.deviceai.heat.StageRestPolicy.Tier.of(quality),
+            at.heinz.deviceai.heat.StageRestPolicy.Profile.of(
+                getSharedPreferences("continuum-command03", MODE_PRIVATE).getString("performance_profile", null)))
+        data.put("rest", rest.wire())
+        mainHandler.removeCallbacks(stageRestRecheck)
+        rest.recheckInMs?.let { mainHandler.postDelayed(stageRestRecheck, it) }
+        // Area lanes: their own records ("figure", "worldPins", …); a key of the envelope above is never replaced.
+        ownerAreaStage.forEach { (key, value) -> if (!data.has(key)) data.put(key, value) }
         // Code73: one work scene at a time, from the records above (mailWork too, once the mail lane puts it).
         data.put("scene", visualWorkstation.decide(data, android.os.SystemClock.elapsedRealtime()) ?: org.json.JSONObject.NULL)
         stage.present(data)
+        // Avatar: the figure lane decides head or body from this snapshot; its record "figure" comes with the next one.
+        ownerFigureStage.presented(data)
         if (command03HtmlBoundView != scope) {
             command03HtmlBoundView = scope
             val entries = org.json.JSONArray()
@@ -2672,6 +2822,8 @@ class AgentActivity : Activity() {
     private fun receiveCommand03Draft(draft: Command03Draft): Boolean {
         if (isFinishing || isDestroyed || !foregroundLearningActive || !::input.isInitialized ||
             draft.binding != command03Binding()) return false
+        // Heat/W1: typing on the page's keyboard reaches Android only as these drafts – it is the owner acting.
+        if (stageRest.ownerActed(android.os.SystemClock.elapsedRealtime())) stageRestWoke()
         val current = deferredCommand03Draft?.takeIf { it.binding == draft.binding }
         val text = current?.text ?: if (pendingCommand03Input?.request?.binding?.let { it != draft.binding } == true) ""
             else input.text.toString()
@@ -2792,6 +2944,7 @@ class AgentActivity : Activity() {
 
     private fun closeCommand03HtmlStage() {
         pauseCommand03Media()
+        command03Cinema?.stageGone()
         command03ComputerProjection.bind(sessionId, null)
         command03HtmlHistoryRevision++
         command03HtmlSession = null
@@ -2803,6 +2956,76 @@ class AgentActivity : Activity() {
             stage.destroy()
         }
         command03MainStage = null
+    }
+
+    /** Heat/F1: whether a stage whose renderer ended is built again (at most twice a minute, then it stays off). */
+    private val command03StageRecovery = at.heinz.deviceai.heat.StageRendererRecovery()
+    /** The window root a rebuild waits for while the activity is not in front; null = nothing waits. */
+    private var command03StageRebuildRoot: android.widget.FrameLayout? = null
+    private var command03StageNotice: View? = null
+
+    /**
+     * Heat/F1: the stage page's renderer process ended – it crashed, or Android reclaimed its memory next to the
+     * local model. The stage already told Android it handled it (the app lives on); the dead view goes away here and
+     * a new one is built, in front only. After two rebuilds within a minute the stage stays off: the native view
+     * returns with a plain notice and a button, so a page that keeps dying never rebuilds itself in a loop.
+     */
+    private fun onCommand03RendererGone(stage: at.heinz.deviceai.ui.ContinuumCommand03OriginalStage, crashed: Boolean) {
+        if (command03MainStage !== stage) {
+            (stage.parent as? android.view.ViewGroup)?.removeView(stage)
+            stage.destroy()
+            return
+        }
+        val root = stage.parent as? android.widget.FrameLayout
+        closeCommand03HtmlStage()
+        val action = command03StageRecovery.gone(android.os.SystemClock.elapsedRealtime(), crashed)
+        addToolActivity(if (crashed) "BÜHNE · Zeichen-Prozess abgestürzt" else "BÜHNE · vom System beendet (Speicher)")
+        if (isFinishing || isDestroyed || root == null) return
+        when (action) {
+            at.heinz.deviceai.heat.StageRendererRecovery.Action.REBUILD ->
+                if (foregroundLearningActive) mainHandler.post { rebuildCommand03Stage(root) }
+                else command03StageRebuildRoot = root
+            at.heinz.deviceai.heat.StageRendererRecovery.Action.STAY_OFF -> showCommand03StageNotice(root)
+        }
+    }
+
+    private fun rebuildCommand03Stage(root: android.widget.FrameLayout) {
+        command03StageRebuildRoot = null
+        if (isFinishing || isDestroyed || command03MainStage != null || root !== uiWindowRoot || !root.isAttachedToWindow) return
+        attachCommand03MainStage(root)
+        scheduleCommand03HtmlState()
+    }
+
+    /** The stage stays off: the native view is usable again, with one line saying why and a way back. */
+    private fun showCommand03StageNotice(root: android.widget.FrameLayout) {
+        command03StageNotice?.let { (it.parent as? android.view.ViewGroup)?.removeView(it) }
+        for (index in 0 until root.childCount) root.getChildAt(index).visibility = View.VISIBLE
+        val cause = if (command03StageRecovery.lastCause == at.heinz.deviceai.heat.StageRendererRecovery.Cause.CRASHED)
+            "ist abgestürzt" else "wurde vom System beendet"
+        val notice = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = android.view.Gravity.CENTER_VERTICAL
+            background = rounded(Color.rgb(12, 20, 40), 10, Color.rgb(84, 112, 160))
+            setPadding(dp(12), dp(8), dp(8), dp(8))
+            elevation = dp(6).toFloat()
+            addView(textView("Die Bühne $cause, mehrmals innerhalb einer Minute, und bleibt deshalb aus. Die App läuft weiter.",
+                13f, Color.rgb(224, 232, 246)), LinearLayout.LayoutParams(0,
+                LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+            addView(actionButton("Bühne neu laden", accent = true, compact = true).apply {
+                setOnClickListener {
+                    command03StageRecovery.ownerReload()
+                    command03StageNotice?.let { (it.parent as? android.view.ViewGroup)?.removeView(it) }
+                    command03StageNotice = null
+                    rebuildCommand03Stage(root)
+                }
+            })
+        }
+        command03StageNotice = notice
+        root.addView(notice, android.widget.FrameLayout.LayoutParams(
+            android.widget.FrameLayout.LayoutParams.MATCH_PARENT,
+            android.widget.FrameLayout.LayoutParams.WRAP_CONTENT, android.view.Gravity.TOP).apply {
+            setMargins(dp(8), dp(8), dp(8), 0)
+        })
     }
 
     /** Reversible single-window switch; no second WebGL surface or transcript store. */
@@ -2833,8 +3056,29 @@ class AgentActivity : Activity() {
         refreshHologramState()
     }
 
+    /**
+     * Holo-Werkstatt: the owner tapped a part of the visible hologram twice. That is his question about this part;
+     * it goes the way every typed question goes. Nothing is sent while something runs or while he is writing.
+     */
+    private fun askAboutHoloPart(id: String?) {
+        if (!foregroundLearningActive || !::input.isInitialized || !::sendButton.isInitialized || !sendButton.isEnabled) return
+        if (busy || botLookupPending || pendingConversationSelection != null || pendingCommand03Input != null) return
+        if (input.text.isNotBlank()) return
+        val (title, label) = command03Holo.part(sessionId, id ?: return) ?: return
+        input.setText(at.heinz.deviceai.ui.Command03HoloScene.question(title, label))
+        sendButton.performClick()
+    }
+
     private fun routeCommand03HtmlAction(route: String, value: String?) {
         if (isFinishing || isDestroyed) return
+        if (route == "holo-on" || route == "holo-off") {
+            // The owner's switch for the room: it changes no view, ends no session and closes no document.
+            val open = route == "holo-on"
+            getSharedPreferences("continuum-command03", MODE_PRIVATE).edit().putBoolean("holo_deck", open).apply()
+            if (command03Holo.setOpen(open)) scheduleCommand03HtmlState()
+            return
+        }
+        if (route == "holo-part") { askAboutHoloPart(value); return }
         val stage = command03MainStage
         stage?.cancelComposerFocus()
         if (route == "device" && stage != null && command03ComputerVisible() && computerController?.active == true) {
@@ -2873,6 +3117,11 @@ class AgentActivity : Activity() {
             closeCommand03HtmlStage()
             return
         }
+        // Heat/F1: after repeated renderer ends a rebuilt layout keeps the stage off until the owner asks for it.
+        if (command03MainStage == null && command03StageRecovery.stayingOff) {
+            showCommand03StageNotice(root)
+            return
+        }
         // A Fold/width reflow replaces the native layout, not the local page. Keep its document,
         // scroll state and request receipts; only the explicit native-view switch destroys it.
         pauseCommand03Media()
@@ -2893,7 +3142,15 @@ class AgentActivity : Activity() {
                 if (command03ComputerProjection.hidden(ack)) computerController?.stop()
             },
             onPresentationLost = { command03ComputerProjection.suspend() },
-            canFocusComposer = { foregroundLearningActive && !isFinishing && !isDestroyed })
+            canFocusComposer = { foregroundLearningActive && !isFinishing && !isDestroyed },
+            mapTiles = command03MapTiles,
+            cameraAllowed = {
+                command03NavigationCamera && foregroundLearningActive && !isFinishing && !isDestroyed &&
+                    checkSelfPermission(android.Manifest.permission.CAMERA) ==
+                    android.content.pm.PackageManager.PERMISSION_GRANTED
+            },
+            onHoloScreen = { values -> command03Cinema?.place(values) },
+            onRendererGone = ::onCommand03RendererGone)
         command03MainStage = web
         command03Binding()
         web.tag = "continuum-command03-main-stage"
@@ -6968,13 +7225,14 @@ class AgentActivity : Activity() {
                         it.value.mode != at.heinz.deviceai.notifications.AnnouncementMode.OFF
                     }.let { count -> if (count == 1) "an · 1 App" else "an · $count Apps" }
                 }
-            )) { _, choice ->
+            ) + at.heinz.deviceai.voice.DialogCourseAndroid.items(this)) { _, choice ->
                 when (choice) {
                     0 -> showConversationSilenceWindowPicker()
                     1 -> {
                         val enable = !voiceBargeInEnabled()
                         if (!enable) bargeInMonitor.stop()
                         voicePrefs.edit().putBoolean("voice_barge_in", enable).apply()
+                        dialogConductor.settingsChanged(dialogNow())
                         Toast.makeText(this, if (enable)
                             "Unterbrechen per Stimme ist an. Sprich im Gesprächsmodus einfach dazwischen. " +
                                 "Löst es falsch aus, schalte es hier wieder ab."
@@ -6983,6 +7241,10 @@ class AgentActivity : Activity() {
                     }
                     2 -> setDriveMode(!driveMode.active, announce = true)
                     3 -> showNotificationAnnouncementSettings()
+                    // Dialogue course (voice/DialogCourseAndroid): course, thinking pause, asking back, fixed voice.
+                    else -> at.heinz.deviceai.voice.DialogCourseAndroid.choose(this, choice - 4,
+                        changed = { dialogConductor.settingsChanged(dialogNow()) },
+                        flowOff = { dialogConductor.end(); rearmConversationAfterDialogEnded() })
                 }
             }.setNegativeButton("Schließen", null).show()
     }
@@ -7090,10 +7352,13 @@ class AgentActivity : Activity() {
                     .putInt("conversation_silence_window_s", seconds).apply()
                 // An already running session adopts the new window with its next silent result.
                 continuousConversation.silenceWindowMs = seconds * 1_000L
+                dialogConductor.settingsChanged(dialogNow())
                 dialog.dismiss()
                 Toast.makeText(this, "Gesprächspause: " +
                     at.heinz.deviceai.cognitive.ContinuousConversationMode.silenceWindowLabel(seconds) +
-                    ". Das Mikrofon bleibt in dieser Zeit sichtbar aktiv; „Stopp“ oder langes Drücken beendet das Gespräch.",
+                    ". Das Mikrofon bleibt in dieser Zeit sichtbar aktiv; " + (if (dialogFlowEnabled())
+                        "„Gespräch beenden“ oder langes Drücken beendet das Gespräch." else
+                        "„Stopp“ oder langes Drücken beendet das Gespräch."),
                     Toast.LENGTH_LONG).show()
             }.setNegativeButton("Schließen", null).show()
     }
@@ -7873,6 +8138,8 @@ class AgentActivity : Activity() {
                         else pendingComputerLaunch = pending
                         return
                     }
+                    // Released, but no app was opened for it: the stage's computer window does not keep waiting.
+                    if (computerIntent != null) computerDesk.clear()
                     when {
                         // A step of a sequence never becomes a model turn or a new question: it opened the app or it did not.
                         forMission -> {
@@ -7962,9 +8229,11 @@ class AgentActivity : Activity() {
         }
         avatarAwaitingApproval = true
         refreshHologramState()
+        computerDesk.approval(candidate.label)
         val finish: (Boolean) -> Unit = {
             avatarAwaitingApproval = false
             refreshHologramState()
+            if (it) computerDesk.released() else computerDesk.clear()
             decision(it)
         }
         AlertDialog.Builder(this).setTitle("Computer-Auftrag freigeben")
@@ -7989,9 +8258,10 @@ class AgentActivity : Activity() {
             visible = ::computerSessionVisible,
             playClick = { playUiFeedback(at.heinz.deviceai.ui.ContinuumUiFeedback.Cue.BUTTON) },
             stopClick = { uiFeedback?.stop() },
-            setPanels = { panel -> homeView?.let { home ->
-                home.state = home.state.copy(computer = panel)
-            } },
+            setPanels = { panel ->
+                computerDesk.work(panel)
+                homeView?.let { home -> home.state = home.state.copy(computer = panel) }
+            },
             projectGaze = { homeView?.computerWorkGaze(it) }).also { computerController = it }
         controller.begin(pending.packageName, pending.intent, pending.approvedAt) { result, epoch, speakNow ->
             deliverComputerReply(pending, result, epoch, speakNow)
@@ -8001,6 +8271,7 @@ class AgentActivity : Activity() {
     private fun deliverComputerReply(pending: PendingComputerLaunch,
                                       result: at.heinz.deviceai.cognitive.OwnerComputerWorkflow.Result,
                                       observationEpoch: Long?, speakNow: Boolean) {
+        computerDesk.replied()
         if (isFinishing || isDestroyed || pending.session != sessionId ||
             selectedBot != null) return
         if (observationEpoch == null && (result.status ==
@@ -8165,8 +8436,9 @@ class AgentActivity : Activity() {
             input.text.clear()
             addUserMessage(spoken, keepCockpit = keep)
             addToolActivity("Stimme · setzt beim unterbrochenen Satz fort")
-            // The reply is already in the chat in full; only its unspoken rest is read again.
-            speakReplyText(rest.joinToString(" "), ownerReplyAllowsMaya, shaped = true)
+            // The reply is already in the chat in full; only its unspoken rest is read again. A rest of a reply that was
+            // spoken with the device voice only (a private reply) keeps that voice: never the cloud voice for it.
+            speakReplyText(rest.joinToString(" "), ownerReplyAllowsMaya && !rest.deviceVoiceOnly, shaped = true)
             return true
         }
         input.text.clear()
@@ -8260,8 +8532,8 @@ class AgentActivity : Activity() {
         if (interceptOwnerMail()) return
         if (consumeDeviceToolCommand()) return
         if (interceptIncomingMessages()) return
-        if (computerController?.active == true && input.text.toString().trim().lowercase() in
-            setOf("stopp", "stop", "computer stoppen", "live-bild stoppen")) {
+        if (computerController?.active == true && input.text.toString().trim().lowercase().trimEnd('!', '.', ' ') in
+            setOf("stopp", "stop", "halt", "computer stoppen", "live-bild stoppen")) {
             val stopRequest = input.text.toString().trim()
             input.text.clear()
             cancelLocalRequest()
@@ -8353,6 +8625,13 @@ class AgentActivity : Activity() {
         // „Was soll ich Papa schreiben?“ is the message, not a greeting). Not its answer: the turn keeps its route.
         if (clarifiedAppName == null && clarifiedComputer == null && selectedBot == null && !neuralCoach.isActive() &&
             computerController?.active != true && ownerOpenQuestions.serve(request)) return
+        // An area lane's own question gets its answer before any whole-sentence lane („Ja“ after „Soll ich Mama anrufen?“).
+        if (clarifiedAppName == null && clarifiedComputer == null && selectedBot == null && !neuralCoach.isActive() &&
+            computerController?.active != true && ownerAreaLanes.serve(request)) return
+        // The answer to the question back of the area „verstehen“ („Bei einem Auto — meinst du eher …?“ → „den Motor“),
+        // after the other lanes' open questions; not an answer: the question is dropped and the turn keeps its route.
+        if (clarifiedAppName == null && clarifiedComputer == null && selectedBot == null && !neuralCoach.isActive() &&
+            computerController?.active != true && serveOwnerClarity(request)) return
         if (clarifiedAppName == null && clarifiedComputer == null && selectedBot == null && !neuralCoach.isActive() &&
             computerController?.active != true && ownerTalk.handle(request)) return
         if (clarifiedAppName == null && clarifiedComputer == null && selectedBot == null && !neuralCoach.isActive() &&
@@ -8370,6 +8649,12 @@ class AgentActivity : Activity() {
         // Deterministic, whole-utterance, fail closed; an order of the news lane stays a news order.
         if (clarifiedAppName == null && clarifiedComputer == null && selectedBot == null && !neuralCoach.isActive() &&
             computerController?.active != true && continuumBriefing.handle(request)) return
+        // Area lanes in the fixed order of understanding/OwnerIntentOrder (handy, zuhause, auto, medien, navigation, akte,
+        // dokumente, coding, avatar, weltblick): pure recognisers, first match wins, fail closed. After contacts and
+        // sending (CONTACT_CALL/CONTACT_SEND anchors above), before the computer lane, which would otherwise answer
+        // „schreib … per SMS“ as an unconnected message of its own.
+        if (clarifiedAppName == null && clarifiedComputer == null && selectedBot == null && !neuralCoach.isActive() &&
+            computerController?.active != true && ownerAreaLanes.handle(request)) return
         // Storage lane („Bereinige mein Handy“, „Schau, was unnötig Speicher verbraucht“, „Mach eine Tiefenbereinigung“).
         if (clarifiedAppName == null && clarifiedComputer == null && selectedBot == null && !neuralCoach.isActive() &&
             computerController?.active != true && deepClean.handle(request)) return
@@ -9011,7 +9296,7 @@ class AgentActivity : Activity() {
             }
             BootstrapKind.DEVICE_TOOL -> executeBootstrapReadOnly(request, decision)
             BootstrapKind.TRAIN -> confirmBootstrapTraining(decision)
-            BootstrapKind.REPLY -> if(decision.allowNeuralRecall)runContinuumDialogue(request)
+            BootstrapKind.REPLY -> if(decision.allowNeuralRecall)runOwnerQuestion(request)
                 else addNonModelReply(request, decision.message,
                     at.heinz.deviceai.cognitive.NonModelReplyKind.STARTKERN_INFO)
         }
@@ -10841,6 +11126,26 @@ class AgentActivity : Activity() {
                 .show()
         }
         box.addView(acceleratorAction, matchWidth(top = 6))
+        // Drafter / multi-token prediction of the loaded model file: on by owner mandate, never measured on a device.
+        box.addView(cockpit.section(this, "SCHNELLER SCHREIBEN · ENTWURFSMODELL (MTP)"), matchWidth(top = 11))
+        val speculativeStatus = textView(speculativeDecodingStatusText(), 12f, MUTED).apply {
+            background = rounded(Color.rgb(11, 27, 51), 15, Color.rgb(63, 104, 164))
+            setPadding(dp(13), dp(12), dp(13), dp(12))
+        }
+        box.addView(speculativeStatus, matchWidth(top = 8))
+        lateinit var speculativeAction: android.widget.TextView
+        speculativeAction = cockpit.action(this, at.heinz.deviceai.localmodel.LocalSpeculativeDecoding.actionLabel(
+            at.heinz.deviceai.localmodel.LocalSpeculativeDecodingHost.controller(this).enabled)) {
+            val speculative = at.heinz.deviceai.localmodel.LocalSpeculativeDecodingHost.controller(this)
+            val saved = runCatching { speculative.set(!speculative.enabled) }.isSuccess
+            speculativeStatus.text = speculativeDecodingStatusText()
+            speculativeAction.text = at.heinz.deviceai.localmodel.LocalSpeculativeDecoding.actionLabel(speculative.enabled)
+            Toast.makeText(this, if (!saved) "Die Einstellung konnte nicht gespeichert werden."
+                else if (localRuntime.loadedModel != null)
+                    "Gespeichert. Wirkt beim nächsten Laden des Modells (Modell entladen und neu laden)."
+                else "Gespeichert. Wirkt beim nächsten Laden des Modells.", Toast.LENGTH_LONG).show()
+        }
+        box.addView(speculativeAction, matchWidth(top = 6))
         // Keeps the native conversation of plain text dialogue turns: off by default, never run on a device.
         box.addView(cockpit.section(this, "GESPRÄCH IM MODELL BEHALTEN · EXPERIMENTELL"), matchWidth(top = 11))
         val dialogueReuseStatus = textView(dialogueReuseStatusText(), 12f, MUTED).apply {
@@ -11532,6 +11837,16 @@ class AgentActivity : Activity() {
             notice = accelerator.notice)
     }
 
+    /** Switch position, what the loaded engine really does and the last guard notice. */
+    private fun speculativeDecodingStatusText(): String {
+        val speculative = at.heinz.deviceai.localmodel.LocalSpeculativeDecodingHost.controller(this)
+        return at.heinz.deviceai.localmodel.LocalSpeculativeDecoding.statusText(
+            enabled = speculative.enabled,
+            active = localRuntime.speculativeDecodingActive,
+            modelSupports = localRuntime.speculativeDecodingInModel,
+            notice = speculative.notice)
+    }
+
     /** Switch position, where it applies and the last decisions of this window. */
     private fun dialogueReuseStatusText(): String = at.heinz.deviceai.localmodel.LocalDialogueReuse.statusText(
         enabled = dialogueReuseOn(), claudeSelected = claudeBrain?.claudeSelected == true,
@@ -12001,6 +12316,8 @@ class AgentActivity : Activity() {
         speechTurnId?.let { resumableSpeech.ended(it, interrupted) }
         speechTurnId?.let { speechChunks.stop(it) }
         speechTurnId = null
+        // Holo-Deck: nothing is spoken any more – the caption ends and what was still waiting for the voice shows.
+        holoSpeech(command03HoloSpeech.end())
         speechChunkId = null
         if (ownerFaceGreetingUtteranceId == voiceUtteranceId) ownerFaceGreetingUtteranceId = null
         voiceUtteranceId?.let { avatarDirector.speechEnded(it, interrupted = interrupted) }
@@ -12017,6 +12334,11 @@ class AgentActivity : Activity() {
             override fun onStart(utteranceId: String?) {
                 runOnUiThread {
                     if(utteranceId == null || utteranceId != voiceUtteranceId || !foregroundLearningActive) return@runOnUiThread
+                    // Holo-Deck: the piece that is audible now.
+                    val holoTurn = speechTurnId; val holoChunk = speechChunkId
+                    if (holoTurn != null && holoChunk != null)
+                        at.heinz.deviceai.voice.ResumableReplySpeech.pieceIndex(holoTurn, holoChunk)
+                            ?.let { holoSpeech(command03HoloSpeech.piece(holoTurn, it)) }
                     if (!avatarDirector.speechStarted(utteranceId, voiceAvatarText)) return@runOnUiThread
                     voiceSignal.anchor(utteranceId,0, android.os.SystemClock.elapsedRealtime())
                     if (utteranceId == readinessVoiceSampleId && readinessDialog?.isShowing == true) {
@@ -12039,14 +12361,8 @@ class AgentActivity : Activity() {
             override fun onAudioAvailable(utteranceId: String?, audio: ByteArray?) {
                 if(utteranceId != null && utteranceId == voiceUtteranceId && audio != null) voiceSignal.append(utteranceId,audio)
             }
-            override fun onRangeStart(utteranceId: String?, start: Int, end: Int, frame: Int) {
-                runOnUiThread {
-                    if(utteranceId == null || utteranceId != voiceUtteranceId || !foregroundLearningActive) return@runOnUiThread
-                    if (avatarDirector.wordRange(utteranceId, start, end, audioFrame = frame)) {
-                        voiceSignal.anchor(utteranceId,frame, android.os.SystemClock.elapsedRealtime())
-                    }
-                }
-            }
+            override fun onRangeStart(utteranceId: String?, start: Int, end: Int, frame: Int) =
+                voiceRangeStarted(utteranceId, start, end, frame, spokenMs = null)
             override fun onDone(utteranceId: String?) = finish(utteranceId)
             @Deprecated("Required for older TTS engines")
             override fun onError(utteranceId: String?) = finish(utteranceId, failed = true)
@@ -12075,6 +12391,17 @@ class AgentActivity : Activity() {
             }
         }
         voiceEngine?.setOnUtteranceProgressListener(voiceProgressListener)
+    }
+
+    /** A spoken word begins. [spokenMs]: the word's real duration where the voice reports it (Maya), else null. */
+    private fun voiceRangeStarted(utteranceId: String?, start: Int, end: Int, frame: Int, spokenMs: Long?) {
+        runOnUiThread {
+            if(utteranceId == null || utteranceId != voiceUtteranceId || !foregroundLearningActive) return@runOnUiThread
+            if (speechTurnId != null) holoSpeech(command03HoloSpeech.range(start))
+            if (avatarDirector.wordRange(utteranceId, start, end, audioFrame = frame, spokenMs = spokenMs)) {
+                voiceSignal.anchor(utteranceId,frame, android.os.SystemClock.elapsedRealtime())
+            }
+        }
     }
 
     private fun speakBootstrap(message: String) = speakReply(message, allowMaya = true)
@@ -12113,7 +12440,13 @@ class AgentActivity : Activity() {
         }
         speechChunks.markLastChunkSubmitted(turn)
         speechTurnId = turn
-        resumableSpeech.begin(turn, sessionId, pieces)
+        // The reply's own permission travels with an interrupted rest: a reply that may not use the cloud voice (private
+        // reply, or a turn the owner did not allow it for) is resumed with the device voice only.
+        resumableSpeech.begin(turn, sessionId, pieces, deviceVoiceOnly = !(allowMaya && ownerReplyAllowsMaya))
+        // Holo-Deck: caption and displays follow this reply's pieces as they become audible.
+        // The cues' places are looked up in the spoken form, so a display appears with its sentence's first word.
+        command03HoloSpeech.begin(turn, message, pieces, command03Holo.marks)
+            ?.let { command03Holo.retime(it.positions, it.lead) }
         mainHandler.removeCallbacks(conversationLatencyCue)
         // Outside the hands-free conversation no spoken turn set a tone: use the neutral one.
         if (!continuousConversation.active)
@@ -12160,8 +12493,10 @@ class AgentActivity : Activity() {
                         }
                         voiceProgressListener?.onStart(id)
                     }
-                    override fun range(id: String, start: Int, end: Int, frame: Int) {
-                        voiceProgressListener?.onRangeStart(id, start, end, frame)
+                    override fun timedRange(id: String, start: Int, end: Int, frame: Int, endFrame: Int) {
+                        // Maya's own timing says how long this word is spoken; the mouth follows that instead of an estimate.
+                        if (voiceProgressListener != null) voiceRangeStarted(id, start, end, frame,
+                            spokenMs = ((endFrame - frame) * 1000L / MayaSpeech.SAMPLE_RATE).takeIf { it > 0 })
                     }
                     override fun finished(id: String) { voiceProgressListener?.onDone(id) }
                     override fun failed(id: String) = onMayaPieceFailed(id)
@@ -12173,6 +12508,9 @@ class AgentActivity : Activity() {
         } else if (voiceEngine?.speak(chunk.approvedText, queueMode, null, id) != TextToSpeech.SUCCESS) return false
         // Rebinding keeps hands-free listening closed until the last piece of this reply has finished.
         continuousConversation.assistantSpeechQueued(id)
+        if (dialogConductor.active &&
+            continuousConversation.state == at.heinz.deviceai.cognitive.ContinuousConversationMode.State.SPEAKING)
+            dialogConductor.replySpeechStarted(dialogNow())
         return true
     }
 
@@ -12642,6 +12980,8 @@ class AgentActivity : Activity() {
         invalidated:()->Unit = {},
         // Work tools (news feeds): what this grant is used for, and the notice when it is not given.
         explanation: String? = null,
+        // How long the yes holds when longer than this one request (the drive's route and live map); null: this request.
+        scope: String? = null,
         notGranted: String? = null,
         completed:(at.heinz.deviceai.cognitive.ApprovedWebResearchSession?)->Unit) {
         val presentationRevision = ++researchApprovalPresentationRevision
@@ -12722,10 +13062,7 @@ class AgentActivity : Activity() {
         }
         approvalDialog = AlertDialog.Builder(this)
             .setTitle("Internetzugriff einmal erlauben?")
-            .setMessage((explanation ?: if(call is at.heinz.deviceai.cognitive.WebToolRequest.Search)
-                "Diese Suchfrage wird an öffentliche Suchanbieter übertragen. Externe Webquellen werden unabhängig geprüft. "
-                else "Diese eine HTTPS-Quelle wird gelesen; sichere öffentliche Weiterleitungen sind begrenzt erlaubt. ")+
-                "Gilt nur für diese Anfrage, ohne Gerätefreigabe oder automatische Folgeaufträge.\n\n"+call.question)
+            .setMessage(at.heinz.deviceai.cognitive.WebConsentWording.dialog(call, explanation, scope))
             .setNegativeButton("Ablehnen") { _,_->respond(false) }
             .setOnCancelListener { respond(false) }
             .setNeutralButton("Im Chat antworten") { _, _ ->
@@ -12733,8 +13070,7 @@ class AgentActivity : Activity() {
                     !foregroundLearningActive || isFinishing || isDestroyed) respond(false)
                 else {
                     input.text.clear()
-                    addAssistantMessage("Soll ich diese Recherche einmal ausführen?\n\n${call.question}\n\n" +
-                        "Antworte mit „Ja, mach“ oder „Nein“. Die Freigabe gilt nur für diese Anfrage.",
+                    addAssistantMessage(at.heinz.deviceai.cognitive.WebConsentWording.chat(call, explanation, scope),
                         preserveLocalContext = true)
                 }
             }
@@ -12980,6 +13316,359 @@ class AgentActivity : Activity() {
     // Thin adapter only: recognition, wording and the work chain live in OwnerWorkTools and cognitive/News*.
     private val ownerWorkTools by lazy { OwnerWorkTools(OwnerWorkToolsAdapter()) }
 
+    // ---- Area lanes (handy, zuhause, auto, medien, navigation, akte, dokumente, coding, avatar, weltblick) ----
+    /** Stage records of the area lanes ("figure", "rest", "worldPins", …), merged into every stage snapshot. */
+    private val ownerAreaStage = java.util.concurrent.ConcurrentHashMap<String, org.json.JSONObject>()
+    private var pendingOwnerAreaPermission: ((Boolean) -> Unit)? = null
+    /** Media area: YouTube's embedded player over the stage's cinema screen; made when a lane first asks for it. */
+    private var command03Cinema: at.heinz.deviceai.media.hub.AndroidCinemaSurface? = null
+    private fun command03Cinema(): at.heinz.deviceai.media.hub.AndroidCinemaSurface = command03Cinema
+        ?: at.heinz.deviceai.media.hub.AndroidCinemaSurface(this, { command03MainStage }) { view ->
+            if (command03Holo.video(view?.let { at.heinz.deviceai.ui.Command03HoloDeck.Video(it.headline, it.channel,
+                    it.state.name, it.note) })) scheduleCommand03HtmlState()
+        }.also { command03Cinema = it }
+    /** Built on first use; STOP and another conversation reset the lanes only once they exist (nothing is open before). */
+    private val ownerAreaLanesBuilt = lazy {
+        val host = OwnerAreaAdapter()
+        at.heinz.deviceai.lanes.OwnerAreaLanes(at.heinz.deviceai.lanes.OwnerAreaRegistry.lanes(host),
+            log = { line -> android.util.Log.i("ContinuumAreaLanes", line) })
+    }
+    internal val ownerAreaLanes by ownerAreaLanesBuilt
+    /** Avatar: what the figure lane reads of the stage (snapshot, narrow layout, installed figure in the assets). */
+    private val ownerFigureStage = at.heinz.deviceai.avatar.stagecraft.FigureStageRelay(
+        shown = { command03MainStage != null },
+        narrowNow = {
+            // The page's own rule (holo-deck.js): narrow below 700 CSS pixels; the page is as wide as the stage view.
+            val width = command03MainStage?.width ?: 0
+            val density = resources.displayMetrics.density
+            // Not measured yet: the window's width; an unknown one (0) counts as narrow, which only keeps the head.
+            if (width > 0 && density > 0f) width / density < 700f else resources.configuration.screenWidthDp < 700
+        },
+        open = { name -> assets.open(at.heinz.deviceai.avatar.stagecraft.FigureStage.FOLDER + "/" + name) },
+        list = { assets.list(at.heinz.deviceai.avatar.stagecraft.FigureStage.FOLDER) },
+        log = { line -> android.util.Log.w("ContinuumAreaLanes", line) })
+
+    private fun ownerAreaPermissionResult(requestCode: Int, grantResults: IntArray): Boolean {
+        if (requestCode != OWNER_AREA_PERMISSION_CODE) return false
+        val done = pendingOwnerAreaPermission
+        pendingOwnerAreaPermission = null
+        done?.invoke(!isFinishing && !isDestroyed && grantResults.isNotEmpty() &&
+            grantResults.all { it == android.content.pm.PackageManager.PERMISSION_GRANTED })
+        return true
+    }
+
+    /** The own mark of the area job on the device that runs now (OwnerAreaAdapter.runDeviceJob); null while none runs. */
+    private var ownerAreaDeviceCancellation: at.heinz.deviceai.cognitive.DeliberationCancellation? = null
+
+    /**
+     * The hands-free stop word also ends a running area job on the device (the case file's build, a quote check), as
+     * it ends a desk job: the job's own mark first, then the general STOP of the running job. The lane says what was
+     * not done once the worker has returned. @return false when no area job runs.
+     */
+    private fun stopOwnerAreaDeviceJob(): Boolean {
+        val token = ownerAreaDeviceCancellation ?: return false
+        token.cancel()
+        cancelLocalRequest(preserveContinuousMode = continuousConversation.active, announceDraftStop = false)
+        return true
+    }
+
+    private inner class OwnerAreaAdapter : at.heinz.deviceai.lanes.OwnerAreaHost {
+        private val work = OwnerWorkToolsAdapter()
+        private val briefing = ContinuumBriefingAdapter()
+        private fun stay() = activeWorkArea == ContinuumWorkArea.START
+        override val sessionId: String get() = this@AgentActivity.sessionId
+        override val ownerTurn: Long get() = ownerReplyRevision
+        override val assistantName: String? get() = work.assistantName
+        override val context: android.content.Context get() = applicationContext
+        override fun nowMillis(): Long = android.os.SystemClock.elapsedRealtime()
+        override fun acceptOwnerTurn(request: String) = showOwnerLaneTurn(request)
+
+        override fun reply(request: String, text: String) =
+            addNonModelReply(request, text.take(8_000), at.heinz.deviceai.cognitive.NonModelReplyKind.READ_ONLY_TOOL)
+
+        // Call log and SMS (area handy): the owner's sentence enters the context with a fixed label only; the text is
+        // foreign content – not persisted, device voice only, refused by the cloud brain if it comes back in a request.
+        override fun replyPrivate(request: String, text: String) {
+            val keep = at.heinz.deviceai.cognitive.LocalContextRetentionPolicy.apply(localConversationContext, sessionId,
+                request, at.heinz.deviceai.cognitive.NonModelReplyKind.READ_ONLY_TOOL)
+            at.heinz.deviceai.localmodel.DeviceLocalOnlyText.remember(text)
+            addAssistantMessage(text.take(8_000), preserveLocalContext = keep, keepCockpit = stay(), allowMaya = false,
+                kind = at.heinz.deviceai.cognitive.OwnerChatLine.Kind.FOREIGN, persist = false)
+        }
+
+        override fun say(text: String) =
+            addAssistantMessage(text.take(8_000), preserveLocalContext = true, keepCockpit = stay())
+
+        // The same holo path as a model answer: displays staged, bound to the voice, revealed when nothing speaks.
+        override fun replyWithDisplays(request: String, text: String) {
+            val script = at.heinz.deviceai.ui.Command03HoloScript.parse(text.take(8_000), command03Holo.standingIds(this@AgentActivity.sessionId))
+            if (script.cues.isEmpty()) { reply(request, script.text); return }
+            presentHoloAnswer(request, script.text, script.cues)
+            reply(request, script.text)
+            settleHoloAnswer()
+            scheduleCommand03HtmlState()
+        }
+
+        // Area wächter: the deck keeps the owner's sentence as its heading (on the screen only, like his own chat line);
+        // the reply goes with an empty request, so nothing of the turn enters the model's context.
+        override fun replyWithDisplaysUnrecorded(heading: String, text: String) {
+            val script = at.heinz.deviceai.ui.Command03HoloScript.parse(text.take(8_000), command03Holo.standingIds(this@AgentActivity.sessionId))
+            if (script.cues.isEmpty()) { reply("", script.text); return }
+            presentHoloAnswer(heading, script.text, script.cues)
+            reply("", script.text)
+            settleHoloAnswer()
+            scheduleCommand03HtmlState()
+        }
+
+        override fun activity(line: String) = addToolActivity(line)
+        override fun idle(): Boolean = !busy && !botLookupPending && pendingResearchChatApproval == null &&
+            !ownerMission.active && computerController?.active != true && foregroundLearningActive && !isFinishing && !isDestroyed
+        override fun later(action: () -> Unit) { mainHandler.post { if (!isFinishing && !isDestroyed) action() } }
+        override fun afterMillis(millis: Long, action: () -> Unit) {
+            mainHandler.postDelayed({ if (!isFinishing && !isDestroyed) action() }, millis.coerceIn(0L, 3_600_000L))
+        }
+        override fun internetMode(): at.heinz.deviceai.cognitive.InternetAccessMode = work.internetMode()
+        override fun internetModeRevision(): Long = internetConsent.modeRevision()
+        override fun confirmWeb(call: at.heinz.deviceai.cognitive.WebToolRequest, explanation: String?, notGranted: String?,
+                                completed: (at.heinz.deviceai.cognitive.ApprovedWebResearchSession?) -> Unit) =
+            work.confirmWeb(call, explanation, notGranted, completed)
+        // Navigation: the question for route and live map says how long its yes holds (dialog and chat).
+        override fun confirmWebScoped(call: at.heinz.deviceai.cognitive.WebToolRequest, explanation: String?, scope: String?,
+                                      notGranted: String?,
+                                      completed: (at.heinz.deviceai.cognitive.ApprovedWebResearchSession?) -> Unit) =
+            work.confirmWebScoped(call, explanation, scope, notGranted, completed)
+
+        override fun <T> webRead(session: at.heinz.deviceai.cognitive.ApprovedWebResearchSession, request: String,
+                                 label: String, allowedHosts: Set<String>,
+                                 read: (fetch: (String, String) -> String) -> T, done: (Result<T>) -> Unit) {
+            if (busy || localAgentExecutor.isShutdown || !foregroundLearningActive || isFinishing || isDestroyed ||
+                !session.isAuthorized()) {
+                session.cancel()
+                done(Result.failure(IllegalStateException("Ein anderer Auftrag läuft bereits")))
+                return
+            }
+            val owner = this@AgentActivity.sessionId
+            val cancellation = at.heinz.deviceai.cognitive.ResearchCancellation()
+            val turn = at.heinz.deviceai.chief.TurnLifecycle("area-" + UUID.randomUUID())
+            val step = label.take(60).ifBlank { "Abruf" }
+            activeChiefTurn = turn
+            turn.acknowledge()?.let { cockpitTriggers.commandAcknowledged(turn.turnId, request) }
+            activeWebResearchSession = session
+            activeResearchCancellation = cancellation
+            activeLocalRequest = true
+            setBusy(true)
+            localAgentExecutor.execute {
+                val result = runCatching {
+                    cockpitTriggers.workStep(turn.turnId, "area-read", step, at.heinz.deviceai.cockpit.StepState.ACTIVE,
+                        at.heinz.deviceai.cockpit.CockpitAction.RESEARCH)
+                    val grantCheck = { session.checkActive(); check(!cancellation.isCancelled()) { "$step abgebrochen" } }
+                    val runner = at.heinz.deviceai.lanes.ApprovedAreaReadRunner(session,
+                        at.heinz.deviceai.lanes.ApprovedAreaReadRunner.transport(allowedHosts, grantCheck), read)
+                    val gate = ToolGate(ToolPolicy(timeoutMillis = 45_000), runner, receiptStore = receiptStore)
+                    val execution = gate.execute(session.call.proposal().invocation("area-" + UUID.randomUUID()), userConfirmed = true)
+                    check(execution.record.status == ToolExecutionStatus.SUCCEEDED) { execution.record.decisionReason }
+                    runner.value().also { session.checkAuthorized() }
+                }
+                runOnUiThread {
+                    if (isFinishing || isDestroyed) return@runOnUiThread
+                    if (activeResearchCancellation !== cancellation) return@runOnUiThread
+                    activeResearchCancellation = null
+                    activeWebResearchSession = null
+                    activeLocalRequest = false
+                    val current = this@AgentActivity.sessionId == owner && foregroundLearningActive &&
+                        !cancellation.isCancelled() && session.isAuthorized()
+                    val read = result.isSuccess
+                    cockpitTriggers.workStep(turn.turnId, "area-read", step, if (current && read)
+                        at.heinz.deviceai.cockpit.StepState.DONE else at.heinz.deviceai.cockpit.StepState.FAILED, null)
+                    if (turn.deliver()) cockpitTriggers.turnEnded(turn.turnId, delivered = current && read)
+                    setBusy(false)
+                    refreshLocalModelUi()
+                    if (current) done(result)
+                    else {
+                        addToolActivity("${step.uppercase()} · abgebrochen oder Freigabe widerrufen · Ergebnis verworfen")
+                        done(Result.failure(java.util.concurrent.CancellationException("$step abgebrochen")))
+                    }
+                }
+            }
+        }
+
+        override fun <T> runJob(request: String, label: String, work: () -> T, done: (Result<T>) -> Unit) =
+            briefing.runJob(request, label, work, done)
+
+        override fun documentStudio(): at.heinz.deviceai.documents.studio.StudioDevice = ownerDocumentStudio
+
+        // Area akte: the private reply with the deck's displays (see replyPrivate and replyWithDisplays).
+        override fun replyPrivateWithDisplays(request: String, text: String) {
+            val script = at.heinz.deviceai.ui.Command03HoloScript.parse(text.take(8_000), command03Holo.standingIds(this@AgentActivity.sessionId))
+            if (script.cues.isEmpty()) { replyPrivate(request, script.text); return }
+            presentHoloAnswer(request, script.text, script.cues)
+            replyPrivate(request, script.text)
+            settleHoloAnswer()
+            scheduleCommand03HtmlState()
+        }
+
+        override fun sessionDocuments(): List<at.heinz.deviceai.lanes.OwnerAreaDocument> =
+            localConversationContext.documents(this@AgentActivity.sessionId).map { reference ->
+                at.heinz.deviceai.lanes.OwnerAreaDocument(reference.name, reference.pageCount, reference.textState,
+                    reference.documentUri) { page -> reference.pageText(page) }
+            }
+
+        override fun deviceModel(): at.heinz.deviceai.lanes.OwnerAreaDeviceModel = when {
+            claudeBrain?.claudeSelected == true -> at.heinz.deviceai.lanes.OwnerAreaDeviceModel.CLOUD_CHOSEN
+            ::localRuntime.isInitialized && localModelReady() -> at.heinz.deviceai.lanes.OwnerAreaDeviceModel.READY
+            else -> at.heinz.deviceai.lanes.OwnerAreaDeviceModel.NOT_LOADED
+        }
+
+        /**
+         * One area job on the single busy lane, like the document desk's: STOP reaches it through the chat turn's
+         * cancellation, and the lane stays busy until the worker really returned. Only the model on the device
+         * answers – every call checks the owner's brain again – and each call runs under a mark of its own, so the
+         * text of the owner's papers never shows up as a draft preview or on the stage.
+         */
+        override fun <T> runDeviceJob(request: String, label: String,
+                                      work: (at.heinz.deviceai.lanes.OwnerAreaDeviceJob) -> T, done: (Result<T>) -> Unit) {
+            if (busy || localAgentExecutor.isShutdown || isFinishing || isDestroyed) {
+                done(Result.failure(IllegalStateException("Ein anderer Auftrag läuft bereits")))
+                return
+            }
+            val owner = this@AgentActivity.sessionId
+            val token = at.heinz.deviceai.cognitive.DeliberationCancellation()
+            val turn = at.heinz.deviceai.chief.TurnLifecycle("area-" + UUID.randomUUID())
+            val stepKey = "area-device-job"
+            val title = label.take(80).ifBlank { "Arbeit" }
+            activeChiefTurn = turn
+            turn.acknowledge()?.let { cockpitTriggers.commandAcknowledged(turn.turnId, request) }
+            activeChatCancellation = token
+            ownerAreaDeviceCancellation = token
+            activeLocalRequest = true
+            setBusy(true)
+            fun stopped() = runCatching { token.throwIfCancelled() }.isFailure
+            val files = ownerDeskFilesOverride ?: ownerDeskPhoneFiles
+            cockpitTriggers.workStep(turn.turnId, stepKey, title, at.heinz.deviceai.cockpit.StepState.ACTIVE,
+                at.heinz.deviceai.cockpit.CockpitAction.RESEARCH)
+            val job = object : at.heinz.deviceai.lanes.OwnerAreaDeviceJob {
+                override fun cancelled(): Boolean = stopped()
+
+                override fun step(label: String) = cockpitTriggers.workStep(turn.turnId, stepKey, label.take(80),
+                    at.heinz.deviceai.cockpit.StepState.ACTIVE, at.heinz.deviceai.cockpit.CockpitAction.RESEARCH)
+
+                /** The page from the file itself; what the reader kept only when the file cannot be read again. */
+                override fun readPage(document: at.heinz.deviceai.lanes.OwnerAreaDocument, page: Int): at.heinz.deviceai.lanes.OwnerAreaPage {
+                    val direct = document.uri?.let { uri -> runCatching { files.readPage(uri, page) } }
+                    val read = direct?.getOrNull()
+                    if (read is OwnerDeskPage.Text) return at.heinz.deviceai.lanes.OwnerAreaPage.Text(read.text, fromFile = true)
+                    if (read == OwnerDeskPage.NoText) return at.heinz.deviceai.lanes.OwnerAreaPage.NoText
+                    val kept = document.keptPage(page)
+                    if (!kept.isNullOrBlank()) return at.heinz.deviceai.lanes.OwnerAreaPage.Text(kept, fromFile = false)
+                    return at.heinz.deviceai.lanes.OwnerAreaPage.Unreadable(when (read) {
+                        OwnerDeskPage.NeedsAndroid15 -> "Text lesen braucht Android 15"
+                        is OwnerDeskPage.Missing -> "die Datei hat nur ${read.pageCount} Seiten"
+                        is OwnerDeskPage.Failed -> read.reason.take(120)
+                        else -> if (direct == null) "die Datei ist nicht mehr bekannt" else "die Datei ließ sich nicht mehr lesen"
+                    })
+                }
+
+                override fun promptBudgetBytes(): Int = localRuntime.toolFreePromptUtf8Bytes ?: 6_000
+
+                override fun generate(prompt: String, maxOutputBytes: Int, deadlineMillis: Long): at.heinz.deviceai.lanes.OwnerAreaGeneration {
+                    if (stopped()) throw java.util.concurrent.CancellationException("gestoppt")
+                    if (claudeBrain?.claudeSelected == true)
+                        return at.heinz.deviceai.lanes.OwnerAreaGeneration("", at.heinz.deviceai.lanes.OwnerAreaDeviceJob.CLOUD_REFUSED, false)
+                    if (!localModelReady())
+                        return at.heinz.deviceai.lanes.OwnerAreaGeneration("", at.heinz.deviceai.lanes.OwnerAreaDeviceJob.NOT_LOADED, false)
+                    // A task of its own on the runtime: a kept native dialogue cannot be continued afterwards.
+                    dialogueReuse.invalidate(at.heinz.deviceai.localmodel.LocalDialogueReuseController.Reason.DOCUMENT_DRAFT)
+                    val generation = generateLocal(cancellation = at.heinz.deviceai.cognitive.DeliberationCancellation(),
+                        promptCharacters = prompt.length, hardDeadlineMillis = deadlineMillis.coerceIn(1_000L, 600_000L),
+                        maxOutputBytes = maxOutputBytes.coerceIn(1, 64_000)) { callback ->
+                        // The brain may have changed since the check above: the call itself is refused then.
+                        when {
+                            claudeBrain?.claudeSelected == true ->
+                                callback.onEvent(LocalInferenceEvent.Failed(at.heinz.deviceai.lanes.OwnerAreaDeviceJob.CLOUD_REFUSED))
+                            stopped() -> callback.onEvent(LocalInferenceEvent.Failed("STOPPED"))
+                            else -> localRuntime.streamTextOnly(prompt, callback)
+                        }
+                    }
+                    if (stopped()) throw java.util.concurrent.CancellationException("gestoppt")
+                    return at.heinz.deviceai.lanes.OwnerAreaGeneration(generation.response, generation.failure,
+                        generation.completion == LocalGenerationCompletion.COMPLETE)
+                }
+            }
+            localAgentExecutor.execute {
+                val result = runCatching { work(job) }
+                runOnUiThread {
+                    if (ownerAreaDeviceCancellation === token) ownerAreaDeviceCancellation = null
+                    if (isFinishing || isDestroyed) return@runOnUiThread
+                    val ended = stopped()
+                    val ours = activeChatCancellation === token
+                    if (ours) { activeChatCancellation = null; activeLocalRequest = false }
+                    val current = this@AgentActivity.sessionId == owner
+                    val delivered = result.isSuccess && !ended && current
+                    cockpitTriggers.workStep(turn.turnId, stepKey, title, if (delivered)
+                        at.heinz.deviceai.cockpit.StepState.DONE else at.heinz.deviceai.cockpit.StepState.FAILED, null)
+                    if (turn.deliver()) cockpitTriggers.turnEnded(turn.turnId, delivered = delivered)
+                    if (ours) { setBusy(false); refreshLocalModelUi() }
+                    done(when {
+                        !current -> Result.failure(java.util.concurrent.CancellationException("Gespräch gewechselt"))
+                        ended -> Result.failure(java.util.concurrent.CancellationException("gestoppt"))
+                        else -> result
+                    })
+                }
+            }
+        }
+
+        override fun stage(key: String, payload: org.json.JSONObject?) {
+            if (key.isBlank() || key.length > 40) return
+            if (payload == null) ownerAreaStage.remove(key) else ownerAreaStage[key] = payload
+            // The figure follows the stage's rest (the head while it rests): its record must not wake the stage again,
+            // or the stage never comes to rest and the figure changes every few seconds (Gegenprüfung avatar).
+            if (key != at.heinz.deviceai.avatar.stagecraft.OwnerFigureLane.KEY) stageRestChanged()
+            scheduleCommand03HtmlState()
+            if (key == "navigation") mainHandler.post { applyKeepScreenOn() }
+        }
+
+        override fun panel(display: org.json.JSONObject?) {
+            // Navigation – Bild: the map channel and the camera follow the standing drive (and end with it).
+            val drive = display?.optString("kind") == "navigation"
+            command03MapTiles.navigation(drive && display?.optJSONObject("map") != null)
+            // Internet "Fragen": the owner's yes to the route also named the live map of this drive (OpenFreeMap); the lane
+            // marks such a display with mapGrant and the internet mode's revision of that yes. navigation(false) – the end
+            // of the drive – and a switch of the mode take the consent back.
+            if (drive && display?.optJSONObject("map") != null && display?.optBoolean("mapGrant", false) == true)
+                command03MapTiles.grantForDrive(display.optLong("mapGrantRevision", -1L))
+            command03NavigationCamera = drive && display?.optBoolean("camera", false) == true
+            if (command03Holo.panel(display)) { stageRestChanged(); scheduleCommand03HtmlState() }
+        }
+
+        override fun launch(intent: android.content.Intent): Boolean = try {
+            startActivity(intent); true
+        } catch (_: android.content.ActivityNotFoundException) { false
+        } catch (_: SecurityException) { false }
+
+        override fun cinema(): at.heinz.deviceai.media.hub.CinemaSurface? =
+            if (usesCommand03HtmlDesign() && command03MainStage != null && command03Holo.isOpen) command03Cinema() else null
+
+        // Android shows one permission question at a time: while one of the area lanes is open, another one is not
+        // asked – BUSY, which the lanes tell from a refusal (the owner refused nothing).
+        override fun askPermissions(permissions: Array<String>, done: (at.heinz.deviceai.lanes.PermissionAnswer) -> Unit) {
+            if (permissions.isEmpty() || permissions.all(::hasPermission)) { done(at.heinz.deviceai.lanes.PermissionAnswer.GRANTED); return }
+            if (pendingOwnerAreaPermission != null) { done(at.heinz.deviceai.lanes.PermissionAnswer.BUSY); return }
+            pendingOwnerAreaPermission = { granted ->
+                done(if (granted) at.heinz.deviceai.lanes.PermissionAnswer.GRANTED else at.heinz.deviceai.lanes.PermissionAnswer.REFUSED)
+            }
+            androidx.core.app.ActivityCompat.requestPermissions(this@AgentActivity, permissions, OWNER_AREA_PERMISSION_CODE)
+        }
+
+        override fun requestPermissions(permissions: Array<String>, done: (Boolean) -> Unit) =
+            askPermissions(permissions) { answer -> done(answer == at.heinz.deviceai.lanes.PermissionAnswer.GRANTED) }
+
+        override fun hasPermission(permission: String): Boolean =
+            androidx.core.content.ContextCompat.checkSelfPermission(this@AgentActivity, permission) ==
+                android.content.pm.PackageManager.PERMISSION_GRANTED
+
+        override fun figureStage(): at.heinz.deviceai.avatar.stagecraft.FigureStage = ownerFigureStage
+    }
+
     private inner class OwnerWorkToolsAdapter : OwnerWorkToolsHost {
         override val sessionId: String get() = this@AgentActivity.sessionId
         override val ownerTurn: Long get() = ownerReplyRevision
@@ -13011,9 +13700,14 @@ class AgentActivity : Activity() {
         override fun activity(line: String) = addToolActivity(line)
 
         override fun confirmWeb(call: at.heinz.deviceai.cognitive.WebToolRequest, explanation: String?, notGranted: String?,
-            completed: (at.heinz.deviceai.cognitive.ApprovedWebResearchSession?) -> Unit) {
+            completed: (at.heinz.deviceai.cognitive.ApprovedWebResearchSession?) -> Unit) =
+            confirmWebScoped(call, explanation, null, notGranted, completed)
+
+        /** [confirmWeb] whose dialog and chat say how long the yes holds ([scope]; null: this one request). */
+        fun confirmWebScoped(call: at.heinz.deviceai.cognitive.WebToolRequest, explanation: String?, scope: String?,
+            notGranted: String?, completed: (at.heinz.deviceai.cognitive.ApprovedWebResearchSession?) -> Unit) {
             val owner = this@AgentActivity.sessionId
-            confirmWebRequest(call, ResearchMode.STANDARD, requireIdle = true, explanation = explanation,
+            confirmWebRequest(call, ResearchMode.STANDARD, requireIdle = true, explanation = explanation, scope = scope,
                 notGranted = notGranted) { session ->
                 if (session != null && (busy || this@AgentActivity.sessionId != owner || !foregroundLearningActive ||
                         isFinishing || isDestroyed)) {
@@ -13113,8 +13807,21 @@ class AgentActivity : Activity() {
         override fun lastAssistantLine(): at.heinz.deviceai.cognitive.OwnerChatLine? = command03VisibleMessages
             .lastOrNull { !it.user }?.let { at.heinz.deviceai.cognitive.OwnerChatLine(it.text, it.kind) }
 
-        /** Short local file work on the busy lane with a real step timeline; no model, no network. */
-        override fun <T> runFileJob(request: String, work: (OwnerWorkFileJob) -> T, done: (Result<T>) -> Unit) {
+        /**
+         * Short local file work on the busy lane with a real step timeline; no model, no network. The export's entry: a
+         * file it wrote exists whichever chat is open when it ends; in another chat only the log says whether it was saved.
+         */
+        override fun <T> runFileJob(request: String, work: (OwnerWorkFileJob) -> T, done: (Result<T>) -> Unit) =
+            runFileJob(request, work, done, elsewhere = { result ->
+                addToolActivity("EXPORT · Sitzung gewechselt · " + if (result.isSuccess) "Datei wurde gespeichert" else "nicht gespeichert")
+            })
+
+        /**
+         * [elsewhere]: the end of the job when another chat is open by then. Gmail and sending pass their own end there:
+         * the lane hears of it, logs it truthfully and says nothing in the chat now open.
+         */
+        fun <T> runFileJob(request: String, work: (OwnerWorkFileJob) -> T, done: (Result<T>) -> Unit,
+                           elsewhere: (Result<T>) -> Unit) {
             if (busy || localAgentExecutor.isShutdown || isFinishing || isDestroyed) {
                 done(Result.failure(IllegalStateException("Ein anderer Auftrag läuft bereits")))
                 return
@@ -13125,6 +13832,7 @@ class AgentActivity : Activity() {
             turn.acknowledge()?.let { cockpitTriggers.commandAcknowledged(turn.turnId, request) }
             activeLocalRequest = true
             setBusy(true)
+            val laneLease = busyLease
             val job = object : OwnerWorkFileJob {
                 override fun step(key: String, label: String, state: at.heinz.deviceai.cockpit.StepState,
                     action: at.heinz.deviceai.cockpit.CockpitAction?) = cockpitTriggers.workStep(turn.turnId, key, label, state, action)
@@ -13133,13 +13841,16 @@ class AgentActivity : Activity() {
                 val result = runCatching { work(job) }
                 runOnUiThread {
                     if (isFinishing || isDestroyed) return@runOnUiThread
-                    activeLocalRequest = false
+                    // As in the plain job: after a STOP a newer turn may hold the lane; only this job's lane is released.
+                    // A Gmail job ends at its next check after the STOP (OwnerMailDirector.stop); an export or a send
+                    // runs to its end.
+                    val ours = holdsLane(laneLease)
+                    if (ours || !busy) activeLocalRequest = false
                     if (turn.deliver()) cockpitTriggers.turnEnded(turn.turnId, delivered = result.isSuccess,
                         outcomeVerified = result.isSuccess)
-                    // A written file exists whichever chat is open now; the result is reported where it was ordered.
-                    if (this@AgentActivity.sessionId == owner) done(result)
-                    else addToolActivity("EXPORT · Sitzung gewechselt · " + if (result.isSuccess) "Datei wurde gespeichert" else "nicht gespeichert")
-                    setBusy(false)
+                    // The result is reported where it was ordered; in another chat the job's own lane hears of the end.
+                    if (this@AgentActivity.sessionId == owner) done(result) else elsewhere(result)
+                    if (ours) setBusy(false)
                     refreshLocalModelUi()
                 }
             }
@@ -13400,6 +14111,79 @@ class AgentActivity : Activity() {
             ownerWorkTools.exportAgain(request, format)
     }
 
+    // ── Document studio (area dokumente) – logic in documents/studio/OwnerDocumentLane.kt ──
+    private val ownerDocumentStudio by lazy { OwnerDocumentStudioAdapter() }
+
+    /** The studio's device side: the work tools' result, the desk's model path, the holo deck and the print dialog. */
+    private inner class OwnerDocumentStudioAdapter : at.heinz.deviceai.documents.studio.StudioDevice {
+        private val work = OwnerWorkToolsAdapter()
+        private val printer by lazy { at.heinz.deviceai.documents.studio.AndroidStudioPrinter(this@AgentActivity) }
+
+        override fun subject(unpointed: Boolean): at.heinz.deviceai.cognitive.OwnerDeliverable? = ownerWorkTools.subjectFor(unpointed)
+        override fun adopt(result: at.heinz.deviceai.cognitive.OwnerDeliverable) = ownerWorkTools.adoptDeliverable(result)
+        override fun modelReady(): Boolean = work.modelReady()
+        override fun promptBudgetBytes(): Int = work.promptBudgetBytes()
+        // The desk's model path goes to the cloud brain when it is chosen; the studio names it then.
+        override fun cloudBrain(): Boolean = work.cloudBrain()
+
+        override fun write(request: String, prompt: String, done: (at.heinz.deviceai.documents.studio.StudioWriting) -> Unit) =
+            OwnerDocumentDeskAdapter().runJob(request, { job ->
+                job.step("studio-write", "Text schreiben", at.heinz.deviceai.cockpit.StepState.ACTIVE,
+                    at.heinz.deviceai.cockpit.CockpitAction.THINK)
+                job.generate(prompt) {}.also { generated ->
+                    job.step("studio-write", "Text schreiben", if (generated.failure == null)
+                        at.heinz.deviceai.cockpit.StepState.DONE else at.heinz.deviceai.cockpit.StepState.FAILED, null)
+                }
+            }) { result, end ->
+                val ended = when (end) {
+                    OwnerDeskJobEnd.FINISHED -> at.heinz.deviceai.documents.studio.StudioWriting.End.FINISHED
+                    OwnerDeskJobEnd.STOPPED -> at.heinz.deviceai.documents.studio.StudioWriting.End.STOPPED
+                    OwnerDeskJobEnd.SESSION_CHANGED -> at.heinz.deviceai.documents.studio.StudioWriting.End.SESSION_CHANGED
+                }
+                val generated = result.getOrElse { error -> OwnerWorkGeneration("", error.message ?: error.javaClass.simpleName, false) }
+                done(at.heinz.deviceai.documents.studio.StudioWriting(generated.text, generated.failure, generated.complete, ended))
+            }
+
+        override fun show(request: String, text: String) {
+            val script = at.heinz.deviceai.ui.Command03HoloScript.parse(text.take(8_000), command03Holo.standingIds(sessionId))
+            presentHoloAnswer(request, script.text, script.cues)
+            addNonModelReply(request, script.text, at.heinz.deviceai.cognitive.NonModelReplyKind.READ_ONLY_TOOL)
+            settleHoloAnswer()
+            scheduleCommand03HtmlState()
+        }
+
+        override fun print(job: at.heinz.deviceai.documents.studio.StudioPrintJob,
+                           done: (at.heinz.deviceai.documents.studio.StudioPrintOutcome) -> Unit) {
+            // Not over another app: from behind, Android holds the dialog back (or it pops up over what the owner does
+            // now), and the printer would wait for a dialog that never ends. Leaving during the spoken answer ends
+            // the voice and lands here.
+            if (!foregroundLearningActive) {
+                done(at.heinz.deviceai.documents.studio.StudioPrintOutcome.Unavailable("Continuum war dabei nicht im " +
+                    "Vordergrund, und über anderen Apps öffne ich ihn nicht. Sag „Druck das aus“, wenn du zurück bist."))
+                return
+            }
+            printer.print(job, done)
+        }
+
+        /**
+         * The print dialog waits for the spoken answer, as the first step of a mission waits for its spoken plan:
+         * onPause would stop the voice in mid-sentence and hide the preview. „Stopp“ and a change of conversation
+         * count [workPresentationGeneration] up; after them nothing opens any more.
+         */
+        override fun afterSpeech(action: () -> Unit) {
+            val generation = workPresentationGeneration
+            var left = OWNER_MISSION_ANNOUNCEMENT_POLLS
+            val wait = object : Runnable {
+                override fun run() {
+                    if (isFinishing || isDestroyed || workPresentationGeneration != generation) return
+                    if ((voiceSpeaking || voiceUtteranceId != null) && --left >= 0) mainHandler.postDelayed(this, 300L)
+                    else action()
+                }
+            }
+            mainHandler.post(wait)
+        }
+    }
+
     // ── Owner send lane (WhatsApp / Gmail on the standing owner grant) – logic in sending/OwnerSendDirector.kt ──
 
     /** Host tests replace the device boundary and the address book; null = the real phone. */
@@ -13419,6 +14203,87 @@ class AgentActivity : Activity() {
             .lane(OWNER_MAIL_LANE) { ownerMail.handle(it) }
             .lane(OwnerMissionLane.BRIEFING.name, awaiting = { continuumBriefing.awaitingAnswer }) { continuumBriefing.handle(it) }
     }
+
+    // ── Area „verstehen“: the one question back in front of the model and the think-along budget of the model turn.
+    // Logic in understanding/OwnerClarityDialogue.kt and understanding/ThinkAlongTurn.kt; here only the Activity's state.
+    private val ownerClarity = at.heinz.deviceai.understanding.OwnerClarityDialogue()
+    private val thinkAlong = at.heinz.deviceai.understanding.ThinkAlongLedger()
+
+    /**
+     * A paused task chain still waits for the owner's answer: the same chat and the same 10-minute window in which its
+     * own resume path takes an answer. An older one takes none, so it must not silence the question back for good.
+     */
+    private fun pausedTaskChainWaiting(): Boolean = pausedTaskChain?.let { it.first == sessionId &&
+        android.os.SystemClock.elapsedRealtime() - pausedTaskChainAt <= 10 * 60_000L } == true
+
+    /** Nothing else waits for the owner's answer and nothing runs: only then the app may ask a question of its own. */
+    private fun ownerClarityMayAsk(): Boolean = ownerOpenQuestions.waiting() == null && !ownerMission.active &&
+        !pausedTaskChainWaiting() && pendingConversationSelection == null && selectedBot == null &&
+        !neuralCoach.isActive() && computerController?.active != true
+
+    /**
+     * An ordinary question on its way to the model. A wide one („Wie funktioniert ein Auto?“) gets one short question
+     * back instead of a guess – or, while another question is open, the assumption is said and the model answers
+     * under it. Without a ready model nothing is asked: the turn runs as before.
+     */
+    private fun runOwnerQuestion(request: String) {
+        val modelReady = ::localRuntime.isInitialized && localRuntime.state == LocalModelState.READY &&
+            localRuntime.loadedModel != null
+        if (!modelReady || busy) {
+            ownerClarity.clear()
+            runContinuumDialogue(request)
+            return
+        }
+        val assistant = at.heinz.deviceai.cognitive.LocalAssistantIdentity.safeName(
+            continuumState?.archive?.identityState?.chosenName)
+        when (val step = ownerClarity.beforeModel(request, sessionId, ownerReplyRevision, ownerClarityMayAsk(), assistant)) {
+            is at.heinz.deviceai.understanding.OwnerClarityDialogue.Step.Ask -> {
+                addNonModelReply(request, step.question, at.heinz.deviceai.cognitive.NonModelReplyKind.STARTKERN_INFO)
+                addToolActivity("VERSTEHEN · weite Frage · eine kurze Rückfrage statt Raten · kein Modell")
+            }
+            is at.heinz.deviceai.understanding.OwnerClarityDialogue.Step.Assume -> {
+                addAssistantMessage(step.spoken)
+                addToolActivity("VERSTEHEN · weite Frage · Annahme ausgesprochen, weil gerade eine andere Frage offen ist")
+                runContinuumDialogue(step.modelQuestion)
+            }
+            else -> runContinuumDialogue(request)
+        }
+    }
+
+    /**
+     * The owner's answer to the question back, read right after the other lanes' open questions and before any
+     * whole-sentence lane. Not an answer (an order, a new question, a sentence an area lane or an area's order
+     * recogniser takes): the question is dropped and the turn keeps its route. @return true when the turn went to the
+     * model with the clarified question.
+     */
+    private fun serveOwnerClarity(request: String): Boolean {
+        if (busy || localAgentExecutor.isShutdown) { ownerClarity.clear(); return false }
+        val assistant = at.heinz.deviceai.cognitive.LocalAssistantIdentity.safeName(
+            continuumState?.archive?.identityState?.chosenName)
+        val question = ownerClarity.answer(request, sessionId, ownerReplyRevision, assistant, otherLaneTakes = {
+            ownerAreaLanes.winner(it) != null || at.heinz.deviceai.understanding.AreaOrders.takes(it, assistant)
+        }) ?: return false
+        input.text.clear()
+        addUserMessage(request)
+        addToolActivity("VERSTEHEN · Rückfrage beantwortet · die Frage geht mit deiner Klärung ans Modell")
+        runContinuumDialogue(question)
+        return true
+    }
+
+    /** The moment of a plain owner model turn for the think-along budget, read once on the UI thread. */
+    private fun readThinkAlongMoment(text: String) = at.heinz.deviceai.understanding.ThinkAlongMoment(
+        initiativeActive = ownerInitiative.level == at.heinz.deviceai.cognitive.OwnerInitiativeLevel.ACTIVE,
+        running = ownerMission.active || pausedTaskChainWaiting(),
+        driveMode = driveMode.active,
+        // The owner's quiet hours (one setting, kept with the incoming messages; default 22–7).
+        quietHours = runCatching {
+            at.heinz.deviceai.notifications.IncomingMessagePreferences.load(this)
+                .quietAt(java.time.LocalTime.now().let { it.hour * 60 + it.minute })
+        }.getOrDefault(true),
+        conversationActive = continuousConversation.active || ownerOpenQuestions.waiting() != null ||
+            at.heinz.deviceai.cognitive.LocalConversationFollowUpPolicy.requiresPreviousOwnerTurn(text) ||
+            at.heinz.deviceai.cognitive.LocalConversationFollowUpPolicy.requestsContinuation(text))
+
     internal val ownerRelations by lazy {
         at.heinz.deviceai.sending.OwnerRelations(at.heinz.deviceai.sending.OwnerRelationPreferences(this))
     }
@@ -13486,6 +14351,7 @@ class AgentActivity : Activity() {
         override fun nowMillis(): Long = android.os.SystemClock.elapsedRealtime()
         override fun appVersion(channel: at.heinz.deviceai.sending.SendChannel): String? = ownerSendPhone.appVersion(channel)
 
+        // In another chat the lane hears of the end too (OwnerSendDirector: log only, nothing asked or said there).
         override fun <T> runJob(request: String, work: (at.heinz.deviceai.sending.OwnerSendJob) -> T, done: (Result<T>) -> Unit) =
             this.work.runFileJob(request, { job ->
                 work(object : at.heinz.deviceai.sending.OwnerSendJob {
@@ -13502,7 +14368,7 @@ class AgentActivity : Activity() {
                             generation.completion == LocalGenerationCompletion.COMPLETE)
                     }
                 })
-            }, done)
+            }, done, elsewhere = done)
 
         /** Stays on the device: an app-private file and a dialog, not part of the conversation. */
         override fun showDiagnosis(report: String) {
@@ -13519,7 +14385,50 @@ class AgentActivity : Activity() {
             say = { addAssistantMessage(it.take(8_000), preserveLocalContext = true, keepCockpit = activeWorkArea == ContinuumWorkArea.START) },
             log = ::addToolActivity, idle = { !busy && !botLookupPending }, ownerTurn = ::showOwnerLaneTurn,
             assistantName = { continuumState?.archive?.identityState?.chosenName },
-            runStartedHook = ownerSharedWorkFeed::codingAgentStarted, runEndedHook = ownerSharedWorkFeed::codingAgentEnded)
+            runStartedHook = ownerSharedWorkFeed::codingAgentStarted, runEndedHook = ownerSharedWorkFeed::codingAgentEnded,
+            planner = ::runCodingPlan)
+    }
+
+    /** The coding workshop's plan on the device's model while it runs; the owner's STOP ends it (cancelLocalRequest). */
+    @Volatile private var activeCodingPlan: at.heinz.deviceai.codingagents.CodingAgentPlanJob? = null
+
+    /**
+     * Runs the coding workshop's plan in the one assistant lane with the on-device model – never with the cloud brain –
+     * and answers [done] exactly once. Whatever stands in the way is the answer, and the order goes out without a plan.
+     */
+    private fun runCodingPlan(job: at.heinz.deviceai.codingagents.CodingAgentPlanJob,
+                              done: (at.heinz.deviceai.codingagents.CodingAgentPlanEnd) -> Unit) {
+        val texts = at.heinz.deviceai.codingagents.CodingAgentTexts
+        val refusal = when {
+            claudeBrain?.claudeSelected == true -> texts.PLAN_CLOUD_BRAIN
+            !::localRuntime.isInitialized || !localModelReady() -> texts.PLAN_NO_MODEL
+            busy || botLookupPending || activeLocalRequest || localAgentExecutor.isShutdown -> texts.PLAN_BUSY
+            else -> null
+        }
+        val model = if (refusal != null) null
+            else at.heinz.deviceai.coding.CodingPlanModels.onDevice(localRuntime) { claudeBrain?.claudeSelected != true }
+        if (model == null) return done(at.heinz.deviceai.codingagents.CodingAgentPlanEnd.NotRun(refusal ?: texts.PLAN_NO_MODEL))
+        activeCodingPlan = job
+        activeLocalRequest = true
+        setBusy(true)
+        try {
+            localAgentExecutor.execute {
+                val end = job.run(model)
+                runOnUiThread {
+                    if (activeCodingPlan === job) activeCodingPlan = null
+                    // The controller hears the end first, whatever became of this window.
+                    done(end)
+                    if (isFinishing || isDestroyed) return@runOnUiThread
+                    activeLocalRequest = false
+                    setBusy(false)
+                }
+            }
+        } catch (rejected: java.util.concurrent.RejectedExecutionException) {
+            activeCodingPlan = null
+            activeLocalRequest = false
+            setBusy(false)
+            done(at.heinz.deviceai.codingagents.CodingAgentPlanEnd.NotRun(texts.PLAN_BUSY))
+        }
     }
 
     /** An order for the cloud coding agents, the answer to their one confirmation, an approval or their stop. */
@@ -13634,7 +14543,7 @@ class AgentActivity : Activity() {
             pendingConversationSelection == null && selectedBot == null && !neuralCoach.isActive() &&
             computerController?.active != true && !ownerSend.awaitingAnswer && !ownerMission.active &&
             centerDialog?.isShowing != true && readinessDialog?.isShowing != true && input.text.isNullOrBlank() &&
-            !voiceSpeaking && voiceUtteranceId == null &&
+            !voiceSpeaking && voiceUtteranceId == null && dialogAllowsAnnouncement() &&
             !(incomingQuestionTurn == ownerReplyRevision && nowMillis() - incomingQuestionAt < INCOMING_QUESTION_GUARD_MS)
 
         override fun announce(title: String, detail: String, spoken: String): Boolean {
@@ -13790,7 +14699,11 @@ class AgentActivity : Activity() {
             ownerTalkAppointment?.let { (event, start, readAt) ->
                 OwnerContextSuggestions.appointment(event.title, start, now, java.time.ZoneId.systemDefault(), readAt)
             }
-        })
+        },
+            // Area waechter: a deadline or plan of the owner's own list, due in 0–3 days (DUE_SOON, level „Aktiv“ only).
+            at.heinz.deviceai.cognitive.OwnerSuggestionProvider { now ->
+                at.heinz.deviceai.duewatch.DueBriefing.greeting(applicationContext.filesDir, now, java.time.ZoneId.systemDefault())
+            })
     }
 
     private fun wireOwnerTalkToCloudBrain() {
@@ -13806,6 +14719,14 @@ class AgentActivity : Activity() {
             entries = { at.heinz.deviceai.cognitive.OwnerSharedWorkRecord(workStore).entries() },
             level = { initiative.level }, titlesAllowed = { names.cloudNames })
         brain.ownerStyle = { OwnerTalk.cloudBlock(store, { memory.facts() }, conversation) { store.nameToCloud || brain.settings.shareLocalMemory } }
+        // Holo-Deck: while the owner keeps the room on, the cloud brain is told how to put figures on its displays.
+        val stageSwitches = applicationContext.getSharedPreferences("continuum-command03", MODE_PRIVATE)
+        // Holo-Werkstatt: the same block tells it how to draw a hologram of its own and which one still stands.
+        val holoDeck = command03Holo
+        brain.stageDisplays = {
+            if (stageSwitches.getBoolean("holo_deck", true)) at.heinz.deviceai.ui.Command03HoloScript.INSTRUCTION +
+                at.heinz.deviceai.ui.Command03HoloScene.INSTRUCTION + holoDeck.standingNote().orEmpty() else null
+        }
         // The cloud's own web search stays inside the app's internet consent (localmodel/ClaudeServerTools.kt).
         brain.webTurn.internetMode = { internetConsent.mode }
     }
@@ -14260,6 +15181,7 @@ class AgentActivity : Activity() {
             turn.acknowledge()?.let { cockpitTriggers.commandAcknowledged(turn.turnId, request) }
             activeLocalRequest = true
             setBusy(true)
+            val laneLease = busyLease
             localAgentExecutor.execute {
                 cockpitTriggers.workStep(turn.turnId, "read", label, at.heinz.deviceai.cockpit.StepState.ACTIVE, null)
                 val result = runCatching { work() }
@@ -14267,10 +15189,14 @@ class AgentActivity : Activity() {
                     at.heinz.deviceai.cockpit.StepState.DONE else at.heinz.deviceai.cockpit.StepState.FAILED, null)
                 runOnUiThread {
                     if (isFinishing || isDestroyed) return@runOnUiThread
-                    activeLocalRequest = false
+                    // STOP frees the lane at once; the work itself only ends early where its lane has a stop of its
+                    // own (such as the car's read). A newer turn may hold the lane now: only the lane this job took is
+                    // released; a request flag only while nobody holds the lane.
+                    val ours = holdsLane(laneLease)
+                    if (ours || !busy) activeLocalRequest = false
                     if (turn.deliver()) cockpitTriggers.turnEnded(turn.turnId, delivered = result.isSuccess,
                         outcomeVerified = result.isSuccess)
-                    setBusy(false)
+                    if (ours) setBusy(false)
                     refreshLocalModelUi()
                     done(if (this@AgentActivity.sessionId == owner) result
                         else Result.failure(java.util.concurrent.CancellationException("Sitzung gewechselt")))
@@ -14280,6 +15206,9 @@ class AgentActivity : Activity() {
 
         override fun openWork(): List<String> = openWork
         override fun openMessages(): at.heinz.deviceai.briefing.ContinuumOpenMessages = continuumOpenMessages
+        // Area waechter: the owner's own list, read on the device; the briefing's sentence and card lines only.
+        override fun due(today: java.time.LocalDate) = at.heinz.deviceai.duewatch.DueBriefing.summary(applicationContext.filesDir, today)
+            ?.let { at.heinz.deviceai.briefing.ContinuumDueSummary(it.first, it.second) }
 
         // This lane's own offers pass the owner's one initiative policy (level, a recent no, the caps).
         override fun allowDailyOffer(): Boolean = ownerInitiative.allows(at.heinz.deviceai.cognitive.OwnerSuggestionKind.BRIEFING)
@@ -14326,7 +15255,9 @@ class AgentActivity : Activity() {
     internal val ownerMailBoard = at.heinz.deviceai.gmail.MailWorkBoard()
     private val ownerMailAuthorizer by lazy { at.heinz.deviceai.gmail.AndroidGmailAuthorizer(this) { ownerMailConnection.account } }
     private val ownerMailConsent by lazy { at.heinz.deviceai.gmail.AndroidGmailConsent(this, ownerMailAuthorizer) }
-    internal val ownerMail by lazy { at.heinz.deviceai.gmail.OwnerMailDirector(OwnerMailAdapter()) }
+    /** Built on first use; the owner's STOP asks it to stop only once it exists (no Gmail job runs before). */
+    private val ownerMailBuilt = lazy { at.heinz.deviceai.gmail.OwnerMailDirector(OwnerMailAdapter()) }
+    internal val ownerMail by ownerMailBuilt
 
     /** The stop word while a Gmail job runs. */
     private fun interceptOwnerMail(spoken: String = input.text.toString().trim()): Boolean {
@@ -14450,6 +15381,7 @@ class AgentActivity : Activity() {
         }
 
         override fun <T> runJob(request: String, label: String, work: (at.heinz.deviceai.gmail.OwnerMailJob) -> T, done: (Result<T>) -> Unit) {
+            // In another chat the lane hears of the end too (OwnerMailDirector: log only, the lane is free again).
             this.work.runFileJob(request, { job ->
                 work(object : at.heinz.deviceai.gmail.OwnerMailJob {
                     override fun step(key: String, label: String, state: at.heinz.deviceai.cockpit.StepState) = job.step(key, label, state)
@@ -14466,7 +15398,7 @@ class AgentActivity : Activity() {
                             generation.completion == LocalGenerationCompletion.COMPLETE)
                     }
                 })
-            }) { result -> done(result) }
+            }, done, elsewhere = done)
         }
 
         override fun contactsReadable(): Boolean = send.contactsReadable()
@@ -15289,6 +16221,10 @@ class AgentActivity : Activity() {
         val previousLocalReply = lastLocalReply?.takeIf { botTask == null && it.sessionId == localSessionId }
         val ownerForbidsExternalNetwork =
             at.heinz.deviceai.cognitive.NetworkTurnConstraint.forbidsExternalResearch(text)
+        // Think-along (area „verstehen“): only the owner's own plain question may carry an open point along; the
+        // moment is read here, once, on the UI thread.
+        val thinkAlongMoment = if (botTask == null && codingPlanning == null && documentDraftTurn == null &&
+            continuationStatus == null && groundedRecall == null) readThinkAlongMoment(text) else null
         if (!at.heinz.deviceai.cognitive.LocalChatPromptBudget.acceptsCompleteTask(resolvedQuestion)) {
             turnTrace.event(TraceStage.CLARIFICATION)
             publishCognitiveTrace(turnTrace,TraceOutcome.CLARIFY)
@@ -15463,6 +16399,31 @@ class AgentActivity : Activity() {
                                     episodes, ownerDecisionStatements(), System.currentTimeMillis()))
                     }.getOrDefault("")
                 } else ""
+                // Think-along (understanding/ThinkAlongTurn.kt): at most one open point of the work journal rides along
+                // as optional context – on the owner's plain text turn only, first model call, owner level „Aktiv“,
+                // within ThinkAlongBudget, through OwnerInitiative (the greeting's resume offer and his no count), and
+                // never with the cloud brain – not even when the owner shares local memory with it: that path is
+                // untested and the area promises it off. It never replaces anything: no room, no hint.
+                val thinkAlongHint = if (thinkAlongMoment != null && textOnlyTurn && observations.isEmpty() &&
+                    reflection == null && submittedToolObservationCount == 0 &&
+                    claudeBrain?.claudeSelected != true && sessionId == localSessionId &&
+                    !documentIoExecutor.isShutdown &&
+                    thinkAlong.mayConsider(thinkAlongMoment, System.currentTimeMillis())) {
+                    runCatching {
+                        val episodes = documentIoExecutor
+                            .submit<List<at.heinz.deviceai.cognitive.CockpitWorkJournal.Episode>> {
+                                workJournal.all()
+                            }.get(400L, TimeUnit.MILLISECONDS)
+                        cancellation.throwIfCancelled()
+                        val now = System.currentTimeMillis()
+                        val open = at.heinz.deviceai.understanding.ThinkAlongPrompt.candidates(
+                            at.heinz.deviceai.cognitive.WorkDecisionRecall.items(episodes, emptyList(), now),
+                            decisionDigest, now).filter {
+                            ownerInitiative.allows(at.heinz.deviceai.cognitive.OwnerSuggestionKind.RESUME_WORK, it.id)
+                        }
+                        thinkAlong.pick(open, thinkAlongMoment, now)
+                    }.getOrNull()
+                } else null
                 // Rebuild per model call/retry: a consent revocation must not reuse a
                 // research frame rendered before the current bounded access state.
                 val conversationContext = if (botTask != null) "" else at.heinz.deviceai.cognitive.LocalConversationPromptFirewall.safeHistory(
@@ -15644,13 +16605,30 @@ class AgentActivity : Activity() {
                     requireHistory=requiresPriorDialogue
                 ) ?: error(if (requiresPriorDialogue) "LOCAL_FOLLOWUP_HISTORY_EXCEEDS_BUDGET"
                     else "LOCAL_MANDATORY_PROMPT_EXCEEDS_BUDGET")
-                compiledContext?.requireCompleteIn(prompt)
+                // Mitdenken (Gebiet Verstehen): the think-along block goes in front of the required tail only when the
+                // whole prompt still fits the same cap (characters and UTF-8 bytes); otherwise the model gets exactly
+                // the prompt assembled above. Every check below runs on what is really sent.
+                val thinkAlongPrompt = thinkAlongHint?.let { hint ->
+                    at.heinz.deviceai.understanding.ThinkAlongPrompt.insert(prompt, promptEnd,
+                        at.heinz.deviceai.understanding.ThinkAlongPrompt.block(hint), promptCap)
+                }
+                val modelPrompt = thinkAlongPrompt ?: prompt
+                if (thinkAlongHint != null && thinkAlongPrompt != null) {
+                    thinkAlong.shown(thinkAlongHint, System.currentTimeMillis())
+                    runOnUiThread {
+                        ownerInitiative.offered(at.heinz.deviceai.cognitive.OwnerSuggestionKind.RESUME_WORK, thinkAlongHint.id)
+                        if (sessionId == localSessionId && activeChatCancellation === cancellation)
+                            addToolActivity("MITDENKEN · ein offener Punkt aus dem Arbeitsjournal liegt dem Modell als " +
+                                "freiwilliger Kontext bei · Stufe „Aktiv“ · höchstens 3 pro Stunde")
+                    }
+                }
+                compiledContext?.requireCompleteIn(modelPrompt)
                 if (requiresPriorDialogue) {
                     val receipt = at.heinz.deviceai.cognitive.LocalContextIntegrityProbe.inspect(
                         requiresHistory = true,
                         previousOwnerTurns = priorOwnerEvidence,
                         safeRenderedHistory = boundedConversationContext,
-                        finalPrompt = prompt
+                        finalPrompt = modelPrompt
                     )
                     check(receipt.requiredHistoryAdmitted) { "LOCAL_FOLLOWUP_HISTORY_DROPPED" }
                     runOnUiThread {
@@ -15660,7 +16638,7 @@ class AgentActivity : Activity() {
                 }
                 // A screen frame is atomic. Never send a clipped negation/source block.
                 screenFrames.forEach {
-                    check(at.heinz.deviceai.localmodel.LocalToolContinuation.containsCompleteOutput(prompt, it)) {
+                    check(at.heinz.deviceai.localmodel.LocalToolContinuation.containsCompleteOutput(modelPrompt, it)) {
                         "SCREEN_CONTEXT_EXCEEDS_MODEL_BUDGET"
                     }
                 }
@@ -15701,8 +16679,8 @@ class AgentActivity : Activity() {
                         ownerTimeline = requiresPriorDialogue && priorOwnerEvidence != null &&
                             at.heinz.deviceai.cognitive.OwnerStatementTimeline.project(priorOwnerEvidence, text) != null,
                         research = localConversationContext.hasResearch(localSessionId) || onlineResearchFrameUsed.get(),
-                        decisionDigest = decisionDigest.isNotBlank()),
-                    imported, localSessionId, ownerRevisionAtTurnStart, text, prompt, compiledContext?.text,
+                        decisionDigest = decisionDigest.isNotBlank() || thinkAlongPrompt != null),
+                    imported, localSessionId, ownerRevisionAtTurnStart, text, modelPrompt, compiledContext?.text,
                     situationHint, briefInstruction)
                 keptDialogueTurn.set(keptDialogue)
                 // Local model inference is not a Web capability. The Web ToolGate verifies
@@ -15710,7 +16688,7 @@ class AgentActivity : Activity() {
                 var generation = run {
                     val taskRemaining = botTask?.reserveModelCall(sessionId)
                     generateLocal(
-                        cancellation,turnTrace,prompt.length,
+                        cancellation,turnTrace,modelPrompt.length,
                         hardDeadlineMillis = taskRemaining,
                         streamCandidateObserver = speechShadow?.let { trace ->
                             { candidate, elapsed -> trace.observe(candidate, elapsed) }
@@ -15733,9 +16711,9 @@ class AgentActivity : Activity() {
                         } else null
                     ) { callback ->
                         if (keptDialogue != null) localRuntime.streamDialogue(keptDialogue, callback)
-                        else if (textOnlyTurn && newObservations.isEmpty()) localRuntime.streamTextOnly(prompt, callback)
+                        else if (textOnlyTurn && newObservations.isEmpty()) localRuntime.streamTextOnly(modelPrompt, callback)
                         else at.heinz.deviceai.localmodel.LocalToolContinuation.submit(
-                            localRuntime, prompt, forceFresh = hasScreen || (botTask != null && observations.isEmpty()),
+                            localRuntime, modelPrompt, forceFresh = hasScreen || (botTask != null && observations.isEmpty()),
                             responses = {
                                 newObservations.take(4).map {
                                     at.heinz.deviceai.localmodel.LocalToolContinuation.encode(
@@ -15956,6 +16934,10 @@ class AgentActivity : Activity() {
                             else "Coding-Entwurf verworfen · keine gültige aktuelle Modellantwort")
                         return@onSuccess
                     }
+                    // Holo-Deck: display directives leave the answer here, once, before it is shown, spoken or recorded.
+                    val holoScript = at.heinz.deviceai.ui.Command03HoloScript.parse(run.response, command03Holo.standingIds(sessionId))
+                    @Suppress("NAME_SHADOWING") val run =
+                        if (holoScript.text == run.response) run else run.copy(response = holoScript.text)
                     if (at.heinz.deviceai.cognitive.TurnScopedInternetMode.discardAfterConsentChange(
                             internetConsent.revision() != internetRevisionAtTurnStart,
                             modelWebCalls, modelWebSessions.isNotEmpty(),
@@ -16068,10 +17050,16 @@ class AgentActivity : Activity() {
                         if (successful) run.response else "") else null
                     val draftAllowsMaya = allowMaya && (draftTurn?.allowMaya ?: true)
                     // While the continuation runs nothing is shown or spoken: the joined answer follows as one message.
-                    if (resumeContinuation == null) addAssistantMessage(visibleAnswer, preserveLocalContext = keepOwnerSession,
-                        keepCockpit = draftWindow != null, allowMaya = draftAllowsMaya,
-                        speakNow = draftWindow == null, kind = if (successful && !ephemeralScreenRun.get())
-                            at.heinz.deviceai.cognitive.OwnerChatLine.Kind.MODEL_ANSWER else at.heinz.deviceai.cognitive.OwnerChatLine.Kind.SYSTEM)
+                    if (resumeContinuation == null) {
+                        // Holo-Deck: only the owner's own conversation answer lights the displays.
+                        val holoAnswer = successful && botTask == null && draftWindow == null && keepOwnerSession
+                        if (holoAnswer) presentHoloAnswer(text, visibleAnswer, holoScript.cues)
+                        addAssistantMessage(visibleAnswer, preserveLocalContext = keepOwnerSession,
+                            keepCockpit = draftWindow != null, allowMaya = draftAllowsMaya,
+                            speakNow = draftWindow == null, kind = if (successful && !ephemeralScreenRun.get())
+                                at.heinz.deviceai.cognitive.OwnerChatLine.Kind.MODEL_ANSWER else at.heinz.deviceai.cognitive.OwnerChatLine.Kind.SYSTEM)
+                        if (holoAnswer) settleHoloAnswer()
+                    }
                     presentCloudToolOutcome(successful)
                     if (draftWindow != null && draftTurn != null) {
                         val scope = if (draftTurn.prompt.complete) "Dein Entwurf steht bereit."
@@ -16887,6 +17875,11 @@ class AgentActivity : Activity() {
         // The owner's STOP also ends a mission: its remaining steps are not started.
         ownerMission.stopRequested()
         deepClean.stop()
+        // … and what an area lane has open (OwnerAreaLane.reset): its question, a read under way on the work lane.
+        // Each lane is reset on its own (OwnerAreaLanes.reset); lanes never built have nothing open.
+        if (ownerAreaLanesBuilt.isInitialized()) ownerAreaLanes.reset()
+        // … and a Gmail job under way: it ends at its next check and says that it stopped (OwnerMailDirector.stop).
+        if (ownerMailBuilt.isInitialized()) ownerMail.stop()
         cancelPendingConversationSelection()
         cancelLocalRequest(preserveContinuousMode = false, announceDraftStop = true)
     }
@@ -16897,6 +17890,8 @@ class AgentActivity : Activity() {
         dialogueReuse.invalidate(at.heinz.deviceai.localmodel.LocalDialogueReuseController.Reason.STOPPED)
         cancelSpeechInputScope(preserveContinuousMode)
         if (announceDraftStop) botRosterDialog?.discardTeamDraft()
+        // The stage's computer window says HALT at once, before capture and input end, and then leaves by itself.
+        if (computerController?.active == true || pendingComputerLaunch != null || computerDesk.active) computerDesk.halt()
         pendingComputerLaunch = null
         computerController?.stop()
         appNameClarification.clear()
@@ -16994,6 +17989,12 @@ class AgentActivity : Activity() {
         if (activeDevCoordinator != null) {
             // Keep the single-assistant lane busy until the cancelled worker has returned.
             stopDevelopmentJob()
+            return
+        }
+        activeCodingPlan?.let {
+            // The coding workshop's plan: the lane stays busy until the cancelled loop has returned.
+            it.cancel()
+            addToolActivity("CODING-WERKSTATT · Abbruch angefordert · tatsächliches Modellende wird abgewartet")
             return
         }
         activeResearchCancellation?.cancel()
@@ -17231,6 +18232,11 @@ class AgentActivity : Activity() {
             activeChatCancellation !== cancellation) return
         try { cancellation?.throwIfCancelled() }
         catch (_: java.util.concurrent.CancellationException) { return }
+        // Holo-Deck: directives are no part of the visible draft; the finished ones already light their displays.
+        val holoDraft = at.heinz.deviceai.ui.Command03HoloScript.parse(draft, command03Holo.standingIds(sessionId))
+        @Suppress("NAME_SHADOWING") val draft = at.heinz.deviceai.ui.Command03HoloScript.strip(draft)
+        if (holoDraft.cues.isNotEmpty() && selectedBot == null &&
+            command03Holo.present(sessionId, "", holoDraft.cues, staged = false)) scheduleCommand03HtmlState()
         val text = localStreamPreviewText ?: textView("", 14.5f, TEXT).also { preview ->
             preview.setPadding(dp(13), dp(10), dp(13), dp(10))
             // The draft is replaced with a selectable, verified answer later.
@@ -18490,7 +19496,7 @@ class AgentActivity : Activity() {
 
     private fun conversationLaneOccupied(): Boolean = busy || activeLocalRequest || botLookupPending ||
         activeChatCancellation != null || activeResearchCancellation != null || activeOrchestrator != null ||
-        activeDevCoordinator != null || activeBotTask != null || botTeamOwnsLane ||
+        activeDevCoordinator != null || activeCodingPlan != null || activeBotTask != null || botTeamOwnsLane ||
         (::localRuntime.isInitialized && localRuntime.state == LocalModelState.GENERATING)
 
     private fun drainConversationSelection() {
@@ -18560,9 +19566,13 @@ class AgentActivity : Activity() {
     }
 
     private fun clearConversationPresentation() {
+        // Another conversation: the area lanes drop their open question and pending work (OwnerAreaLane.reset), each
+        // on its own (OwnerAreaLanes.reset); lanes never built have nothing open.
+        if (ownerAreaLanesBuilt.isInitialized()) ownerAreaLanes.reset()
         // A finished computer task can retain a review feed after its worker is gone. Close its
         // existing capture/grant owner before showing another conversation's presentation.
         computerController?.stop()
+        computerDesk.clear()
         workWindowHost.close(immediate = true)
         airbusCockpitOrchestrator?.clearConversationPresentation()
         cockpitDialog.clear()
@@ -18654,6 +19664,7 @@ class AgentActivity : Activity() {
         computerClarification.clear()
         ownerReplyRevision++
         documentReadGeneration++
+        thinkAlong.ownerTurn(System.currentTimeMillis())
         if (selectedBot == null) ownerTalk.noteOwnerTurn(value)
         val allowsMaya = !at.heinz.deviceai.cognitive.NetworkTurnConstraint.forbidsExternalSpeech(value)
         ownerReplyAllowsMaya = allowsMaya && (!busy || ownerReplyAllowsMaya)
@@ -18878,6 +19889,10 @@ class AgentActivity : Activity() {
             row,
             matchWidth(top = 8)
         )
+        // Holo-Deck: a new request of the owner makes room; the snapshot below carries it.
+        if (user) command03Holo.beginTurn(sessionId)
+        // Heat/W1: a new line is news on the stage (the snapshot below carries the awake level).
+        stageRest.stageChanged(android.os.SystemClock.elapsedRealtime())
         syncCommand03HtmlState()
         command03VisibleMessages.addLast(Command03Line(user, Command03BridgeContract.messageText(value), kind))
         while (command03VisibleMessages.size > 60) command03VisibleMessages.removeFirst()
@@ -18942,9 +19957,19 @@ class AgentActivity : Activity() {
         }
     }
 
+    /** Counts up each time the single assistant lane is taken (setBusy(true) on a free lane): [busyLane]. */
+    private val busyLease: Long get() = busyLane.lease
+
+    /**
+     * Whether the lane taken with [lease] is still held. STOP frees the lane at once although some work cannot be
+     * interrupted; when that work returns, a newer turn may hold the lane, and only its own job may release it.
+     */
+    private fun holdsLane(lease: Long): Boolean = busyLane.holds(lease)
+
     private fun setBusy(value: Boolean) {
-        val starting = value && !busy
-        if(value && !busy) {
+        // Asked before the state changes: taking the free lane starts a new lease.
+        val starting = busyLane.change(value)
+        if(starting) {
             workStarted = android.os.SystemClock.elapsedRealtime()
             workElapsed = 0L; workOutcome = null; workTool = null
         } else if(!value && busy) {
@@ -19110,6 +20135,9 @@ class AgentActivity : Activity() {
         voiceListening=false
         onDeviceSpeech?.shutdown()
         if (preserveContinuousMode) {
+            // The dialogue course starts afresh with the next round of the (suspended or corrected) conversation.
+            dialogRoundOpen = false
+            dialogConductor.end()
             mainHandler.removeCallbacks(conversationListen)
             mainHandler.removeCallbacks(conversationResume)
             mainHandler.removeCallbacks(conversationIdleCheck)
@@ -19120,6 +20148,8 @@ class AgentActivity : Activity() {
 
     private fun stopConversationState() {
         keepCockpitDuringHandsFree = false
+        dialogRoundOpen = false
+        dialogConductor.end()
         mainHandler.removeCallbacks(conversationListen)
         mainHandler.removeCallbacks(conversationResume)
         mainHandler.removeCallbacks(conversationIdleCheck)
@@ -19167,6 +20197,10 @@ class AgentActivity : Activity() {
                 mainHandler.removeCallbacks(conversationIdleCheck)
                 mainHandler.removeCallbacks(conversationListen)
                 mainHandler.removeCallbacks(conversationForegroundRecovery)
+                // Dialogue course: the own voice stops and the window opens anew (an interruption by voice keeps
+                // "weiter" on offer when it brings no words).
+                if (dialogFlowEnabled() && !(dialogBargeInTap && dialogConductor.bargeIn(dialogNow())))
+                    dialogConductor.ownerTap(dialogNow())
                 startVoiceInput()
             }
             else -> endContinuousConversation("Gesprächsmodus beendet: neue Chat-Sitzung.")
@@ -19185,7 +20219,10 @@ class AgentActivity : Activity() {
         continuousConversation.silenceWindowMs = conversationSilenceWindowSeconds() * 1_000L
         if (!continuousConversation.start(sessionId)) return
         refreshConversationMicPresentation()
-        Toast.makeText(this, "Gesprächsmodus an: Nach jeder Antwort höre ich wieder zu. " +
+        Toast.makeText(this, if (dialogFlowEnabled()) "Gesprächsmodus an: Ich höre durchgehend zu und warte deine " +
+            "Denkpause ab, bevor ich antworte. „Stopp“ bricht ab, „Warte“ gibt dir Zeit, „Gespräch beenden“ oder langes " +
+            "Drücken auf das Mikrofon beendet ihn. Geräteaktionen brauchen weiterhin deine ausdrückliche Bestätigung."
+            else "Gesprächsmodus an: Nach jeder Antwort höre ich wieder zu. " +
             "Nach deiner Sprechpause sende ich automatisch. „Stopp“ sagen oder lange auf das Mikrofon drücken beendet ihn. " +
             "Geräteaktionen brauchen weiterhin deine ausdrückliche Bestätigung.", Toast.LENGTH_LONG).show()
         startVoiceInput()
@@ -19200,6 +20237,8 @@ class AgentActivity : Activity() {
     }
 
     private fun pauseContinuousConversationNotice(reason: String) {
+        dialogRoundOpen = false
+        dialogConductor.end()
         refreshConversationMicPresentation()
         if (!isFinishing && !isDestroyed) Toast.makeText(this,
             "Gesprächsmodus pausiert: $reason Mikrofon antippen zum Weitersprechen, lange drücken beendet.",
@@ -19208,6 +20247,8 @@ class AgentActivity : Activity() {
 
     private fun listenForConversationTurn() {
         if (continuousConversation.listeningTurn(sessionId) == null) return
+        // The dialogue course starts its rounds itself: never twice, never while it speaks a question or waits for work.
+        if (dialogConductor.active && (dialogRoundActive() || !dialogConductor.microphoneOpen(dialogNow()))) return
         if (!foregroundLearningActive || isFinishing || isDestroyed) { stopConversationState(); return }
         startVoiceInput()
     }
@@ -19222,6 +20263,22 @@ class AgentActivity : Activity() {
     /** A recognized hands-free utterance becomes one ordinary chat turn via the Send path. */
     private fun applyConversationSpeech(turnToken: Long, recognized: String) {
         if (isFinishing || isDestroyed) return
+        if (dialogRoundActive()) {
+            dialogRoundOpen = false
+            // Dialogue course: one recogniser round is one piece of the owner's turn; the thinking pause decides the end.
+            if (dialogFlowEnabled()) {
+                if (continuousConversation.listeningTurn(sessionId) == turnToken) {
+                    // The conductor's calls to the host run within this call: cancelWork reads the words it was given.
+                    dialogHeard = recognized
+                    try {
+                        dialogConductor.recognized(dialogNow(), recognized, dialogRoundConfidence)
+                    } finally {
+                        dialogHeard = null
+                    }
+                }
+                return
+            }
+        }
         // A thinking pause is not the end of a turn: an audibly unfinished fragment is kept and joined with
         // what the owner says next, instead of being answered as half a request.
         val spoken = if (continuousConversation.listeningTurn(sessionId) != turnToken) recognized
@@ -19278,9 +20335,12 @@ class AgentActivity : Activity() {
             }
             at.heinz.deviceai.cognitive.ContinuousConversationMode.Decision.STOP -> {
                 // „Stopp“ also ends a running document-desk job (search, page summary); it says what was not done.
-                // A mission takes the stop word first, so its remaining steps are not started.
-                if (!ownerMission.intercept(spoken.trim())) ownerDocumentDesk.stop(spoken.trim())
+                // A mission takes the stop word first, so its remaining steps are not started. An area job on the
+                // device (the case file's build) ends the same way, as its lane tells the owner.
+                if (!ownerMission.intercept(spoken.trim()) && !ownerDocumentDesk.stop(spoken.trim())) stopOwnerAreaDeviceJob()
                 endContinuousConversation("Gesprächsmodus beendet.")
+                // An order of the coding workshop still being prepared (GitHub reads, plan on the device) ends too.
+                codingAgents.stopPreparing()
             }
             at.heinz.deviceai.cognitive.ContinuousConversationMode.Decision.PAUSE ->
                 pauseContinuousConversationNotice("Auf deinen Wunsch.")
@@ -19298,6 +20358,17 @@ class AgentActivity : Activity() {
     private fun onConversationListenFailed(turnToken: Long, failure: at.heinz.deviceai.cognitive.LocalSpeechInputPolicy.Failure) {
         val silence = at.heinz.deviceai.cognitive.ContinuousConversationMode.isSilence(failure)
         val recoverable = at.heinz.deviceai.cognitive.ContinuousConversationMode.isRecoverable(failure)
+        if (dialogRoundActive()) {
+            dialogRoundOpen = false
+            if (dialogFlowEnabled() && continuousConversation.listeningTurn(sessionId) == turnToken) {
+                val now = dialogNow()
+                // A round without words is the dialogue's: it waits out its own window and re-arms the recogniser.
+                if (silence) { dialogConductor.roundSilent(now); return }
+                // Any other failure keeps the existing bounded recovery below.
+                dialogConductor.roundFailed(now)
+                dialogRetryUntilMs = now + at.heinz.deviceai.voice.dialog.DialogConductor.RECOVERY_GUARD_MS
+            }
+        }
         // The owner stopped after an unfinished fragment: it is everything that was said, so it is sent now.
         if (silence) ownerTurnAssembler.onSilence()?.let { fragment ->
             deliverConversationSpeech(turnToken, fragment)
@@ -19382,7 +20453,8 @@ class AgentActivity : Activity() {
         if (isFinishing || isDestroyed || !foregroundLearningActive) return
         if (!continuousConversation.active || !(voiceSpeaking || voiceUtteranceId != null)) return
         addToolActivity("Gespräch · Antwort per Stimme unterbrochen")
-        onChatMicrophoneTap()
+        dialogBargeInTap = true
+        try { onChatMicrophoneTap() } finally { dialogBargeInTap = false }
     }
 
     private fun checkConversationReplyIdle() {
@@ -19396,9 +20468,16 @@ class AgentActivity : Activity() {
     }
 
     private fun onConversationSpeechFinished(utteranceId: String, interrupted: Boolean) {
+        if (utteranceId == dialogPromptUtteranceId) {
+            // A question of the dialogue course ("Wie bitte?"), never the reply the existing mode waits for.
+            dialogPromptUtteranceId = null
+            dialogConductor.promptFinished(dialogNow())
+            return
+        }
         when (continuousConversation.assistantSpeechFinished(utteranceId, interrupted)) {
             at.heinz.deviceai.cognitive.ContinuousConversationMode.Decision.LISTEN -> {
                 mainHandler.removeCallbacks(conversationResume)
+                if (dialogConductor.active) dialogConductor.replySpeechFinished(dialogNow())
                 // A waiting announcement is spoken first; the microphone reopens after it.
                 if (speakQueuedNotifications()) return
                 // Short gap so the microphone does not capture the end of our own voice.
@@ -19408,6 +20487,227 @@ class AgentActivity : Activity() {
                 pauseContinuousConversationNotice("Die Antwort wurde unterbrochen.")
             else -> Unit
         }
+    }
+
+    // ------------------------------------------------------------------
+    // Dialogue course of the hands-free conversation (voice/dialog/DialogConductor). The existing mode keeps the
+    // session, the recognizer recovery and the reply; the conductor decides when the owner's turn is over (thinking
+    // pause), takes the spoken controls, asks back and picks the moment for announcements. It grants nothing: a
+    // finished turn takes the normal send path with every confirmation it has today.
+    // ------------------------------------------------------------------
+    private fun dialogNow() = android.os.SystemClock.elapsedRealtime()
+
+    /** The running recognizer round belongs to the dialogue course. */
+    private fun dialogRoundActive() = dialogRoundOpen && dialogRoundGeneration == speechScopeGeneration
+
+    private fun dialogSettings() = at.heinz.deviceai.voice.DialogCourseAndroid.settings(this,
+        continuousConversation.silenceWindowMs, voiceBargeInEnabled(),
+        at.heinz.deviceai.cognitive.LocalAssistantIdentity.safeName(continuumState?.archive?.identityState?.chosenName))
+
+    /** In the dialogue course an unasked announcement waits until nobody talks (DialogFlow.announceSlot). */
+    private fun dialogAllowsAnnouncement(): Boolean {
+        if (!continuousConversation.active || !dialogConductor.active) return true
+        return continuousConversation.state == at.heinz.deviceai.cognitive.ContinuousConversationMode.State.LISTENING &&
+            dialogConductor.announceSlot(dialogNow()) == at.heinz.deviceai.voice.dialog.DialogFlow.AnnounceSlot.NOW
+    }
+
+    private fun dialogRoundEvents(generation: Long) = object : at.heinz.deviceai.cognitive.LocalSpeechSession.RoundEvents {
+        private fun current() = dialogRoundOpen && dialogRoundGeneration == generation && speechScopeGeneration == generation
+        override fun began() { if (current()) dialogConductor.speechBegan(dialogNow()) }
+        override fun ended() { if (current()) dialogConductor.speechEnded(dialogNow()) }
+        override fun scored(confidence: Float?) { if (current()) dialogRoundConfidence = confidence }
+    }
+
+    /**
+     * One short sentence of the dialogue course („Wie bitte?“, a read-back, „Okay, lauter.“) in the offline device
+     * voice: no network voice, no cost. False when it cannot be spoken; it is shown then.
+     */
+    private fun speakDialogPrompt(text: String): Boolean {
+        addToolActivity("Gespräch · " + text.take(160))
+        if (!voiceEnabled || !voiceReady || !foregroundLearningActive || isFinishing || isDestroyed ||
+            !at.heinz.deviceai.cognitive.LocalSpeechInputPolicy.maySpeak(voiceEngine?.voice?.isNetworkConnectionRequired)) {
+            if (!isFinishing && !isDestroyed) Toast.makeText(this, text, Toast.LENGTH_SHORT).show()
+            return false
+        }
+        voiceEngine?.stop()
+        stopVoiceAnimation()
+        val id = "device-ai-dialog-" + UUID.randomUUID()
+        dialogPromptUtteranceId = id
+        voiceUtteranceId = id
+        voiceSignal.activate(id)
+        voiceAvatarText = text
+        val prosody = at.heinz.deviceai.voice.VoiceProfiles.prosody(voiceTestOverride ?: voiceProfileStore.load())
+        voiceEngine?.setPitch(prosody.devicePitch)
+        voiceEngine?.setSpeechRate(prosody.deviceRate)
+        if (voiceEngine?.speak(text, TextToSpeech.QUEUE_FLUSH, null, id) != TextToSpeech.SUCCESS) {
+            dialogPromptUtteranceId = null
+            stopVoiceAnimation(false)
+            return false
+        }
+        return true
+    }
+
+    /**
+     * As the classic stop word: a mission takes it first, otherwise a running document-desk job ends – both by their own
+     * words, unchanged. An area job on the device (the case file's build, a quote check) and an order of the coding
+     * workshop still being prepared end only on a classic stop word (coordinator's decision, voice/DialogSideJobStop):
+     * „Sei still“, „Ruhe“, „Das reicht“ or „Schluss für heute“ end the speaking or the conversation, not that work.
+     *
+     * A job that really ended is answered at once („Ich breche das ab.“): while the dialogue listens on, that answer is
+     * the reply it waits for (bindDialogSideAnswer). The job's own closing message comes when its worker has returned;
+     * it is shown in the chat and spoken by the normal path when the voice is free. It is not queued as an announcement:
+     * that queue is for other apps' messages.
+     */
+    private fun stopDialogSideJobs(spoken: String) {
+        val word = spoken.trim()
+        val classic = at.heinz.deviceai.voice.DialogSideJobStop.endsDeviceWork(word, dialogSettings().names)
+        val answered = ownerMission.intercept(word) || ownerDocumentDesk.stop(word)
+        val area = classic && !answered && stopOwnerAreaDeviceJob()
+        // An order of the coding workshop still being prepared (GitHub reads, plan on the device) ends on a classic stop
+        // word, as in the classic course; a run at Anthropic never.
+        val preparation = classic && codingAgents.stopPreparing()
+        if ((area || preparation) && !answered) addAssistantMessage(at.heinz.deviceai.voice.DialogSideJobStop.ACKNOWLEDGEMENT,
+            preserveLocalContext = true, keepCockpit = activeWorkArea == ContinuumWorkArea.START)
+    }
+
+    /**
+     * After „Stopp“ the dialogue listens on (the classic stop word ended the conversation). A side job that took the
+     * word answers at once („In Ordnung, ich mache nichts davon.“): that answer becomes the reply the existing mode
+     * waits for, so no recogniser round starts over it (the next round would stop the voice mid-sentence) and
+     * listening comes back after it. [before]: the utterance current before the side jobs were asked; an older one is
+     * never taken for their answer. Without an answer the dialogue re-arms itself, or – when a stopped job ended the
+     * speech scope – a round is re-armed here.
+     */
+    private fun bindDialogSideAnswer(before: String?) {
+        val answer = voiceUtteranceId
+        if (answer != null && answer != before && continuousConversation.listeningTurn(sessionId) != null &&
+            continuousConversation.ownerCorrection(sessionId)) {
+            continuousConversation.assistantSpeechQueued(answer)
+            if (dialogConductor.active) dialogConductor.replySpeechStarted(dialogNow())
+        } else rearmConversationAfterDialogEnded()
+    }
+
+    /**
+     * The dialogue course ended while the conversation listens on (a stopped job closed the speech scope, or the
+     * classic course was chosen during a question or the short gap of the dialogue): nothing would open the
+     * microphone again. One round is re-armed as after a silent round – never over a running one, never while the
+     * dialogue still runs, never outside the foreground.
+     */
+    private fun rearmConversationAfterDialogEnded() {
+        if (dialogConductor.active || dialogRoundActive() || voiceListening || !foregroundLearningActive ||
+            isFinishing || isDestroyed || continuousConversation.listeningTurn(sessionId) == null) return
+        mainHandler.removeCallbacks(conversationListen)
+        mainHandler.postDelayed(conversationListen, CONVERSATION_RETRY_DELAY_MS)
+    }
+
+    private inner class DialogHostAdapter : at.heinz.deviceai.voice.dialog.DialogConductor.Host {
+        override fun settings() = dialogSettings()
+
+        override fun listen(cold: Boolean) {
+            if (dialogRoundActive() || isFinishing || isDestroyed || !foregroundLearningActive) return
+            if (cold) onDeviceSpeech?.resetRecognizer()
+            // After a reply the existing mode reopens the microphone itself (conversationResume).
+            if (continuousConversation.state != at.heinz.deviceai.cognitive.ContinuousConversationMode.State.LISTENING) return
+            mainHandler.removeCallbacks(conversationListen)
+            mainHandler.postDelayed(conversationListen,
+                maxOf(CONVERSATION_RETRY_DELAY_MS, dialogRetryUntilMs - dialogNow()))
+        }
+
+        override fun stopListening() {
+            mainHandler.removeCallbacks(conversationListen)
+            if (!dialogRoundActive()) return
+            dialogRoundOpen = false
+            speechScopeGeneration++
+            voiceListening = false
+            onDeviceSpeech?.cancel()
+            refreshHologramState()
+        }
+
+        override fun handOver(text: String) {
+            val turn = continuousConversation.listeningTurn(sessionId)
+            if (turn == null) {
+                // The conversation is no longer listening (paused, ended): nothing is sent, the dialogue listens on.
+                mainHandler.post { if (!isFinishing && !isDestroyed) dialogConductor.replyWithoutSpeech(dialogNow()) }
+                return
+            }
+            deliverConversationSpeech(turn, text)
+        }
+
+        override fun speakPrompt(text: String) {
+            if (!speakDialogPrompt(text)) mainHandler.post {
+                if (!isFinishing && !isDestroyed) dialogConductor.promptFinished(dialogNow())
+            }
+        }
+
+        override fun stopSpeaking() {
+            voiceEngine?.stop()
+            stopVoiceAnimation()
+        }
+
+        // A stop word over running work. A coding preparation and an area job on the device end only on a classic stop
+        // word (voice/DialogSideJobStop); over such an area job other words stop the speaking and leave the job running.
+        // Any other running work ends as before.
+        override fun cancelWork() {
+            ownerMission.stopRequested()
+            val classic = at.heinz.deviceai.voice.DialogSideJobStop.endsDeviceWork(dialogHeard, dialogSettings().names)
+            if (classic) codingAgents.stopPreparing()
+            if (classic || ownerAreaDeviceCancellation == null)
+                cancelLocalRequest(preserveContinuousMode = continuousConversation.active, announceDraftStop = false)
+        }
+
+        override fun changeVolume(louder: Boolean): String {
+            val step = at.heinz.deviceai.voice.DialogCourseAndroid.stepVolume(this@AgentActivity, louder)
+            addToolActivity("Gespräch · Stimme " + (if (louder) "lauter" else "leiser") + (step.level?.let { " · Stufe $it" } ?: ""))
+            return step.sentence
+        }
+
+        // As the classic stop word: a mission takes it first, otherwise a running document-desk job ends. Unlike
+        // after the classic stop word the conversation listens on, so an immediate answer is bound as the reply.
+        override fun haltJobs(spoken: String) {
+            val before = voiceUtteranceId
+            stopDialogSideJobs(spoken)
+            bindDialogSideAnswer(before)
+        }
+
+        override fun offerResume() {
+            if (resumableSpeech.canResume(sessionId) && !isFinishing && !isDestroyed)
+                Toast.makeText(this@AgentActivity, "Sag „weiter“, dann rede ich weiter.", Toast.LENGTH_SHORT).show()
+        }
+
+        override fun acknowledge() {
+            chatMicButton?.performHapticFeedback(android.view.HapticFeedbackConstants.KEYBOARD_TAP)
+            addToolActivity("Gespräch · Ich höre zu")
+        }
+
+        override fun endConversation(spoken: String) {
+            // The conversation ends: a side job's answer is spoken to the end, nothing needs to be bound.
+            stopDialogSideJobs(spoken)
+            endContinuousConversation("Gesprächsmodus beendet.")
+        }
+
+        override fun restConversation(reason: at.heinz.deviceai.voice.dialog.DialogFlow.Reason) {
+            if (continuousConversation.rest() != at.heinz.deviceai.cognitive.ContinuousConversationMode.Decision.PAUSE) {
+                dialogConductor.end()
+                return
+            }
+            pauseContinuousConversationNotice(when (reason) {
+                at.heinz.deviceai.voice.dialog.DialogFlow.Reason.OWNER_PAUSE_WORD -> "Auf deinen Wunsch."
+                at.heinz.deviceai.voice.dialog.DialogFlow.Reason.SILENCE_WINDOW_USED_UP -> "Ich habe eine Weile nichts gehört."
+                else -> "Das Gespräch ruht."
+            })
+        }
+
+        override fun offerAnnouncement() {
+            speakQueuedNotifications(recognizerRoundEnded = true)
+        }
+
+        override fun wakeAt(atMs: Long?) {
+            mainHandler.removeCallbacks(dialogTick)
+            if (atMs != null) mainHandler.postDelayed(dialogTick, (atMs - dialogNow()).coerceAtLeast(0L))
+        }
+
+        override fun effectOf(text: String) = at.heinz.deviceai.voice.dialog.SpokenEffect.of(text,
+            at.heinz.deviceai.cognitive.LocalAssistantIdentity.safeName(continuumState?.archive?.identityState?.chosenName))
     }
 
     // ------------------------------------------------------------------
@@ -19429,8 +20729,10 @@ class AgentActivity : Activity() {
         val state = announcementState(
             speaking = voiceSpeaking || voiceUtteranceId != null || busy, listening = voiceListening)
         when (val decision = notificationPolicy.decide(notification, settings, state)) {
+            // In the dialogue course only when nobody talks (DialogFlow.announceSlot); otherwise it waits in the queue.
             is at.heinz.deviceai.notifications.AnnouncementDecision.Announce ->
-                if (!presentNotificationAnnouncement(decision)) queueNotification(notification, state.nowMs)
+                if (!dialogAllowsAnnouncement() || !presentNotificationAnnouncement(decision))
+                    queueNotification(notification, state.nowMs)
             is at.heinz.deviceai.notifications.AnnouncementDecision.Defer -> queueNotification(notification, state.nowMs)
             is at.heinz.deviceai.notifications.AnnouncementDecision.Suppress -> Unit
         }
@@ -19471,7 +20773,7 @@ class AgentActivity : Activity() {
         if (voiceEngine?.speak(announcement.spokenText, TextToSpeech.QUEUE_FLUSH, null, id) != TextToSpeech.SUCCESS) {
             announcementUtteranceId = null
             stopVoiceAnimation(false)
-        }
+        } else if (dialogConductor.active) dialogConductor.announcementStarted(dialogNow())
         return true
     }
 
@@ -19501,6 +20803,7 @@ class AgentActivity : Activity() {
 
     /** Speaks what waited while the owner or the assistant was talking. True when an announcement started. */
     private fun speakQueuedNotifications(recognizerRoundEnded: Boolean = false): Boolean {
+        if (!dialogAllowsAnnouncement()) return false
         if (offerIncomingMessage(recognizerRoundEnded)) return true
         if (isFinishing || isDestroyed || !foregroundLearningActive || notificationQueue.size == 0) return false
         // A model turn in progress keeps the channel: its reply comes first.
@@ -19524,6 +20827,7 @@ class AgentActivity : Activity() {
     /** After an announcement the hands-free session continues exactly where it was. */
     private fun afterNotificationAnnouncement() {
         if (isFinishing || isDestroyed) return
+        if (dialogConductor.active) dialogConductor.announcementFinished(dialogNow())
         if (speakQueuedNotifications()) return
         if (!continuousConversation.active) return
         when (continuousConversation.state) {
@@ -19539,19 +20843,32 @@ class AgentActivity : Activity() {
         }
     }
 
+    /**
+     * The screen stays on while the drive mode is on or a route guidance runs: Android stops handing positions to an
+     * app whose screen went off (no location foreground service here), and the guidance would end silently. Main thread.
+     */
+    private fun applyKeepScreenOn() {
+        if (isFinishing || isDestroyed) return
+        val guiding = ownerAreaStage["navigation"]?.optBoolean("active", false) == true
+        if (driveMode.active || guiding) window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        else window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+    }
+
     private fun setDriveMode(active: Boolean, announce: Boolean) {
         val now = android.os.SystemClock.elapsedRealtime()
         if (active) {
             if (!driveMode.enter(now)) return
             driveMode.effects?.let { continuousConversation.silenceWindowMs = it.silenceWindowMs }
-            window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            dialogConductor.settingsChanged(now)
+            applyKeepScreenOn()
             if (announce) addAssistantMessage("Fahrmodus ist an. Ich halte mich kurz, sage freigegebene " +
                 "Benachrichtigungen an und merke mir alles, was einen Blick aufs Display braucht.",
                 preserveLocalContext = true, keepCockpit = true)
         } else {
             if (!driveMode.exit()) return
             continuousConversation.silenceWindowMs = conversationSilenceWindowSeconds() * 1_000L
-            window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            dialogConductor.settingsChanged(now)
+            applyKeepScreenOn()
             val noted = driveMode.takeDeferredRequests()
             if (announce) addAssistantMessage(if (noted.isEmpty()) "Fahrmodus ist aus."
                 else "Fahrmodus ist aus. Während der Fahrt offen geblieben: " + noted.joinToString("; ") +
@@ -19623,6 +20940,11 @@ class AgentActivity : Activity() {
         if (conversationTurn != null) applyColdRecognizerIfRecommended()
         val route=at.heinz.deviceai.cognitive.LocalSpeechInputPolicy.route(internetConsent.mode,
             offlineVeto=true,onDeviceAvailable=speech.available(),microphoneGranted=speech.microphoneGranted())
+        // Dialogue course: this round is one piece of the owner's turn; the thinking pause ends the turn, not the round.
+        val dialogRound = conversationTurn != null && dialogFlowEnabled() &&
+            route == at.heinz.deviceai.cognitive.LocalSpeechInputPolicy.Route.ON_DEVICE
+        dialogRoundOpen = dialogRound
+        if (dialogRound) { dialogRoundGeneration = scopeGeneration; dialogRoundConfidence = null }
         when(route){
             at.heinz.deviceai.cognitive.LocalSpeechInputPolicy.Route.REQUEST_MICROPHONE -> {
                 if (requestCode == READINESS_SPEECH_REQUEST) {
@@ -19660,7 +20982,9 @@ class AgentActivity : Activity() {
                         }
                         Toast.makeText(this,message,Toast.LENGTH_LONG).show()
                     }
-                }) }.onFailure {
+                },
+                events = if (dialogRound) dialogRoundEvents(scopeGeneration) else null,
+                endSilenceMs = if (dialogRound) dialogSettings().timing.thinkPauseMs else SENTENCE_END_SILENCE_MS) }.onFailure {
                     speech.cancel()
                     if (conversationTurn != null && speechScopeGeneration == scopeGeneration &&
                         sessionId == scopeSession) {
@@ -19679,6 +21003,8 @@ class AgentActivity : Activity() {
                     Toast.LENGTH_LONG).show()
             }
         }
+        // Only a round that really runs (a start can fail at once) is reported to the dialogue course.
+        if (dialogRound && dialogRoundActive()) dialogConductor.roundStarted(dialogNow())
     }
 
     private fun applyLocalSpeechText(requestCode:Int,spoken:String){
@@ -19717,6 +21043,7 @@ class AgentActivity : Activity() {
             return
         }
         if (continuumCalendarPermissionResult(requestCode, grantResults)) return
+        if (ownerAreaPermissionResult(requestCode, grantResults)) return
         if (requestCode == OWNER_SEND_CONTACTS_PERMISSION_CODE) {
             val done = pendingOwnerSendContacts
             pendingOwnerSendContacts = null

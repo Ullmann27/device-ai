@@ -4,6 +4,8 @@ import android.content.Context
 import android.graphics.Color
 import android.graphics.Canvas
 import android.net.Uri
+import android.webkit.PermissionRequest
+import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
@@ -35,12 +37,29 @@ internal class ContinuumCommand03OriginalStage(
     private val onComputerFrameDrawn: (Command03FrameAck) -> Unit = {},
     private val onComputerFrameHidden: (Command03FrameAck) -> Unit = {},
     private val onPresentationLost: () -> Unit = {},
-    private val canFocusComposer: () -> Boolean = { true }
+    private val canFocusComposer: () -> Boolean = { true },
+    /** Holo-Deck: the cinema screen's place in CSS pixels (left, top, width, height), null when it is closed. */
+    private val onHoloScreen: (IntArray?) -> Unit = {},
+    /**
+     * Navigation – Bild: the local map channel. The page asks this origin's [MAP_PATH] for the live map; the channel
+     * alone decides (drive with a map, owner's internet mode) and fetches only its fixed tile host. The WebView itself
+     * stays without network ([WebSettings.setBlockNetworkLoads]). Null: no map, the page keeps the drawn road.
+     */
+    private val mapTiles: at.heinz.deviceai.navigation.bild.MapTileChannel? = null,
+    /** Navigation – Bild: whether the page may open the rear camera now (drive asked for it, permission, foreground). */
+    private val cameraAllowed: () -> Boolean = { false },
+    /**
+     * Heat/F1: the page's renderer process ended (true = it crashed, false = Android reclaimed it). This view is
+     * unusable from then on; the owner of the stage removes it, destroys it and decides whether to build a new one.
+     */
+    private val onRendererGone: (ContinuumCommand03OriginalStage, Boolean) -> Unit = { _, _ -> }
 ) : WebView(context) {
     companion object {
         const val LOCAL_HOST = "appassets.androidplatform.net"
         const val ASSET_PATH = "/assets/continuum-command03/"
         const val INDEX = "https://" + LOCAL_HOST + ASSET_PATH + "index.android.html"
+        /** The live map's questions (holo-map.js), answered natively by [mapTiles]; never the network of the WebView. */
+        const val MAP_PATH = "/map/v1/"
         private val SAFE_PATH = Regex("[A-Za-z0-9_./-]{1,200}")
         private val FRAME_PROBE_COMMANDS = setOf("start", "read", "stop")
         /** The tail of a running answer the page shows as its draft row (native-bridge.js keeps the same bound). */
@@ -49,11 +68,21 @@ internal class ContinuumCommand03OriginalStage(
             "research", "agents", "memory", "device", "settings", "settings-voice", "settings-model",
             "settings-internet", "settings-appearance", "voice-input", "voice-input-long-press", "stop",
             // Code73: the work scene's storage action opens the native panel „Speicher & Bereinigung“.
-            "storage-clean")
+            "storage-clean",
+            // Holo-Deck: the owner's switch for the room (four displays, board, caption).
+            "holo-on", "holo-off")
+        /** Where the room's cinema screen is on the page: "left,top,width,height" in CSS pixels, or empty when closed. */
+        private val HOLO_SCREEN = Regex("(?:[0-9]{1,5},){3}[0-9]{1,5}")
+        /** A part of the visible hologram, by the name the page was given for it. */
+        private val HOLO_PART = Regex("[\\p{L}\\p{N}_]{1,24}")
         private fun denied(): WebResourceResponse = WebResourceResponse(
             "text/plain", "UTF-8", 403, "Forbidden", emptyMap(),
             ByteArrayInputStream(ByteArray(0))
         )
+        private fun reason(status: Int): String = when (status) {
+            200 -> "OK"; 204 -> "No Content"; 403 -> "Forbidden"; 404 -> "Not Found"
+            429 -> "Too Many Requests"; else -> "Bad Gateway"
+        }
         private fun local(uri: Uri): Boolean =
             uri.scheme == "https" && uri.host == LOCAL_HOST &&
                 uri.path?.startsWith(ASSET_PATH) == true
@@ -321,6 +350,20 @@ internal class ContinuumCommand03OriginalStage(
         return true
     }
 
+    /**
+     * Holo-Deck light cue: which display is meant right now, the sentence being spoken and how many of the
+     * answer's waiting displays the voice has reached. Ephemeral like a mouth pose – never queued, never replayed
+     * after a page load; the next snapshot carries the same count.
+     */
+    fun presentHolo(scope: Command03Binding, cue: JSONObject) {
+        if (disposed || scope != binding || !pageReady) return
+        val data = envelope(scope).put("revision", cue.optLong("revision", -1))
+            .put("focus", cue.opt("focus") ?: JSONObject.NULL)
+            .put("caption", Command03BridgeContract.messageText(cue.optString("caption")))
+            .put("shown", cue.optInt("shown", 0).coerceIn(0, 64))
+        evaluateJavascript("window.ContinuumNative?.holo($data);", null)
+    }
+
     fun presentSources(sources: JSONObject) {
         if (disposed || !current(sources)) return
         if (!pageReady) {
@@ -494,6 +537,13 @@ internal class ContinuumCommand03OriginalStage(
                         }
                     } else if (command == "draft") {
                         readDraft(uri, "value")?.let(onNativeDraft)
+                    } else if (command == "holo-screen") {
+                        // Geometry only: four bounded numbers of this page, or nothing.
+                        if (value.isEmpty()) onHoloScreen(null)
+                        else if (HOLO_SCREEN.matches(value)) onHoloScreen(value.split(',').map(String::toInt).toIntArray())
+                    } else if (command == "holo-part") {
+                        // Only the name of a part; whether such a hologram is visible and what is asked is decided natively.
+                        if (HOLO_PART.matches(value)) onNativeAction("holo-part", value)
                     }
                     return true
                 }
@@ -503,6 +553,14 @@ internal class ContinuumCommand03OriginalStage(
 
             override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse {
                 val uri = request.url
+                if (uri.scheme == "https" && uri.host == LOCAL_HOST && uri.port == -1 && uri.userInfo == null &&
+                    uri.path?.startsWith(MAP_PATH) == true) {
+                    val channel = mapTiles
+                    if (channel == null || disposed || request.method != "GET") return denied()
+                    val answer = channel.serve(uri.path)
+                    return WebResourceResponse(answer.mime, null, answer.status, reason(answer.status),
+                        mapOf("Cache-Control" to "no-store"), ByteArrayInputStream(answer.body))
+                }
                 if (!local(uri)) return denied()
                 val relative = uri.path.orEmpty().removePrefix(ASSET_PATH)
                 if (!SAFE_PATH.matches(relative) || relative.split('/').any { it == "." || it == ".." })
@@ -561,6 +619,49 @@ internal class ContinuumCommand03OriginalStage(
                 }
             }
 
+            /**
+             * Heat/F1. Without this method Android ends the whole app when the page's renderer crashes, and kills it
+             * when the system reclaimed the renderer's memory (WebViewClient#onRenderProcessGone). Returning true
+             * keeps the app alive; this view can no longer draw or run the page and must be replaced by its owner.
+             */
+            override fun onRenderProcessGone(view: WebView, detail: android.webkit.RenderProcessGoneDetail): Boolean {
+                val stage = this@ContinuumCommand03OriginalStage
+                // Nothing of the dead page is delivered or acknowledged any more.
+                val first = !disposed
+                disposed = true
+                pageReady = false
+                queuedState = null; queuedDocument = null; queuedTranscript = null
+                queuedMessages.clear(); queuedResults.clear(); queuedSources.clear(); queuedSpeech = null
+                queuedComputer = null
+                invalidateComputerPresentation()
+                if (first) {
+                    onPresentationLost()
+                    onRendererGone(stage, detail.didCrash())
+                }
+                return true
+            }
+        }
+        // Only the rear camera for the drive's camera view, only for this local page and only while Android allows it
+        // (the drive asked for it, the owner's camera permission, the app in front). Everything else is refused, and
+        // the stage keeps showing no dialogs of its own.
+        webChromeClient = object : WebChromeClient() {
+            override fun onPermissionRequest(request: PermissionRequest) {
+                val camera = PermissionRequest.RESOURCE_VIDEO_CAPTURE
+                val origin = request.origin
+                if (!disposed && origin?.scheme == "https" && origin.host == LOCAL_HOST && origin.port == -1 &&
+                    request.resources.toSet() == setOf(camera) && cameraAllowed()) request.grant(arrayOf(camera))
+                else request.deny()
+            }
+            override fun onJsAlert(view: WebView, url: String?, message: String?, result: android.webkit.JsResult): Boolean {
+                result.cancel(); return true
+            }
+            override fun onJsConfirm(view: WebView, url: String?, message: String?, result: android.webkit.JsResult): Boolean {
+                result.cancel(); return true
+            }
+            override fun onJsPrompt(view: WebView, url: String?, message: String?, defaultValue: String?,
+                                    result: android.webkit.JsPromptResult): Boolean {
+                result.cancel(); return true
+            }
         }
         loadUrl(INDEX)
     }

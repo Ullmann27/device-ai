@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Overlay of the FULL edition (the owner's own installation). Merged into debug and release only with
+     -PcontinuumVollversion=true (app/build.gradle.kts), never together with -PcontinuumNotificationAccess=true, because
+     a source set has one manifest file. The app reads its edition from the installed manifest (OwnerPhoneLane).
+
+     It declares exactly what the phone abilities of the full edition need (at.heinz.deviceai.phone.PhoneAbilities
+     .overlayPermissions; the test PhoneOverlayManifestTest keeps both in step) and the notification listener, which
+     this file repeats from src/notificationAccess for the same reason.
+
+     Consequences the owner has to know (Android reference and Google Play Protect guidance, read 2026-12-18):
+     - READ_SMS, SEND_SMS and READ_CALL_LOG are "hard restricted": Android grants them only when the installer
+       allowlists them. A build with this overlay is installed with adb.
+     - Google Play Protect blocks the installation of such an APK from a browser, messenger or file manager.
+     - Google Play accepts SMS and call-log permissions only for a default SMS, phone or assistant app after review.
+     The published customer edition is built without this file and declares none of this. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- Direct call after the owner's confirmation; never emergency, short or premium-rate numbers. -->
+    <uses-permission android:name="android.permission.CALL_PHONE" />
+    <!-- Answer or end a call when the owner says so. -->
+    <uses-permission android:name="android.permission.ANSWER_PHONE_CALLS" />
+    <!-- Read the call log when the owner asks for it. -->
+    <uses-permission android:name="android.permission.READ_CALL_LOG" />
+    <!-- Read SMS when the owner asks for it. Incoming SMS are announced through the notification path; RECEIVE_SMS is
+         deliberately not requested. -->
+    <uses-permission android:name="android.permission.READ_SMS" />
+    <!-- Send an SMS after the owner's confirmation of recipient, number and full text. -->
+    <uses-permission android:name="android.permission.SEND_SMS" />
+    <!-- The permissions above imply this hardware feature; without the line a tablet without telephony could not
+         install the app at all. -->
+    <uses-feature android:name="android.hardware.telephony" android:required="false" />
+
+    <application>
+        <!-- Explicit Android notification-access opt-in; announces only apps the owner enabled. -->
+        <service android:name="at.heinz.deviceai.notifications.ContinuumNotificationListener"
+            android:exported="true" android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
+            <intent-filter><action android:name="android.service.notification.NotificationListenerService" /></intent-filter>
+        </service>
+    </application>
+</manifest>

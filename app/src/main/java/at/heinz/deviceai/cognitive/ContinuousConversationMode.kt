@@ -200,6 +200,17 @@ class ContinuousConversationMode {
         return true
     }
 
+    /**
+     * The dialogue course (voice/dialog/DialogConductor) rests the conversation: the owner's pause word, or its
+     * listening window is used up. Paused exactly like after three silent attempts: the next tap resumes it.
+     */
+    fun rest(): Decision {
+        if (!active || state == State.PAUSED) return Decision.IGNORE
+        pause()
+        coldRecognizerRecommended = true
+        return Decision.PAUSE
+    }
+
     /** The chat path did not accept the turn (for example busy or a pending draft). */
     fun sendRejected(): Decision {
         if (state != State.THINKING) return Decision.IGNORE

@@ -98,6 +98,8 @@ object AndroidCodingAgents {
             timer = CodingAgentTimer { millis, action ->
                 val scheduled = clock.schedule({ runCatching { action() } }, millis, TimeUnit.MILLISECONDS)
                 return@CodingAgentTimer { scheduled.cancel(false) }
-            })
+            },
+            // Language experts, work split, measured style and the on-device plan before the owner is asked.
+            workshop = at.heinz.deviceai.coding.CodingWorkshop())
     }
 }

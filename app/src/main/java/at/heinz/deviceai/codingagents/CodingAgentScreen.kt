@@ -30,7 +30,12 @@ class CodingAgentScreen(
     private val controllerOf: () -> CodingAgentController = { AndroidCodingAgents.controller(activity) },
     /** A run started and ended, as the controller reports it – for a listener that keeps a record. Nobody has to listen. */
     private val runStartedHook: (runId: String, title: String) -> Unit = { _, _ -> },
-    private val runEndedHook: (runId: String, delivered: Boolean) -> Unit = { _, _ -> }
+    private val runEndedHook: (runId: String, delivered: Boolean) -> Unit = { _, _ -> },
+    /**
+     * Runs the coding workshop's plan job with the app's on-device model and answers exactly once – the Activity owns
+     * that model and its lane. Null: this screen cannot plan, and the order goes out without a plan.
+     */
+    private val planner: ((CodingAgentPlanJob, (CodingAgentPlanEnd) -> Unit) -> Unit)? = null
 ) : CodingAgentHost {
     private val main = Handler(Looper.getMainLooper())
     private val ui by lazy { ContinuumBotDialogStyle(activity) }
@@ -55,6 +60,9 @@ class CodingAgentScreen(
     }
 
     fun controls(spoken: String): Boolean = controller.controls(spoken, assistantName())
+
+    /** The hands-free „Stopp“: ends an order still being prepared (GitHub reads, plan on the device); see the controller. */
+    fun stopPreparing(): Boolean = controller.stopPreparing()
 
     override fun post(action: () -> Unit) { main.post { if (alive()) action() } }
 
@@ -89,6 +97,11 @@ class CodingAgentScreen(
         triggers.turnEnded(timeline(runId), delivered, verified)
     }
     override fun idle(): Boolean = idle.invoke()
+
+    override fun planOnDevice(job: CodingAgentPlanJob, done: (CodingAgentPlanEnd) -> Unit) {
+        val run = planner ?: return done(CodingAgentPlanEnd.NotRun(CodingAgentTexts.PLAN_NO_SCREEN))
+        run(job, done)
+    }
 
     /** A run moved on: only the status and the run list are redrawn, so nothing the owner is typing is lost. */
     override fun changed() {
@@ -149,12 +162,66 @@ class CodingAgentScreen(
         content.addView(ui.label(CodingAgentTexts.INTRO))
         notice?.let { content.addView(ui.label(it, 15f, JarvisDesign.Colors.warn).apply { tag = "coding-agent-notice" }) }
         content.addView(small(agents.statusText()).apply { tag = "coding-agent-status" })
+        if (agents.preparing()) {
+            content.addView(heading("VORBEREITUNG"))
+            content.addView(small(CodingAgentTexts.PREPARING).apply { tag = "coding-agent-preparing" })
+            content.addView(button("Vorbereitung abbrechen", "coding-agent-prepare-stop") { agents.stop(); tell(null) })
+        }
         agents.pendingConfirmation()?.let { question ->
             content.addView(heading("BESTÄTIGUNG"))
             content.addView(ui.label(question).apply { tag = "coding-agent-confirmation" })
+            agents.pendingWorkshopView()?.let { state ->
+                content.addView(button("Werkstatt ansehen", "coding-agent-workshop") { showWorkshop(state) })
+            }
             content.addView(button("Ja, starten", "coding-agent-yes", primary = true) { agents.confirm(); tell(null) })
             content.addView(button("Nicht starten", "coding-agent-no") { agents.decline(); tell(null) })
         }
+    }
+
+    /**
+     * The Werkstatt page (assets/continuum-coding/index.html) with the state of the order that waits for the „Ja“. A
+     * local file in a WebView that loads nothing from the network, opens no window and reaches no file outside the
+     * app's assets; the page sets every text as text.
+     */
+    private fun showWorkshop(state: String) {
+        if (!alive()) return
+        val web = android.webkit.WebView(activity)
+        // As the stage's WebView (ContinuumCommand03OriginalStage): assets only, no network, no window.
+        @Suppress("DEPRECATION")
+        web.settings.apply {
+            javaScriptEnabled = true
+            allowFileAccess = false
+            allowContentAccess = false
+            allowFileAccessFromFileURLs = false
+            allowUniversalAccessFromFileURLs = false
+            javaScriptCanOpenWindowsAutomatically = false
+            setSupportMultipleWindows(false)
+            mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_NEVER_ALLOW
+            blockNetworkLoads = true
+        }
+        web.setBackgroundColor(WORKSHOP_BACKGROUND)
+        // JSON is a JavaScript literal once the two line separators are escaped (valid escapes inside a JSON string).
+        val literal = state.replace("\u2028", "\\u2028").replace("\u2029", "\\u2029")
+        web.webViewClient = object : android.webkit.WebViewClient() {
+            override fun shouldOverrideUrlLoading(view: android.webkit.WebView, request: android.webkit.WebResourceRequest) = true
+            override fun onPageFinished(view: android.webkit.WebView, url: String?) {
+                view.evaluateJavascript("window.ContinuumCoding&&ContinuumCoding.show($literal)", null)
+            }
+        }
+        val height = (activity.resources.displayMetrics.heightPixels * WORKSHOP_HEIGHT_SHARE).toInt()
+        val frame = android.widget.FrameLayout(activity).apply {
+            addView(web, android.widget.FrameLayout.LayoutParams(android.widget.FrameLayout.LayoutParams.MATCH_PARENT, height))
+        }
+        AlertDialog.Builder(activity).setView(frame).setPositiveButton("Schließen", null).create().also { shown ->
+            shown.setOnDismissListener {
+                frame.removeView(web)
+                web.destroy()
+            }
+            shown.show()
+            shown.getButton(AlertDialog.BUTTON_POSITIVE)?.setTextColor(JarvisDesign.Colors.cyan)
+            ui.fitWindow(shown)
+        }
+        web.loadUrl(WORKSHOP_PAGE)
     }
 
     private fun renderForm() {
@@ -277,5 +344,9 @@ class CodingAgentScreen(
         /** After ten minutes a message is shown even though the lane is still busy. */
         const val MAX_WAITS = 400
         const val LIVE_LINES = 5
+        const val WORKSHOP_PAGE = "file:///android_asset/continuum-coding/index.html"
+        const val WORKSHOP_HEIGHT_SHARE = 0.7f
+        /** The page's own background (#030812), so the dialog does not flash white while it loads. */
+        const val WORKSHOP_BACKGROUND = 0xFF030812.toInt()
     }
 }

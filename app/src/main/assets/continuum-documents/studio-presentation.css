@@ -1,0 +1,81 @@
+/*
+ * Continuum document studio - template "Praesentation" (16:9, 13.333 in x 7.5 in, one slide per page).
+ * The title slide is a named page without margins so that its background reaches the paper edge; the other
+ * slides carry the running title and the slide number in margin boxes. No "less than" or "ampersand" characters.
+ */
+@page {
+  size: 338.67mm 190.5mm;
+  margin: 17mm 22mm 17mm 22mm;
+  @bottom-left { content: ""; font-family: "Manrope", sans-serif; font-size: 8.5pt; color: #6b7480; vertical-align: top; padding-top: 5mm; }
+  @bottom-right { content: counter(page) " / " counter(pages); font-family: "Space Grotesk", sans-serif; font-size: 8.5pt; color: #6b7480; vertical-align: top; padding-top: 5mm; white-space: nowrap; }
+}
+@page st-title-slide {
+  margin: 0;
+  @bottom-left { content: none; }
+  @bottom-right { content: none; }
+}
+
+body.st-presentation {
+  --st-accent: #2d7ff0;
+  --st-accent-deep: #123a78;
+  --st-size: 17pt;
+  --st-leading: 1.42;
+  --st-gap: 0.6em;
+  hyphens: manual;
+}
+
+/* Title slide: dark, full bleed. */
+.st-presentation .st-slide-title {
+  page: st-title-slide;
+  height: 190.5mm;
+  padding: 0 26mm 24mm 26mm;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  color: #ffffff;
+  background: #0d1a2e;
+  border-left: 5mm solid var(--st-accent);
+  break-after: page;
+}
+.st-presentation .st-slide-title .st-kicker { color: #8fbdf8; font-size: 11pt; margin-bottom: 7mm; }
+.st-presentation .st-slide-title .st-title { font-size: 46pt; line-height: 1.08; letter-spacing: -0.02em; max-width: 250mm; }
+.st-presentation .st-slide-title .st-subtitle { margin-top: 7mm; font-size: 19pt; line-height: 1.35; color: #c9d6e8; max-width: 230mm; }
+.st-presentation .st-slide-title .st-meta { margin-top: 16mm; font-size: 11.5pt; color: #9fb1c9; }
+.st-presentation .st-slide-title .st-meta span + span::before { color: #3a4c66; }
+
+.st-presentation .st-slide { break-before: page; }
+.st-presentation .st-slide-title { break-before: auto; }
+.st-presentation .st-slide-heading {
+  font-family: var(--st-display-font);
+  font-size: 29pt;
+  line-height: 1.14;
+  font-weight: 700;
+  letter-spacing: -0.015em;
+  margin: 0 0 9mm;
+  padding-top: 5mm;
+  border-top: 2.4pt solid var(--st-accent);
+}
+.st-presentation .st-h2 { font-size: 1.12em; margin: 0.9em 0 0.4em; }
+.st-presentation .st-h3 { font-size: 0.9em; margin: 0.8em 0 0.3em; }
+.st-presentation .st-p { max-width: 235mm; }
+.st-presentation .st-list { padding-left: 1.2em; max-width: 235mm; }
+.st-presentation .st-list li { margin-bottom: 0.5em; }
+.st-presentation .st-quote p { font-size: 1.25em; }
+.st-presentation .st-table table { font-size: 0.74em; }
+.st-presentation .st-figures { gap: 9mm; margin: 0.4em 0 1.7em; }
+.st-presentation .st-figure-value, .st-presentation .st-figures-4 .st-figure-value { font-size: 2.5em; }
+.st-presentation .st-figure-label { font-size: 0.74em; }
+.st-presentation .st-figure-note { font-size: 0.62em; }
+
+/* A slide of words alone: larger type, so that a few lines carry the slide. */
+.st-presentation .st-slide-text .st-slide-body { font-size: 1.24em; }
+.st-presentation .st-slide-text .st-list li { margin-bottom: 0.62em; }
+
+/* Text and one chart or picture side by side. */
+.st-presentation .st-split { display: grid; grid-template-columns: 9fr 11fr; gap: 14mm; align-items: start; }
+.st-presentation .st-split-figure .st-chart, .st-presentation .st-split-figure .st-image { margin: 0; }
+.st-presentation .st-chart { font-size: 13pt; margin: 0.2em 0 0; }
+.st-presentation .st-image img { max-height: 118mm; }
+.st-presentation .st-image figcaption, .st-presentation .st-table figcaption { font-size: 0.62em; }
+.st-presentation .st-sources ol { font-size: 0.62em; }
+.st-presentation .st-sources { margin-top: 0; }

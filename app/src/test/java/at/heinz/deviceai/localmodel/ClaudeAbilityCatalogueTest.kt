@@ -163,13 +163,14 @@ class ClaudeAbilityCatalogueTest {
                 // Gmail lane: a follow-up form ("Was steht da wegen Fristen?") is taken with a mail open in the chat.
                 "mail_connect", "mail_read", "mail_summary", "mail_draft", "mail_send" ->
                     at.heinz.deviceai.gmail.OwnerMailCommands.route(sentence, name, at.heinz.deviceai.gmail.MailContext(list = true, mail = true)) != null
+                "due_watch" -> at.heinz.deviceai.duewatch.DueWishes.parse(sentence, name) != null
                 else -> error("no check for ${ability.key}")
             }
             assertTrue("${ability.key}: „$sentence“ is not taken by its lane", taken)
         }
         assertEquals(setOf("pdf_search", "pdf_open", "page_summary", "news", "export", "open_saved", "mail", "send", "mission",
             "newest_file", "computer", "calendar", "research", "system", "storage", "mail_connect", "mail_read", "mail_summary",
-            "mail_draft", "mail_send"), OwnerLaneCatalogue.abilities.map { it.key }.toSet())
+            "mail_draft", "mail_send", "due_watch"), OwnerLaneCatalogue.abilities.map { it.key }.toSet())
     }
 
     /**

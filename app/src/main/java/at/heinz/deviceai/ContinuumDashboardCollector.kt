@@ -58,6 +58,12 @@ class ContinuumDashboardCollector(private val context: Context, private val diag
     private val memoryStats = at.heinz.deviceai.ui.ThrottledRead(15_000L) {
         at.heinz.deviceai.learning.ContinuumMemoryStatsReader(files).read()
     }
+    // Heat/W4: storage() walks every file of the app (depth 6, models and memory included) – the most expensive part of
+    // a collect, which the stage asked for every five seconds. Storage changes slowly: at most once a minute. A failed
+    // read stays reported (guard) and is tried again a minute later.
+    private val storageStats = at.heinz.deviceai.ui.ThrottledRead(60_000L) {
+        storage() ?: error("Speicherbelegung nicht lesbar")
+    }
     private val history = ContinuumMetricHistory(File(files, "diagnostics/quality-history-v1.tsv"))
     private var lastCpuMs = -1L
     private var lastWallMs = -1L
@@ -110,7 +116,7 @@ class ContinuumDashboardCollector(private val context: Context, private val diag
                 ContinuumDashboardState.ago(now - ((t["updatedAt"] as? Number)?.toLong() ?: now)))
         }
 
-        val storage = storage()
+        val storage = storageStats.get(SystemClock.elapsedRealtime())
         val sources = guard("Quellen", "SOURCES_READ", "Wissensarchiv nicht lesbar",
             "Wissensarchiv im Lernzentrum prüfen; bei Fehler Diagnose exportieren.") {
             val elapsed = SystemClock.elapsedRealtime()

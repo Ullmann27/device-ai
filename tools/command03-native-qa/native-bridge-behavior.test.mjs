@@ -2075,24 +2075,87 @@ test('the frame counter of the heat measurement counts what the governor hands o
     // The on-device model computes: 5 frames a second. An interval above 150 ms is kept with its exact maximum.
     f.state({quality: 'FULL', presence: 'THINKING', busy: true});
     assert.equal(f.document.body.dataset.frameLimit, '5');
-    for (let frame = 0; frame < 125; frame++) await f.paint();
+    // One display frame each: the animation frames, then the timers due by then. Below about 29 frames a second the
+    // governor sleeps on a timer until shortly before the next frame is due (heat W2).
+    for (let frame = 0; frame < 125; frame++) {await f.paint();await f.timers(0);}
     const resting = native.frameProbe('stop');
     assert.equal(resting.delivered, drawn - earlier);
     const slow = resting.delivered - calm.delivered;
     assert.ok(slow >= 9 && slow <= 10, String(slow));
-    assert.deepEqual([resting.ticks, resting.limit, resting.observedMs], [250, 5, 4000]);
+    assert.deepEqual([resting.limit, resting.observedMs], [5, 4000]);
+    // Woken about once per delivered frame instead of on each of the 125 display frames.
+    const slowTicks = resting.ticks - calm.ticks;
+    assert.ok(slowTicks >= slow && slowTicks <= slow + 2, String(slowTicks));
     assert.equal(JSON.stringify(resting.limitChanges), '[[2000,5]]', 'A change of the limit during the run is kept with its time');
     assert.deepEqual([resting.histogram.overflow, resting.histogram.maxMs], [slow, 208]);
     assert.equal(JSON.stringify(resting.histogram.counts), JSON.stringify(calm.histogram.counts));
     assert.equal(resting.perSecond.reduce((sum, value) => sum + value, 0), resting.delivered);
     assert.equal(native.frameProbe('read'), null, 'Stopped: the counter is gone');
     const afterStop = drawn;
-    for (let frame = 0; frame < 26; frame++) await f.paint();
+    for (let frame = 0; frame < 26; frame++) {await f.paint();await f.timers(0);}
     assert.ok(drawn > afterStop, 'Counting never changes what is drawn');
     assert.equal(native.frameProbe('start'), true);
     assert.equal(native.frameProbe('read').delivered, 0, 'A new start begins at zero');
     assert.equal(native.frameProbe('stop').delivered, 0);
     assert.equal(f.navigations.length, 0, 'The counter answers the caller; it sends nothing to Android by itself');
+  } finally {f.close();}
+});
+
+test('Android\'s rest level only lowers the frame limit, stills the loops in "still" and a touch wakes the stage at once', async () => {
+  const f = await fixture();
+  try {
+    const body = f.document.body, raf = f.window.requestAnimationFrame;
+    const limit = () => body.dataset.frameLimit;
+    const still = () => body.classList.contains('native-rest-still');
+    f.state({quality: 'FULL', presence: 'IDLE'});
+    assert.deepEqual([limit(), body.dataset.nativeRest, still()], ['30', undefined, false], 'Without a record nothing changes');
+    f.state({quality: 'FULL', presence: 'IDLE', rest: {level: 'calm', frameCap: 12, pauseLoops: false, quietSeconds: 20}});
+    assert.deepEqual([limit(), body.dataset.nativeRest, still()], ['12', 'calm', false]);
+    f.state({quality: 'FULL', presence: 'IDLE', rest: {level: 'still', frameCap: 2, pauseLoops: true, quietSeconds: 120}});
+    assert.deepEqual([limit(), body.dataset.nativeRest, still()], ['2', 'still', true]);
+    // The cap is an upper bound only: it never raises what the tier or the device's own work allows.
+    f.state({quality: 'REDUCED', presence: 'IDLE', rest: {level: 'awake', frameCap: 30, pauseLoops: false, quietSeconds: 0}});
+    assert.deepEqual([limit(), body.dataset.nativeRest, still()], ['10', 'awake', false]);
+    f.state({quality: 'FULL', presence: 'THINKING', busy: true, rest: {level: 'calm', frameCap: 12, pauseLoops: false}});
+    assert.equal(limit(), '5');
+    // A record that cannot be read is no record: the stage stays as it would be without one, never stiller.
+    for (const rest of [null, [], 'still', {level: 'sleep', frameCap: 2, pauseLoops: true}, {level: 'still', frameCap: 0, pauseLoops: true},
+      {level: 'still', frameCap: 31, pauseLoops: true}, {level: 'still', frameCap: '2', pauseLoops: true},
+      {level: 'still', frameCap: 2.5, pauseLoops: true}, {level: 'toString', frameCap: 2, pauseLoops: true}]) {
+      f.state({quality: 'FULL', presence: 'IDLE', rest: {level: 'still', frameCap: 2, pauseLoops: true}});
+      f.state({quality: 'FULL', presence: 'IDLE', rest});
+      assert.deepEqual([limit(), body.dataset.nativeRest, still()], ['30', undefined, false], JSON.stringify(rest));
+    }
+    // Asleep in "still": a frame every half second; the governor sleeps on a timer meanwhile.
+    let drawn = 0;
+    const loop = () => {drawn++;raf(loop);};
+    raf(loop);
+    f.state({quality: 'FULL', presence: 'IDLE', rest: {level: 'still', frameCap: 2, pauseLoops: true}});
+    for (let frame = 0; frame < 64; frame++) {await f.paint();await f.timers(0);}
+    const asleep = drawn;
+    assert.ok(asleep >= 2 && asleep <= 3, String(asleep));
+    await f.paint();
+    // Android wakes the stage: the very next display frame draws, without waiting out the planned sleep.
+    f.state({quality: 'FULL', presence: 'IDLE', rest: {level: 'awake', frameCap: 30, pauseLoops: false}});
+    await f.paint();
+    assert.equal(drawn, asleep + 1, 'The sleep ends with the higher limit');
+    // A touch on the resting page wakes it at once, before Android's snapshot arrives.
+    f.state({quality: 'FULL', presence: 'IDLE', rest: {level: 'still', frameCap: 2, pauseLoops: true}});
+    for (let frame = 0; frame < 40; frame++) {await f.paint();await f.timers(0);}
+    await f.paint();
+    const touched = drawn;
+    f.document.querySelector('#command-input').dispatchEvent(new f.window.Event('pointerdown', {bubbles: true}));
+    assert.deepEqual([limit(), body.dataset.nativeRest, still()], ['30', 'awake', false]);
+    await f.paint();
+    assert.equal(drawn, touched + 1, 'The touched stage draws on the next display frame');
+    f.state({quality: 'FULL', presence: 'IDLE', rest: {level: 'calm', frameCap: 12, pauseLoops: false}});
+    f.document.querySelector('#command-input').dispatchEvent(new f.window.Event('keydown', {bubbles: true}));
+    assert.deepEqual([limit(), body.dataset.nativeRest], ['30', 'awake'], 'A key wakes it too');
+    // Waking never raises above what Android allows without rest.
+    f.state({quality: 'FULL', presence: 'THINKING', busy: true, rest: {level: 'calm', frameCap: 12, pauseLoops: false}});
+    f.document.querySelector('#command-input').dispatchEvent(new f.window.Event('pointerdown', {bubbles: true}));
+    assert.equal(limit(), '5');
+    assert.equal(f.navigations.length, 0, 'Resting and waking send nothing to Android');
   } finally {f.close();}
 });
 

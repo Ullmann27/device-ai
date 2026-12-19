@@ -22,7 +22,9 @@ class HttpCodingAgentGitHub(
     private val connectTimeoutMillis: Int = 15_000,
     private val readTimeoutMillis: Int = 20_000
 ) : CodingAgentGitHub {
-    private class Response(val status: Int, val body: String, val rateLimited: Boolean)
+    private class Response(val status: Int, val bytes: ByteArray, val cut: Boolean, val rateLimited: Boolean) {
+        val body: String get() = String(bytes, Charsets.UTF_8)
+    }
 
     override fun repository(repository: String, token: OwnerSecret): CodingAgentGitHub.Repository {
         val json = objectOf(expect(get("/repos/${path(repository)}", token)))
@@ -53,6 +55,36 @@ class HttpCodingAgentGitHub(
         return CodingAgentGitHub.Comparison(json.optInt("ahead_by"), json.optJSONArray("files")?.length() ?: 0)
     }
 
+    /**
+     * „Get a tree“ with `recursive=1` for the commit: only files (`blob`), in GitHub's order. GitHub itself cuts very
+     * large trees and says so (`truncated`); a list longer than [MAX_TREE_BYTES] is not read at all (null).
+     */
+    override fun tree(repository: String, sha: String, token: OwnerSecret): CodingAgentRepositoryFiles? {
+        val response = get("/repos/${path(repository)}/git/trees/${path(sha)}?recursive=1", token, maxBytes = MAX_TREE_BYTES)
+        if (response.cut) return null
+        val json = objectOf(expect(response))
+        val entries = json.optJSONArray("tree") ?: throw CodingAgentException(CodingAgentFailure.GITHUB_UNEXPECTED)
+        val paths = ArrayList<String>(entries.length())
+        for (index in 0 until entries.length()) {
+            val entry = entries.optJSONObject(index) ?: continue
+            if (entry.optString("type") == "blob") entry.optString("path").takeIf { it.isNotEmpty() }?.let(paths::add)
+        }
+        return CodingAgentRepositoryFiles(paths, complete = !json.optBoolean("truncated", false))
+    }
+
+    /** „Get repository content“ as raw text (`application/vnd.github.raw+json`), read only up to [maxBytes]. */
+    override fun fileHead(repository: String, sha: String, path: String, token: OwnerSecret, maxBytes: Int): String? {
+        require(maxBytes in 1..MAX_BODY_BYTES)
+        val response = get("/repos/${path(repository)}/contents/${path(path)}?ref=${path(sha)}", token,
+            accept = "application/vnd.github.raw+json", maxBytes = maxBytes)
+        if (response.status == 404) return null
+        expect(response)
+        val bytes = response.bytes
+        // A file longer than the limit ends after its last whole line, so no character and no line is cut in half.
+        val end = if (response.cut) bytes.lastIndexOf('\n'.code.toByte()).let { if (it < 0) 0 else it + 1 } else bytes.size
+        return String(bytes, 0, end, Charsets.UTF_8)
+    }
+
     private fun path(value: String): String = value.split('/').joinToString("/") { URLEncoder.encode(it, "UTF-8").replace("+", "%20") }
 
     private fun objectOf(body: String): JSONObject =
@@ -71,7 +103,8 @@ class HttpCodingAgentGitHub(
         })
     }
 
-    private fun get(pathAndQuery: String, token: OwnerSecret): Response {
+    private fun get(pathAndQuery: String, token: OwnerSecret, accept: String = "application/vnd.github+json",
+                    maxBytes: Int = MAX_BODY_BYTES): Response {
         val connection = try {
             URL(baseUrl + pathAndQuery).openConnection() as HttpURLConnection
         } catch (failure: Exception) {
@@ -84,22 +117,25 @@ class HttpCodingAgentGitHub(
             connection.readTimeout = readTimeoutMillis
             connection.useCaches = false
             connection.setRequestProperty("Authorization", "Bearer " + token.reveal())
-            connection.setRequestProperty("Accept", "application/vnd.github+json")
+            connection.setRequestProperty("Accept", accept)
             connection.setRequestProperty("X-GitHub-Api-Version", "2022-11-28")
             connection.setRequestProperty("User-Agent", "continuum-lokal-coding-agents")
             val status = connection.responseCode
             val stream = if (status in 200..299) connection.inputStream else connection.errorStream
-            val body = stream?.use { input ->
+            var cut = false
+            val bytes = stream?.use { input ->
                 val buffer = ByteArrayOutputStream()
                 val chunk = ByteArray(8_192)
-                while (buffer.size() < MAX_BODY_BYTES) {
-                    val count = input.read(chunk)
+                while (true) {
+                    val count = input.read(chunk, 0, minOf(chunk.size, maxBytes + 1 - buffer.size()))
                     if (count < 0) break
                     buffer.write(chunk, 0, count)
+                    // One byte beyond the limit shows that more would follow; it is not kept.
+                    if (buffer.size() > maxBytes) { cut = true; break }
                 }
-                buffer.toString("UTF-8")
-            }.orEmpty()
-            return Response(status, body, connection.getHeaderField("x-ratelimit-remaining") == "0" ||
+                buffer.toByteArray().let { if (cut) it.copyOf(maxBytes) else it }
+            } ?: ByteArray(0)
+            return Response(status, bytes, cut, connection.getHeaderField("x-ratelimit-remaining") == "0" ||
                 connection.getHeaderField("retry-after") != null)
         } catch (failure: IOException) {
             throw CodingAgentException(CodingAgentFailure.GITHUB_OFFLINE, failure)
@@ -112,5 +148,7 @@ class HttpCodingAgentGitHub(
 
     private companion object {
         const val MAX_BODY_BYTES = 2_000_000
+        /** GitHub's own limit for one tree answer is 7 MB; a longer list is not read. */
+        const val MAX_TREE_BYTES = 8_000_000
     }
 }

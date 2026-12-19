@@ -10,7 +10,7 @@
   const frameGovernor = (() => {
     const request = typeof window.requestAnimationFrame==='function' ? window.requestAnimationFrame.bind(window) : null;
     if(request===null) return {set() {}, limit:() => null, probe:() => null};
-    let limit = 30, waiting = new Map(), serial = 0, armed = false, last = -Infinity;
+    let limit = 30, waiting = new Map(), serial = 0, armed = false, last = -Infinity, sleeping = 0;
     // Frame counter of the owner's „Wärme- und Zeitmessung“. Off (null) unless Android starts it; it only counts
     // what this governor really hands on and never changes what is drawn. Intervals between delivered frames are
     // kept in 0.5 ms classes up to 150 ms (same layout as the Android report), the rest with its exact maximum.
@@ -53,7 +53,9 @@
       }
     };
     const pump = time => {
-      armed = false;
+      // Held while the callbacks run: one asking for its next frame waits for the decision at the end of this pump,
+      // so that it cannot wake the page on the very next display frame behind the governor's back.
+      armed = true;
       // Without a real frame time (no browser clock) nothing is held back.
       const timed = typeof time==='number' && Number.isFinite(time);
       if(probe!==null && timed) probe.ticks++;
@@ -67,7 +69,16 @@
           catch(error) {if(typeof window.reportError==='function')window.reportError(error);else setTimeout(() => {throw error;});}
         }
       }
-      if(waiting.size && !armed) {armed = true;request(pump);}
+      // Heat (W2): below about 29 frames a second the governor sleeps until shortly before the next frame is due
+      // instead of waking the page on every display frame only to find it is not time yet. A timer is coarser than
+      // the display frame, so it wakes 17 ms early and the display frame decides. A higher limit ends the sleep (set).
+      armed = false;
+      if(waiting.size) {
+        armed = true;
+        const wait = timed && limit!==null ? 1000/limit-2-(time-last) : 0;
+        if(wait>34) sleeping = setTimeout(() => {sleeping = 0;request(pump);}, wait-17);
+        else request(pump);
+      }
     };
     window.requestAnimationFrame = callback => {
       const id = ++serial;
@@ -79,13 +90,17 @@
     return {set(value) {
       if(probe!==null && value!==limit && probe.limitChanges.length<64)
         probe.limitChanges.push([Math.round(probeNow()-probe.startedAt), value]);
+      // Waking from rest must not wait out a sleep that was planned for the lower limit.
+      if(sleeping && value!==null && (limit===null || value>limit)) {clearTimeout(sleeping);sleeping = 0;request(pump);}
       limit = value;
     }, limit:() => limit,
       probe:command => Object.prototype.hasOwnProperty.call(probeCommands, command) ? probeCommands[command]() : null};
   })();
   const routes = new Set(['home','chat','chats','new-chat','files','research',
     'agents','memory','device','settings','settings-voice','settings-model',
-    'settings-internet','settings-appearance','voice-input','voice-input-long-press','stop','storage-clean']);
+    'settings-internet','settings-appearance','voice-input','voice-input-long-press','stop','storage-clean',
+    // Holo-Deck: the owner's choice to enter or leave it; Android keeps it for the next start.
+    'holo-on','holo-off']);
   const actions = Object.freeze({home:'home',settings:'settings',agents:'agents',
     'settings-voice':'settings-voice','settings-model':'settings-model',
     'settings-internet':'settings-internet','settings-appearance':'settings-appearance',
@@ -491,10 +506,38 @@
     }
     const busy=key===null ? state.busy===true && state.speaking!==true && state.listening!==true : own(computing,key);
     const tier=quality===null?'FULL':quality;
-    const frames=local?localComputeFrames[tier]:frameLimits[tier][busy?1:0];
+    // Heat (W1): Android's rest level only lowers the limit – the smaller value holds. Without a readable record
+    // everything stays as it was; in "still" the endless loops stand (native-layer.css, native-rest-still).
+    const rest=restOf(state.rest);
+    unrestedFrames=local?localComputeFrames[tier]:frameLimits[tier][busy?1:0];
+    const frames=rest===null?unrestedFrames:Math.min(unrestedFrames,rest.frameCap);
+    document.body.classList.toggle('native-rest-still',rest!==null&&rest.pauseLoops);
+    if(rest===null)delete document.body.dataset.nativeRest;
+    else if(document.body.dataset.nativeRest!==rest.level)document.body.dataset.nativeRest=rest.level;
     if(frameGovernor.limit()!==null && frameGovernor.limit()!==frames)frameGovernor.set(frames);
     if(frameGovernor.limit()!==null && document.body.dataset.frameLimit!==String(frames))
       document.body.dataset.frameLimit=String(frames);
+  }
+  const restLevels = Object.freeze({awake:true,calm:true,still:true});
+  let unrestedFrames = null;
+  /** Android's rest record ({level, frameCap, pauseLoops}), or null when it is missing or not readable. */
+  function restOf(value) {
+    if(value===null || typeof value!=='object' || !own(restLevels,value.level))return null;
+    if(!Number.isSafeInteger(value.frameCap) || value.frameCap<1 || value.frameCap>30)return null;
+    return {level:value.level, frameCap:value.frameCap, pauseLoops:value.pauseLoops===true};
+  }
+  /**
+   * The owner touches or types on the resting stage: it wakes at once, without waiting for Android's snapshot
+   * (Android hears the same touch and confirms "awake" with its next one).
+   */
+  function wakeFromRest() {
+    const rest=document.body.dataset.nativeRest;
+    if(rest!=='calm' && rest!=='still')return;
+    document.body.dataset.nativeRest='awake';
+    document.body.classList.remove('native-rest-still');
+    if(unrestedFrames!==null && frameGovernor.limit()!==null && frameGovernor.limit()<unrestedFrames) {
+      frameGovernor.set(unrestedFrames);document.body.dataset.frameLimit=String(unrestedFrames);
+    }
   }
   function validScope(data) {
     return data && typeof data.sessionId==='string' && typeof data.pageId==='string' &&
@@ -1146,7 +1189,9 @@
     screen.hidden=!fresh;
     if(computerOpen()) {
       workspace.classList.remove('native-document-active','native-work-active');
-      if(fresh && displayedFrame.image.parentElement!==screen)screen.prepend(displayedFrame.image);
+      // While the room covers the page the picture lies in its computer window; the same visibility rules apply there.
+      const place=window.ContinuumHolo?.computerHost?.() || screen;
+      if(fresh && displayedFrame.image.parentElement!==place)place.prepend(displayedFrame.image);
     }
     renderMarker(screen,fresh?displayedFrame:null,work);
     renderActionLog(panel.querySelector('.native-computer-work'),work);
@@ -1232,6 +1277,14 @@
   function coverComputer() {
     computerVisible=false;clearComputerFrames();renderComputer();renderFiles();
   }
+  /** The room (holo-deck.js) opened, closed or changed its large screen: the shown picture goes where it is seen. */
+  function placeComputerImage() {
+    if(!displayedFrame || !computerOpen())return;
+    const place=window.ContinuumHolo?.computerHost?.() || $('#native-computer-panel .native-computer-screen');
+    if(place && displayedFrame.image.parentElement!==place)place.prepend(displayedFrame.image);
+    scheduleVisibilityCheck();
+  }
+  const inHolo=frame=>typeof frame?.image.closest==='function' && !!frame.image.closest('#holo-deck');
   function currentDecodedFrame(frame) {
     return frame===displayedFrame && currentComputer?.active===true &&
       frame.data.sessionId===session && frame.data.generation===computerGate.generation &&
@@ -1275,15 +1328,20 @@
         }));
       }));
     };
+    // In the room's computer window the picture does not take part in the workspace flight; it waits only for that
+    // window's own short entrance, then is checked like any other picture.
+    const entrance=inHolo(frame)?window.ContinuumHolo?.settling?.():null;
+    if(entrance) {entrance.then(()=>{frame.paintQueued=false;queueFrameAcknowledgement(frame);});return;}
     const motion=window.ContinuumWorkspaceMotion;
-    if(motion?.isAnimating())motion.whenSettled().then(afterMotion);
+    if(!inHolo(frame) && motion?.isAnimating())motion.whenSettled().then(afterMotion);
     else afterMotion();
   }
   function checkComputerVisibility() {
     visibilityCheck=0;
     if(!displayedFrame)return;
     if(!visibleFrame(displayedFrame)) {
-      if(displayedFrame.acknowledged || !window.ContinuumWorkspaceMotion?.isAnimating())invalidateFrame(displayedFrame);
+      const moving=inHolo(displayedFrame)?!!window.ContinuumHolo?.settling?.():window.ContinuumWorkspaceMotion?.isAnimating();
+      if(displayedFrame.acknowledged || !moving)invalidateFrame(displayedFrame);
     } else queueFrameAcknowledgement(displayedFrame);
   }
   function scheduleVisibilityCheck() {
@@ -1373,7 +1431,7 @@
       if(currentComputer)currentComputer.shown=true;
       image.onload=null;image.onerror=null;renderComputer();queueFrameAcknowledgement(frame);
       // Once per appearing image; a continuous stream does not hold the avatar's eyes.
-      if(appeared)lookAt($('#native-computer-panel'));
+      if(appeared)lookAt(window.ContinuumHolo?.computerHost?.() || $('#native-computer-panel'));
     };
     image.onerror=()=>failed('Das Gerätebild konnte nicht dargestellt werden.');
     if(typeof image.decode!=='function')image.onload=decoded;
@@ -1385,6 +1443,7 @@
     if(retire)speechGate.ended=true;
     window.ContinuumAvatar?.clearSpeech();
     sceneAudio(null);speechLight(null);finishReturn();
+    window.ContinuumHolo?.voice(null);
     const avatar=$('.avatar-crop');
     if(avatar) {avatar.dataset.speechActive='false';delete avatar.dataset.speechSource;}
   }
@@ -1406,6 +1465,7 @@
     window.ContinuumAvatar?.setSpeechFrame({viseme:data.viseme,weight:data.weight,jawOpen:data.jawOpen,durationMs:data.durationMs});
     // The same measured mouth opening drives the orb; null afterwards means no signal.
     sceneAudio(Math.max(0,Math.min(1,data.jawOpen)));speechLight(Math.max(0,Math.min(1,data.jawOpen)));
+    window.ContinuumHolo?.voice(data.jawOpen);
     const avatar=$('.avatar-crop');
     if(avatar) {avatar.dataset.speechActive='true';avatar.dataset.speechSource=data.source||'UNKNOWN';}
     speechExpiry=setTimeout(()=>{if(currentSpeech===data)clearNativeSpeech();},data.durationMs);
@@ -2680,6 +2740,80 @@
     if(filesOpen() && !workspace.querySelector('#native-files-panel'))renderFiles();
     nativeLabels();
   }).observe(workspace,{childList:true});
+  /**
+   * Holo-Deck (holo-deck.js / holo-deck.css): the room as a full-screen stage with four displays, a board and a
+   * caption. It is a separate pair of local files because index.android.html may only name the two adapter files;
+   * this bridge loads them and stays the only one that talks to Android. The deck gets Android's optional packet
+   * unchanged (it validates every field itself) and, for its resting state, readings this bridge already validated.
+   */
+  function holoSurroundings(state) {
+    const scene=sceneOf(state), presence=presenceOf(state), core=[];
+    if(currentTactical) {
+      core.push(['Gehirn',currentTactical.brain==='CLAUDE'?'Claude':'Lokal']);
+      if(currentTactical.internet)core.push(['Netz',internetModes[currentTactical.internet]]);
+      if(currentTactical.thermal!==null)core.push(['Wärme',thermalNames[currentTactical.thermal]]);
+      const effects=document.body.dataset.nativeEffects;
+      if(own(effectNames,effects))core.push(['Effekte',effectNames[effects]]);
+    }
+    const states={ACTIVE:'ACTIVE',WAITING:'WAITING',DONE:'DONE',FAILED:'FAILED'};
+    const steps=currentOrders?.active?currentOrders.items.slice(0,6).map(item=>
+      ({label:item.label,state:own(states,item.state)?states[item.state]:'WAITING'})):[];
+    const newest=[...sourceSets.values()].at(-1);
+    return {scene:scene==='speaking'||scene==='listening'||scene==='working'?scene:'idle',
+      statusLabel:presence?.status ?? null,busy:state.busy===true,
+      cpu:Number.isFinite(state.cpu)?state.cpu:null,ram:Number.isFinite(state.ram)?state.ram:null,
+      battery:currentTactical?.battery ?? null,core,steps,orderTitle:currentOrders?.active?currentOrders.title:'',
+      sources:newest?newest.items.slice(0,5).map(item=>{
+        let host='';
+        try {host=new URL(item.url).hostname.replace(/^www\./,'');} catch(_) {host='';}
+        return {label:item.title||host||'Quelle',host,id:item.id};
+      }):[],
+      // Welt-Blick: the places it looked up, only those of this conversation (holo-deck.js puts them on a globe).
+      worldPins:state.worldPins?.session===state.sessionId?state.worldPins:null};
+  }
+  function renderHolo(state) {
+    window.ContinuumHolo?.apply(state.holo ?? null,holoSurroundings(state));
+  }
+  // ───────── Avatar · head or whole figure (record "figure" of Android's figure lane) ─────────
+  // {mode:'head'|'body', reason, clip:{file,name,loop,seconds,bytes,sha256}|null, …} (AvatarPresentationDirector).
+  // The head gives way only while the stage's figure drawer (window.ContinuumFigure, not built yet) takes the record:
+  // show(record) answers true while it draws the whole figure, hide() ends it. Without the drawer the head stays,
+  // whatever the record says. The drawer plays a clip as its own `loop` says – a pointing occasion may carry the
+  // looping explain clip in its place, so the occasion never decides how a clip plays.
+  // Only in the open deck (cross-check 18.12.2026): the head gives way only there (holo-deck.css), so a body record
+  // that is still in the snapshot when the deck closes – or the owner closed it on the page – never puts a drawn
+  // figure beside the head; renderHolo has set the deck for this state already.
+  const figureModes = Object.freeze({head:true,body:true});
+  let figureShown = 'head';
+  function renderFigure(state) {
+    const record = state.figure, drawer = window.ContinuumFigure;
+    const valid = !!record && typeof record==='object' && own(figureModes,record.mode);
+    let body = false;
+    if(valid && record.mode==='body' && document.body.classList.contains('holo-on') && typeof drawer?.show==='function') {
+      try {body = drawer.show(record)===true;}
+      catch(_) {body = false;}
+    }
+    if(!body && figureShown==='body' && typeof drawer?.hide==='function') {
+      try {drawer.hide();}
+      catch(_) {/* the head is back either way */}
+    }
+    figureShown = body ? 'body' : 'head';
+    if(document.body.dataset.figure!==figureShown)document.body.dataset.figure = figureShown;
+  }
+  if(typeof document.createElement==='function' && document.head && !document.querySelector('script[data-holo-deck]')) {
+    const sheet=document.createElement('link');sheet.rel='stylesheet';sheet.href='holo-deck.css';
+    // The hologram drawer (holo-scene.js) belongs to the deck: it draws the scenes an answer describes for itself.
+    const sceneSheet=document.createElement('link');sceneSheet.rel='stylesheet';sceneSheet.href='holo-scene.css';
+    const sceneCode=document.createElement('script');sceneCode.src='holo-scene.js';sceneCode.async=false;
+    const code=document.createElement('script');code.src='holo-deck.js';code.dataset.holoDeck='true';code.async=false;
+    code.addEventListener('load',()=>{
+      // The cinema screen's place is reported with the page's own scope; Android ignores it for any other view.
+      window.ContinuumHolo?.mount({send:(kind,value)=>send(kind,value),
+        screen:value=>{if(validScope(scope()))send('holo-screen',value);},placeComputer:placeComputerImage});
+      if(snapshot)renderHolo(snapshot);
+    });
+    document.head.append(sheet,sceneSheet,sceneCode,code);
+  }
   function receive(state) {
     if(!validScope(state))return;
     // The first native snapshot binds this document. A real WebView reload has
@@ -2709,7 +2843,7 @@
       replyLine=null;arrivedLine=null;arrivedSources=null;draftGlanced=false;lastConsent=false;stepStatesShown.clear();
       workToken++;workTurn=false;workReplied=false;workAwaitingReply=false;workSources=false;
       workSurface=null;workReturned=true;setWorkPhase('idle');
-      clearTactical();sceneDismissed=null;sceneGlanced='';
+      clearTactical();sceneDismissed=null;sceneGlanced='';window.ContinuumHolo?.reset();
       if(!initial) {
         dirtyDraft=false;
         const field=$('#command-input');if(field) {field.value='';fitComposer();}
@@ -2756,6 +2890,8 @@
     renderPresence(state);renderEnergy(state);advanceWork(freshFiles);
     renderTactical(state);
     renderScene(state);
+    renderHolo(state);
+    renderFigure(state);
     if(landed) {
       // Shown where it happened for a short while; the list below the monitor keeps it.
       marker={sequence:landed.sequence};
@@ -2919,6 +3055,8 @@
   window.ContinuumNative=Object.freeze({receive,transcript,message,draft,
     section:data=>{if(currentScope(data))section(data.name,data.focusComposer===true);},document:documentOpened,
     clearDocument:data=>{if(currentScope(data))clearDocument();},commandResult,computer,speech,sources,
+    // Holo-Deck: a light cue while an answer is spoken (which display, which sentence); same scope rule as all else.
+    holo:data=>{if(currentScope(data))window.ContinuumHolo?.live(data);},
     // Measurement only: 'start' | 'read' | 'stop' of the frame counter above; anything else answers null.
     frameProbe:command=>frameGovernor.probe(command)});
   document.addEventListener('click',e=>{
@@ -3027,6 +3165,8 @@
   input?.addEventListener('input',()=>{dirtyDraft=true;fitComposer();syncDraft();ownerTyping();});
   input?.addEventListener('blur',()=>{typing=false;});
   for(const event of ['select','keyup','click','blur','change'])input?.addEventListener(event,syncDraft);
+  document.addEventListener('pointerdown',wakeFromRest,{capture:true,passive:true});
+  document.addEventListener('keydown',wakeFromRest,{capture:true,passive:true});
   window.addEventListener('load',stopDemoTelemetry,{once:true});
   window.addEventListener('load',mountSettingsControls,{once:true});
   window.addEventListener('resize',fitComposer);

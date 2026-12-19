@@ -269,12 +269,14 @@ try {
   now=await live();
   assert.deepEqual([now.orb,now.scene.state,now.avatar,now.text,now.scene.intensity,now.scene.quality,now.quality],
     ['learning','working','working','LERNT',.78,.8,'balanced']);
-  assert.deepEqual([now.drift,now.cross,now.shown],['native-holo-drift','none',8]);
+  // Heat contract (waerme A7): the drifting holo light is an endless loop and runs in "full" only.
+  assert.deepEqual([now.drift,now.cross,now.shown],['none','none',8],'Balanced keeps the field, without the drifting light');
   await receive({busy:true,presence:'WAITING_FOR_APPROVAL',activity:{...activity,revision:2,active:false}});
   now=await live();
   assert.deepEqual([now.orb,now.scene.state,now.avatar,now.text,now.presence,now.pill,now.pulse,now.quality,now.scene.quality],
     ['idle','idle','idle','WARTET AUF FREIGABE','waiting-for-approval','rgb(255, 200, 128)','none',undefined,1]);
-  assert.deepEqual([now.drift,now.cross,now.shown],['native-holo-drift','native-holo-cross',8]);
+  // Busy without a cloud brain is the resting tier ("rest"): the holo field stands, its loops run in "full" only (A7).
+  assert.deepEqual([now.drift,now.cross,now.shown],['none','none',8],'The resting tier keeps the field without its loops');
   await receive({speaking:true});
   const speech={...scope,generation:1,sequence:1,active:true,utteranceId:'layout-utterance',viseme:'AA',
     weight:.7,jawOpen:.45,durationMs:400,source:'PCM_ENVELOPE'};
@@ -1008,8 +1010,10 @@ try {
         animation.constructor.name==='CSSTransition' && animation.playState==='running'),null,{timeout:20000});
       return room;
     };
+    // Heat contract (waerme A7): in the resting stage the side lights of the workspace (workspace-side-signal) and the
+    // travelling line (transfer) stand still; the slow pulses that show the thinking stay.
     const literal=['native-corona-breathe@native-orb-light','native-status-breathe@native-instrument-art',
-      'status-pulse@status-dot','transfer@I','workspace-side-signal@SPAN'];
+      'status-pulse@status-dot'];
     report.code70.rest={};
     for(const [width,height] of [[834,1112],[412,915]]) {
       // Every tier on the unfolded display; the phone in the tier a cool device starts in.

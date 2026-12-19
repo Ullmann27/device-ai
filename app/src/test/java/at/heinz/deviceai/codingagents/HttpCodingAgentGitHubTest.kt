@@ -12,7 +12,8 @@ import java.util.concurrent.CopyOnWriteArrayList
 
 /**
  * The app's own read-only questions to GitHub against a local stand-in for api.github.com (REST shapes of the
- * endpoints „Get a repository“, „Get a reference“, „List pull requests“ and „Compare two commits“). No request
+ * endpoints „Get a repository“, „Get a reference“, „List pull requests“, „Compare two commits“ and, for the coding
+ * workshop, „Get a tree“ and „Get repository content“). No request
  * leaves 127.0.0.1; what the real GitHub answers for the owner's token is NOT_RUN.
  */
 class HttpCodingAgentGitHubTest {
@@ -96,6 +97,47 @@ class HttpCodingAgentGitHubTest {
         assertEquals(9, seen.size)
         val closedPort = java.net.ServerSocket(0).use { it.localPort }
         assertEquals(CodingAgentFailure.GITHUB_OFFLINE, code { HttpCodingAgentGitHub("http://127.0.0.1:$closedPort", 1_000, 1_000).repository("a/b", token) })
+    }
+
+    @Test fun theWorkshopReadsOnlyTheFileListAndFileBeginningsOfOneCommit() {
+        val sha = "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678"
+        val parser = "app/src/main/java/com/example/Parser.kt"
+        // „Get a tree“ with recursive=1: only files count, folders and submodules do not.
+        replies["/repos/Ullmann27/device-ai/git/trees/$sha"] = Reply(200, """{"sha":"$sha","truncated":false,"tree":[
+            {"path":"app","type":"tree"},{"path":"$parser","type":"blob","size":120},
+            {"path":"docs/Read me.md","type":"blob","size":9},{"path":"vendor/lib","type":"commit"}]}""")
+        val files = github.tree("Ullmann27/device-ai", sha, token)!!
+        assertEquals(listOf(parser, "docs/Read me.md"), files.paths)
+        assertTrue(files.complete)
+        assertEquals("GET /repos/Ullmann27/device-ai/git/trees/$sha?recursive=1", seen.last().first)
+        assertEquals("application/vnd.github+json", seen.last().second["accept"])
+        // GitHub cut a very large tree and says so: the list is marked as incomplete.
+        replies["/repos/Ullmann27/device-ai/git/trees/$sha"] = Reply(200, """{"sha":"$sha","truncated":true,"tree":[{"path":"a.kt","type":"blob"}]}""")
+        assertFalse(github.tree("Ullmann27/device-ai", sha, token)!!.complete)
+        replies["/repos/Ullmann27/device-ai/git/trees/$sha"] = Reply(200, """{"sha":"$sha"}""")
+        assertEquals(CodingAgentFailure.GITHUB_UNEXPECTED, code { github.tree("Ullmann27/device-ai", sha, token) })
+
+        // „Get repository content“ as raw text, at exactly this commit.
+        replies["/repos/Ullmann27/device-ai/contents/$parser"] = Reply(200, "fun main() {\n    println(1)\n}\n")
+        assertEquals("fun main() {\n    println(1)\n}\n", github.fileHead("Ullmann27/device-ai", sha, parser, token, 1_000))
+        assertEquals("GET /repos/Ullmann27/device-ai/contents/$parser?ref=$sha", seen.last().first)
+        assertEquals("application/vnd.github.raw+json", seen.last().second["accept"])
+        // Longer than the limit: only the beginning, ending after its last whole line.
+        assertEquals("fun main() {\n", github.fileHead("Ullmann27/device-ai", sha, parser, token, 20))
+        // A name with a space stays one path segment.
+        replies["/repos/Ullmann27/device-ai/contents/docs/Read%20me.md"] = Reply(200, "# Titel\n")
+        assertEquals("# Titel\n", github.fileHead("Ullmann27/device-ai", sha, "docs/Read me.md", token, 1_000))
+        // A file the commit does not have is a fact; a refusal is a stable code.
+        assertNull(github.fileHead("Ullmann27/device-ai", sha, "docs/fehlt.md", token, 1_000))
+        replies["/repos/Ullmann27/device-ai/contents/docs/intern.md"] =
+            Reply(403, """{"message":"Resource not accessible by personal access token"}""")
+        assertEquals(CodingAgentFailure.GITHUB_FORBIDDEN, code { github.fileHead("Ullmann27/device-ai", sha, "docs/intern.md", token, 1_000) })
+
+        seen.forEach { (line, headers) ->
+            assertTrue(line, line.startsWith("GET /repos/Ullmann27/device-ai/"))
+            assertEquals("Bearer $FAKE_GITHUB_TOKEN", headers["authorization"])
+            assertFalse("token in the URL: $line", line.contains(FAKE_GITHUB_TOKEN))
+        }
     }
 
     @Test fun aRepositoryTheAccountCannotPushToOrThatIsArchivedIsReportedAsSuch() {
