@@ -39,6 +39,18 @@ class OwnerImageIntentTest {
     @Test fun askingWhoSomeoneIsIsAnsweredWithoutIdentification() {
         assertEquals(OwnerImageIntent.Kind.IDENTIFY_PERSON, kind("Wer ist auf dem Foto?"))
         assertEquals(OwnerImageIntent.Kind.IDENTIFY_PERSON, kind("Kannst du die Person auf dem Bild identifizieren?"))
+        assertEquals(OwnerImageIntent.Kind.IDENTIFY_PERSON, kind("Wie heißt die Frau auf dem Foto?"))
+        // „Wie heißt …“ without a person is not about identifying anyone and keeps its route.
+        assertNull(kind("Wie heißt das Video?"))
+    }
+
+    @Test fun picturesOfAnotherSourceKeepTheirLane() {
+        assertNull(kind("Was ist das beste Video auf YouTube über Katzen?"))
+        assertNull(kind("Was siehst du auf dem Bild der Webcam?"))
+        assertNull(kind("Was zeigt das Bild im Internet?"))
+        assertNull(kind("Was läuft da im Fernsehen für ein Video?"))
+        // The owner's own picture stays the picture lane.
+        assertEquals(OwnerImageIntent.Kind.PHOTO, kind("Was siehst du auf dem Bild?"))
     }
 
     @Test fun theVisionSwitchCanBeTurnedBackOn() {

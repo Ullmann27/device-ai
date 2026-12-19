@@ -24,7 +24,14 @@ data class OwnerImageIntent(val kind: Kind, val question: String) {
         private val QUESTION = Regex("\\b(was|worum|wo|wie)\\b.*\\b(ist|sind|siehst|steht|passiert|geschieht|zeigt|" +
             "erkennst|geht|findest|wirkt|sieht|aussieht)\\b")
         /** Asking who a person is: the app does not identify people, so no picture is even requested. */
-        private val IDENTIFY = Regex("\\b(wer|wen|wem|wessen)\\b|\\bwie heiss\\w*\\b|\\bgesichtserkenn\\w*\\b|\\bidentifizier\\w*\\b")
+        private val IDENTIFY = Regex("\\b(wer|wen|wem|wessen)\\b|\\bgesichtserkenn\\w*\\b|\\bidentifizier\\w*\\b")
+        /** „Wie heißt …“ is a question about a person only together with a person word („Wie heißt das Video?“ is not). */
+        private val NAME_QUESTION = Regex("\\bwie heiss\\w*\\b")
+        private val PERSON = Regex("\\b(person|personen|frau|frauen|mann|maenner|kind|kinder|junge|maedchen|typ|mensch|" +
+            "menschen|leute|gesicht|gesichter)\\b")
+        /** Pictures of another source (video platform, internet, TV, a camera feed) belong to that source's lane. */
+        private val OTHER_SOURCE = Regex("\\b(youtube|internet|web|online|google|netflix|fernseher|fernsehen|tv|" +
+            "livestream|stream|kamera|webcam|livecam|ueberwachungskamera)\\b")
         /** Making, sending, playing, deleting, editing or searching media is another lane's order. */
         private val OTHER_ORDER = Regex("\\b(mach|mache|machen|nimm|nehme|nehmen|aufnehmen|erstell\\w*|generier\\w*|" +
             "zeichne\\w*|spiel\\w*|abspielen|loesch\\w*|schick\\w*|send\\w*|verschick\\w*|teile|teilen|" +
@@ -41,8 +48,9 @@ data class OwnerImageIntent(val kind: Kind, val question: String) {
             val video = VIDEO_NOUN.containsMatchIn(text)
             val photo = PHOTO_NOUN.containsMatchIn(text)
             if (!video && !photo) return null
-            if (OTHER_ORDER.containsMatchIn(text)) return null
-            if (IDENTIFY.containsMatchIn(text)) return OwnerImageIntent(Kind.IDENTIFY_PERSON, raw)
+            if (OTHER_ORDER.containsMatchIn(text) || OTHER_SOURCE.containsMatchIn(text)) return null
+            if (IDENTIFY.containsMatchIn(text) || (NAME_QUESTION.containsMatchIn(text) && PERSON.containsMatchIn(text)))
+                return OwnerImageIntent(Kind.IDENTIFY_PERSON, raw)
             if (NEGATION.containsMatchIn(text)) return null
             if (!LOOK.containsMatchIn(text) && !QUESTION.containsMatchIn(text)) return null
             // „Bilder aus dem Video“ is about the video.
