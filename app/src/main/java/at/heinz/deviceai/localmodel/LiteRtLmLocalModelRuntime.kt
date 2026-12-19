@@ -5,6 +5,7 @@ import at.heinz.deviceai.ToolRegistry
 import at.heinz.deviceai.ToolSpec
 import at.heinz.deviceai.ToolExecutionStartLatch
 import com.google.ai.edge.litertlm.Backend
+import com.google.ai.edge.litertlm.BackendType
 import com.google.ai.edge.litertlm.Content
 import com.google.ai.edge.litertlm.Contents
 import com.google.ai.edge.litertlm.Conversation
@@ -13,6 +14,8 @@ import com.google.ai.edge.litertlm.Engine
 import com.google.ai.edge.litertlm.EngineConfig
 import com.google.ai.edge.litertlm.Message
 import com.google.ai.edge.litertlm.MessageCallback
+import com.google.ai.edge.litertlm.Modality
+import com.google.ai.edge.litertlm.ModelInfo
 import com.google.ai.edge.litertlm.OpenApiTool
 import com.google.ai.edge.litertlm.tool
 import org.json.JSONArray
@@ -103,6 +106,16 @@ interface LocalModelRuntime {
         }
         stream(continuation, callback)
     }
+    /** Pictures the loaded engine accepts per request, with the honest reason when none (owner-facing). */
+    val imageSupport: LocalImageSupport get() = LocalImageSupport.NONE
+    /**
+     * Pictures plus the owner's question (a photo or evenly spaced video frames). A runtime without an image path
+     * (this default) sends nothing and fails honestly. A wrapper that gates generations must override this like the
+     * other generation entries, because "by delegate" would forward this default past its gate.
+     */
+    fun streamImages(request: LocalImageRequest, callback: LocalInferenceCallback) {
+        callback.onEvent(LocalInferenceEvent.Failed(LocalImageInput.RUNTIME_WITHOUT_IMAGES))
+    }
     fun cancel()
 }
 
@@ -115,7 +128,11 @@ class LiteRtLmLocalModelRuntime(
     /** Read-only load-time capacity choice; the conservative 4K remains the default. */
     private val contextCapacitySelector: (Int) -> Int = LocalNativePromptBudget::contextCapacity,
     /** Owner switch CPU | GPU (experimental, native GPU start NOT_RUN on a device); null keeps CPU only. */
-    private val acceleration: LocalModelAccelerationController? = null
+    private val acceleration: LocalModelAccelerationController? = null,
+    /** Crash-loop guard of the vision part (native vision start NOT_RUN on a device); null: no durable marker. */
+    private val visionGuard: LocalVisionStartGuard? = null,
+    /** Reads the vision declaration of a model file (LiteRT-LM ModelInfo); replaceable in tests. */
+    private val visionInspector: (File) -> LocalVisionDeclaration? = ::nativeVisionDeclaration
 ) : LocalModelRuntime {
     private val background = Executors.newSingleThreadExecutor { runnable ->
         Thread(runnable, "device-ai-local-model").apply { isDaemon = true }
@@ -149,6 +166,19 @@ class LiteRtLmLocalModelRuntime(
 
     @Volatile private var configuredContextTokens = 0
     @Volatile private var prefaceTokenCount: Int? = null
+    /** Image input of the loaded engine; off (with its reason) until a load starts a vision part. */
+    @Volatile private var visionPlan: LocalVisionPlan = LocalVisionPlan.off(LocalImageInput.MODEL_NOT_LOADED)
+    override val imageSupport: LocalImageSupport
+        get() {
+            val plan = visionPlan
+            val loaded = loadedModel != null &&
+                (state == LocalModelState.READY || state == LocalModelState.GENERATING)
+            return when {
+                !loaded -> LocalImageSupport(0, LocalImageInput.ownerMessage(LocalImageInput.MODEL_NOT_LOADED))
+                plan.enabled -> LocalImageSupport(plan.maxImages, null)
+                else -> LocalImageSupport(0, LocalImageInput.ownerMessage(plan.notice))
+            }
+        }
     override val maxPromptUtf8Bytes: Int? get() = if (loadedModel == null) null else LocalToolContinuation.MAX_INPUT_BYTES
     override val tokenAwarePromptUtf8Bytes: Int? get() = loadedModel?.let { model ->
         LocalNativePromptBudget.promptByteBudget(configuredContextTokens, prefaceTokenCount,
@@ -224,9 +254,20 @@ class LiteRtLmLocalModelRuntime(
                 // The owner's accelerator switch decides here; without it (tests, other hosts) this is CPU only.
                 // A failed GPU attempt that could not release its handles keeps them owned (see startEngine)
                 // and must not be followed by a second multi-GB engine.
+                // Image input: only a file that declares VISION gets a vision part, decided per backend below. An
+                // interrupted earlier vision start (process died inside it) is settled first and keeps vision off.
+                val visionAdmitted = visionGuard?.let { guard ->
+                    runCatching { guard.admit(model.sha256) }.getOrDefault(false)
+                } ?: true
+                val visionDeclaration = if (!capabilities.vision) null
+                    else runCatching { visionInspector(file) }.getOrNull()
+                var startedVision = LocalVisionPlan.off(LocalImageInput.MODEL_WITHOUT_VISION)
                 val attempt = { target: LocalModelBackend ->
-                    startEngine(model, file, if (target == LocalModelBackend.GPU) Backend.GPU()
-                        else Backend.CPU(threadCount = threads), contextCapacity)
+                    val vision = LocalVisionPlanner.plan(visionDeclaration, target, contextCapacity,
+                        disabledAfterCrash = !visionAdmitted)
+                    val engineAndVision = startEngineWithVision(model, file, target, threads, contextCapacity, vision)
+                    startedVision = engineAndVision.second
+                    engineAndVision.first
                 }
                 val started = acceleration?.load(capabilities.supportedBackends,
                     fallbackAllowed = { synchronized(lock) { engine == null && conversation == null } },
@@ -244,6 +285,7 @@ class LiteRtLmLocalModelRuntime(
                     backendNotice = started.ownerNotice()
                     configuredContextTokens = contextCapacity
                     prefaceTokenCount = started.value.prefaceTokens
+                    visionPlan = startedVision
                     state = LocalModelState.READY
                 }
                 model
@@ -262,12 +304,55 @@ class LiteRtLmLocalModelRuntime(
      * A failure releases what this attempt created; if that release fails, the handles stay owned by the
      * runtime (FAILED until an explicit unload) exactly as before the accelerator switch existed.
      */
-    private fun startEngine(model: ImportedLocalModel, file: File, backend: Backend, contextCapacity: Int): StartedEngine {
+    /**
+     * The engine with its vision part when [vision] allows it. The durable crash marker is on disk before the native
+     * start and removed after it. A Java-level failure of a vision start is retried once with text only (the owner
+     * keeps a working model and hears why pictures are off) unless the failed attempt could not release its handles.
+     */
+    private fun startEngineWithVision(
+        model: ImportedLocalModel,
+        file: File,
+        target: LocalModelBackend,
+        threads: Int?,
+        contextCapacity: Int,
+        vision: LocalVisionPlan
+    ): Pair<StartedEngine, LocalVisionPlan> {
+        fun backend(kind: LocalModelBackend): Backend =
+            if (kind == LocalModelBackend.GPU) Backend.GPU() else Backend.CPU(threadCount = threads)
+        if (!vision.enabled) return startEngine(model, file, backend(target), contextCapacity, null) to vision
+        val marked = runCatching { visionGuard?.starting(model.sha256) }.isSuccess
+        if (!marked) return startEngine(model, file, backend(target), contextCapacity, null) to
+            LocalVisionPlan.off(LocalImageInput.VISION_START_FAILED)
+        val withVision = runCatching {
+            startEngine(model, file, backend(target), contextCapacity, vision.backend?.let { backend(it) } to vision.maxImages)
+        }
+        runCatching { visionGuard?.ended() }
+        withVision.getOrNull()?.let { return it to vision }
+        if (synchronized(lock) { engine != null || conversation != null }) throw withVision.exceptionOrNull()!!
+        return startEngine(model, file, backend(target), contextCapacity, null) to
+            LocalVisionPlan.off(LocalImageInput.VISION_START_FAILED)
+    }
+
+    private fun startEngine(
+        model: ImportedLocalModel,
+        file: File,
+        backend: Backend,
+        contextCapacity: Int,
+        /** Vision backend and picture count; null starts a text-only engine exactly as before the image input. */
+        vision: Pair<Backend?, Int>?
+    ): StartedEngine {
         val newEngine = Engine(
-            EngineConfig(
+            if (vision?.first == null) EngineConfig(
                 modelPath = file.absolutePath,
                 backend = backend,
                 maxNumTokens = contextCapacity,
+                cacheDir = cacheDirectory.absolutePath
+            ) else EngineConfig(
+                modelPath = file.absolutePath,
+                backend = backend,
+                visionBackend = vision.first,
+                maxNumTokens = contextCapacity,
+                maxNumImages = vision.second,
                 cacheDir = cacheDirectory.absolutePath
             )
         )
@@ -352,6 +437,34 @@ class LiteRtLmLocalModelRuntime(
         streamMessage(Message.user(Contents.of(effectivePrompt)), effectivePrompt.length, callback, true,
             payloadBytes = effectivePrompt.toByteArray(Charsets.UTF_8).size, textOnlyDialogue = true,
             dialogue = request)
+    }
+
+    /**
+     * Pictures plus the owner's question in an isolated, tool-free conversation (no history, nothing kept). The
+     * pictures are bounded again here, the plan reserves their tokens, and STOP, the thermal guard and the memory
+     * guard reach this generation exactly like a text one.
+     */
+    override fun streamImages(request: LocalImageRequest, callback: LocalInferenceCallback) {
+        val plan = visionPlan
+        val support = imageSupport
+        if (!support.available || !plan.enabled) {
+            callback.onEvent(LocalInferenceEvent.Failed(
+                if (loadedModel == null) LocalImageInput.MODEL_NOT_LOADED else plan.notice ?: LocalImageInput.MODEL_WITHOUT_VISION))
+            return
+        }
+        LocalImageInput.localRefusal(request, plan.maxImages)?.let {
+            callback.onEvent(LocalInferenceEvent.Failed(it))
+            return
+        }
+        val text = LocalImageInput.prompt(request)
+        val textBytes = text.toByteArray(Charsets.UTF_8).size
+        require(text.length <= MAX_PROMPT_CHARACTERS && textBytes <= LocalToolContinuation.MAX_INPUT_BYTES)
+        // Pictures first, then the text – the order LiteRT-LM's reference apps use for vision prompts.
+        val contents: List<Content> = request.images.map { Content.ImageBytes(it.bytes) } + Content.Text(text)
+        streamMessage(Message.user(Contents.of(contents)), text.length, callback, true,
+            payloadBytes = textBytes, textOnlyDialogue = true,
+            imageTokens = request.images.size * plan.tokensPerImage,
+            budgetMessage = Message.user(Contents.of(text)))
     }
 
     override fun releaseDialogue() {
@@ -452,7 +565,11 @@ class LiteRtLmLocalModelRuntime(
         freshPrompt: Boolean = false,
         payloadBytes: Int,
         textOnlyDialogue: Boolean = false,
-        dialogue: LocalDialogueRequest? = null
+        dialogue: LocalDialogueRequest? = null,
+        /** Context tokens reserved for pictures in [message]; they are not part of its rendered text. */
+        imageTokens: Int = 0,
+        /** What is rendered for the byte estimate: the text part only when [message] carries pictures. */
+        budgetMessage: Message = message
     ) {
         val profile = inferenceProfiler.begin(when {
             textOnlyDialogue -> LocalInferenceKind.CHAT
@@ -616,11 +733,11 @@ class LiteRtLmLocalModelRuntime(
         try {
             // A follow-up was admitted under the lock with the strict byte bound; it is not rendered again.
             val renderedBytes = if (reuseOutput != null) null else runCatching {
-                LocalNativePromptBudget.renderedUtf8Estimate(activeConversation.renderMessageIntoString(message))
+                LocalNativePromptBudget.renderedUtf8Estimate(activeConversation.renderMessageIntoString(budgetMessage))
             }.getOrNull()
-            // Worker prefix is in its rendered input.
-            val prefix = if (textOnlyDialogue) LocalNativePromptBudget.TOOL_FREE_PREFACE_RESERVE
-                else if (isolatedThinking) 0 else prefaceTokenCount
+            // Worker prefix is in its rendered input. Pictures count as reserved prefix tokens of their own.
+            val prefix = (if (textOnlyDialogue) LocalNativePromptBudget.TOOL_FREE_PREFACE_RESERVE
+                else if (isolatedThinking) 0 else prefaceTokenCount)?.plus(imageTokens)
             val requestedOutput = if (textOnlyDialogue)
                 LocalModelGenerationPolicy.maxTextOnlyOutputTokens(loadedModel?.id, configuredContextTokens)
                 else LocalModelGenerationPolicy.maxOutputTokens(loadedModel?.id)
@@ -879,6 +996,7 @@ class LiteRtLmLocalModelRuntime(
                 backendNotice = null
                 configuredContextTokens = 0
                 prefaceTokenCount = null
+                visionPlan = LocalVisionPlan.off(LocalImageInput.MODEL_NOT_LOADED)
             }
             state = if (result.isSuccess) LocalModelState.EMPTY else LocalModelState.FAILED
         }
@@ -941,3 +1059,23 @@ internal object LiteRtToolDeclaration {
             .toString()
     }
 }
+
+/**
+ * Vision declaration of a LiteRT-LM file: only what the file states (modality, vision backends, per-picture token
+ * budget). Native; NOT_RUN in JVM tests and NOT_RUN on a device with an image-capable model file.
+ */
+internal fun nativeVisionDeclaration(modelFile: File): LocalVisionDeclaration? =
+    ModelInfo.from(modelFile.absolutePath).use { info ->
+        if (!info.inputModalities().vision) return@use LocalVisionDeclaration(false, emptySet(), null)
+        LocalVisionDeclaration(
+            vision = true,
+            backends = info.supportedBackends(Modality.VISION).mapNotNull {
+                when (it) {
+                    BackendType.CPU -> LocalModelBackend.CPU
+                    BackendType.GPU -> LocalModelBackend.GPU
+                    BackendType.NPU -> LocalModelBackend.NPU
+                }
+            }.toSet(),
+            tokensPerImage = runCatching { info.maxVisionTokenBudget() }.getOrNull()?.takeIf { it > 0 }
+        )
+    }

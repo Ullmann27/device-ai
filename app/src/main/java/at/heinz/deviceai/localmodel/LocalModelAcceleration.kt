@@ -249,6 +249,9 @@ object LocalModelAccelerationGuard {
         override fun respondToTools(responses: List<LocalToolResponse>, callback: LocalInferenceCallback) =
             guarded(callback) { delegate.respondToTools(responses, it) }
 
+        override fun streamImages(request: LocalImageRequest, callback: LocalInferenceCallback) =
+            guarded(callback) { delegate.streamImages(request, it) }
+
         private fun guarded(callback: LocalInferenceCallback, start: (LocalInferenceCallback) -> Unit) {
             val model = delegate.loadedModel?.sha256
             if (model == null || !controller.generationNeedsMarker(delegate.activeBackend, model)) {

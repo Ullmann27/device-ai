@@ -178,6 +178,9 @@ class AgentActivity : Activity() {
         private const val READINESS_MIC_PERMISSION_REQUEST = 2243
         private const val READINESS_SPEECH_REQUEST = 2244
         private const val OWNER_SEND_CONTACTS_PERMISSION_CODE = 2251
+        /** Image input (Paket 8): Android's photo picker for one picture or one video. */
+        private const val IMAGE_ANALYSIS_REQUEST = 2252
+        private const val VIDEO_ANALYSIS_REQUEST = 2253
         private const val MODEL_IMPORT_REQUEST = 2208
         private const val DEV_SOURCE_REQUEST = 2209
         private const val DEV_EXPORT_REQUEST = 2210
@@ -1009,6 +1012,10 @@ class AgentActivity : Activity() {
             pendingReturnedDocument = null
             readSelectedDocument(returned)
         }
+        pendingReturnedImage?.let { returned ->
+            pendingReturnedImage = null
+            analyzeSelectedImage(returned)
+        }
         pendingDocumentFailure?.let { delivery ->
             pendingDocumentFailure = null
             delivery.run()
@@ -1048,6 +1055,7 @@ class AgentActivity : Activity() {
         computerClarification.clear()
         documentReadGeneration++
         pendingReturnedDocument = null
+        pendingReturnedImage = null
         cancelSystemDiagnosis()
         botTeam?.invalidate()
         if (botTeamOwnsLane && ::localRuntime.isInitialized) localRuntime.cancel()
@@ -2970,6 +2978,22 @@ class AgentActivity : Activity() {
     private var documentRequestGeneration = 0L
     private var pendingDocumentFailure: Runnable? = null
     private var nextDocumentRequestCode = PDF_DOCUMENT_REQUEST
+    /** Image input (Paket 8): the owner's picture/video question while Android's picker is open. */
+    private data class ImageSelection(
+        val session: String,
+        val generation: Long,
+        val replyRevision: Long,
+        val request: String,
+        val video: Boolean,
+        val allowMaya: Boolean,
+        val requestCode: Int
+    )
+    private data class ReturnedImage(val uri: android.net.Uri, val selection: ImageSelection)
+    private var pendingImageSelection: ImageSelection? = null
+    private var pendingReturnedImage: ReturnedImage? = null
+    /** Bumped by STOP, a new chat and every new picture question: a stale result or approval is dropped. */
+    @Volatile private var imageInputGeneration = 0L
+    private var imageCloudDialog: AlertDialog? = null
 
     private fun supersedeDocumentRequest() {
         documentRequestGeneration++
@@ -3053,6 +3077,310 @@ class AgentActivity : Activity() {
         runCatching { contentResolver.takePersistableUriPermission(returned.uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
         readPdfDocument(returned.uri)
     }
+
+    // ---- Image input (Paket 8): photo / video question → Android picker → on-device model; long videos only
+    // with the owner's approval for exactly that request to the cloud model. Answers are shown and spoken but not
+    // stored in the chat history or the model context (persist = false); the pictures live in memory only. ----
+
+    private fun currentImageSelection(selection: ImageSelection): Boolean =
+        !isFinishing && !isDestroyed && sessionId == selection.session &&
+            workPresentationGeneration == selection.generation && ownerReplyRevision == selection.replyRevision
+
+    /** Ends everything of the image input that has not started yet; a running generation ends with STOP itself. */
+    private fun clearImageInput() {
+        imageInputGeneration++
+        pendingImageSelection = null
+        pendingReturnedImage = null
+        imageCloudDialog?.let { runCatching { it.dismiss() } }
+        imageCloudDialog = null
+    }
+
+    private fun handleOwnerImageIntent(intent: at.heinz.deviceai.vision.OwnerImageIntent, request: String) {
+        input.text.clear()
+        val keep = activeWorkArea == ContinuumWorkArea.START
+        addUserMessage(request, keepCockpit = keep)
+        when (intent.kind) {
+            at.heinz.deviceai.vision.OwnerImageIntent.Kind.REENABLE_VISION -> {
+                val wasOff = runCatching {
+                    at.heinz.deviceai.localmodel.LocalVisionStartHost.guard(this).reenable()
+                }.getOrDefault(false)
+                addAssistantMessage(if (wasOff) at.heinz.deviceai.vision.ImageAnswerText.VISION_REENABLED
+                    else at.heinz.deviceai.vision.ImageAnswerText.VISION_WAS_ON, true, keepCockpit = keep)
+            }
+            at.heinz.deviceai.vision.OwnerImageIntent.Kind.IDENTIFY_PERSON ->
+                addAssistantMessage(at.heinz.deviceai.vision.ImageAnswerText.IDENTIFY_REFUSAL, true, keepCockpit = keep)
+            at.heinz.deviceai.vision.OwnerImageIntent.Kind.PHOTO -> {
+                val support = localRuntime.imageSupport
+                if (!support.available) {
+                    addAssistantMessage(support.notice ?: at.heinz.deviceai.vision.ImageAnswerText.failure(null), true,
+                        keepCockpit = keep)
+                    return
+                }
+                openImagePicker(video = false, request = request)
+            }
+            at.heinz.deviceai.vision.OwnerImageIntent.Kind.VIDEO -> {
+                if (!localRuntime.imageSupport.available) {
+                    // Only a long video could still be evaluated (cloud, with approval); say so before the picker.
+                    val cloud = cloudImageRefusal(request)
+                    if (cloud != null) {
+                        addAssistantMessage((localRuntime.imageSupport.notice ?: "") + " " +
+                            at.heinz.deviceai.vision.CloudImageAdmission.ownerMessage(cloud), true, keepCockpit = keep)
+                        return
+                    }
+                    addAssistantMessage(at.heinz.deviceai.vision.ImageAnswerText.LONG_VIDEO_HINT, true, keepCockpit = keep,
+                        speakNow = false)
+                }
+                openImagePicker(video = true, request = request)
+            }
+        }
+    }
+
+    private fun openImagePicker(video: Boolean, request: String) {
+        if (pendingImageSelection?.let(::currentImageSelection) == true) return
+        imageInputGeneration++
+        val requestCode = if (video) VIDEO_ANALYSIS_REQUEST else IMAGE_ANALYSIS_REQUEST
+        pendingImageSelection = ImageSelection(sessionId, workPresentationGeneration, ownerReplyRevision, request, video,
+            ownerReplyAllowsMaya, requestCode)
+        // Android's own picker (no permission, nothing on the stage); the document picker where it does not exist.
+        val started = runCatching {
+            startActivityForResult(at.heinz.deviceai.vision.ImagePickerIntents.create(video), requestCode)
+        }.isSuccess || runCatching {
+            startActivityForResult(at.heinz.deviceai.vision.ImagePickerIntents.fallback(video), requestCode)
+        }.isSuccess
+        if (!started) {
+            pendingImageSelection = null
+            addAssistantMessage(at.heinz.deviceai.vision.ImageAnswerText.PICKER_UNAVAILABLE)
+        }
+    }
+
+    /** Null when video frames may be offered to the cloud model; otherwise the first honest reason why not. */
+    private fun cloudImageRefusal(request: String): at.heinz.deviceai.vision.CloudImageAdmission.Refusal? {
+        val brain = claudeBrain
+        return at.heinz.deviceai.vision.CloudImageAdmission.refusal(at.heinz.deviceai.vision.CloudImageAdmission.State(
+            ownerVeto = at.heinz.deviceai.cognitive.NetworkTurnConstraint.forbidsExternalSpeech(request),
+            internetMode = internetConsent.mode,
+            online = at.heinz.deviceai.vision.ImageInputReader.online(this),
+            consentGiven = brain?.settings?.consentGiven == true,
+            hasKey = brain?.hasKey() == true,
+            spendLimitReached = brain?.let { it.ledger.limitReached(it.settings.monthlyLimitCents) } ?: true))
+    }
+
+    /** One background step of the image input and what the UI does with it. */
+    private sealed interface ImageStep {
+        data class Answer(val text: String) : ImageStep
+        data class Refused(val text: String) : ImageStep
+        data class OfferCloud(val plan: at.heinz.deviceai.vision.VideoFramePlan,
+                              val info: at.heinz.deviceai.vision.ImageInputReader.VideoInfo,
+                              val uri: android.net.Uri) : ImageStep
+    }
+
+    private fun analyzeSelectedImage(returned: ReturnedImage) {
+        val selection = returned.selection
+        if (!foregroundLearningActive || !currentImageSelection(selection)) return
+        if (busy) {
+            addAssistantMessage(at.heinz.deviceai.vision.ImageAnswerText.BUSY, true,
+                keepCockpit = activeWorkArea == ContinuumWorkArea.START, allowMaya = selection.allowMaya)
+            return
+        }
+        val support = localRuntime.imageSupport
+        addToolActivity(if (selection.video) "VIDEO · Einzelbilder werden auf dem Gerät gelesen – nichts verlässt das Gerät"
+            else "BILD · wird auf dem Gerät gelesen und verkleinert – nichts verlässt das Gerät")
+        runImageStep(selection) { cancellation ->
+            val reader = at.heinz.deviceai.vision.ImageInputReader(contentResolver)
+            if (!selection.video) {
+                if (!support.available) return@runImageStep ImageStep.Refused(
+                    support.notice ?: at.heinz.deviceai.vision.ImageAnswerText.failure(null))
+                val image = reader.photo(returned.uri, at.heinz.deviceai.localmodel.LocalImageInput.LOCAL_MAX_EDGE_PX,
+                    at.heinz.deviceai.vision.ImageInputReader.Encoding.PNG)
+                cancellation.throwIfCancelled()
+                return@runImageStep localImageAnswer(at.heinz.deviceai.localmodel.LocalImageRequest(listOf(image),
+                    selection.request, at.heinz.deviceai.localmodel.LocalImageSource.PHOTO), cancellation, null)
+            }
+            val info = reader.videoInfo(returned.uri)
+            val plan = at.heinz.deviceai.vision.VideoFramePlanner.plan(info.durationMillis, support.maxImages)
+            if (plan.mode == at.heinz.deviceai.vision.VideoFramePlan.Mode.LONG)
+                return@runImageStep ImageStep.OfferCloud(plan, info, returned.uri)
+            if (!support.available) return@runImageStep ImageStep.Refused((support.notice ?: "") +
+                at.heinz.deviceai.vision.ImageAnswerText.SHORT_VIDEO_NEEDS_LOCAL)
+            localVideoAnswer(reader, returned.uri, selection.request, plan.localFramesMillis, cancellation, null)
+        }
+    }
+
+    /**
+     * Runs [step] on the local model lane with the chat's STOP, busy state and stale-result checks; the outcome is
+     * shown and spoken but not stored (persist = false). A long video comes back as the cloud offer.
+     */
+    private fun runImageStep(
+        selection: ImageSelection,
+        step: (at.heinz.deviceai.cognitive.DeliberationCancellation) -> ImageStep
+    ) {
+        val generation = imageInputGeneration
+        val cancellation = at.heinz.deviceai.cognitive.DeliberationCancellation()
+        activeChatCancellation = cancellation
+        activeLocalRequest = true
+        localRuntimeError = null
+        setBusy(true)
+        localAgentExecutor.execute {
+            val outcome = runCatching { step(cancellation) }
+            runOnUiThread {
+                if (isFinishing || isDestroyed || activeChatCancellation !== cancellation) return@runOnUiThread
+                activeChatCancellation = null
+                activeLocalRequest = false
+                setBusy(false)
+                if (generation != imageInputGeneration || !currentImageSelection(selection)) return@runOnUiThread
+                val keep = activeWorkArea == ContinuumWorkArea.START
+                outcome.fold(onSuccess = { result ->
+                    when (result) {
+                        is ImageStep.Answer -> addAssistantMessage(result.text, true, keepCockpit = keep,
+                            allowMaya = selection.allowMaya, persist = false)
+                        is ImageStep.Refused -> addAssistantMessage(result.text, true, keepCockpit = keep,
+                            allowMaya = selection.allowMaya, persist = false)
+                        is ImageStep.OfferCloud -> offerLongVideo(selection, result)
+                    }
+                }, onFailure = { failure ->
+                    if (failure is java.util.concurrent.CancellationException) return@fold
+                    val code = (failure as? at.heinz.deviceai.vision.ImageInputReader.ReadFailure)?.code
+                    addAssistantMessage(at.heinz.deviceai.vision.ImageAnswerText.failure(
+                        code ?: at.heinz.deviceai.localmodel.LocalImageInput.BAD_FORMAT), true, keepCockpit = keep,
+                        allowMaya = selection.allowMaya, persist = false)
+                })
+                refreshLocalModelUi()
+            }
+        }
+    }
+
+    private fun localVideoAnswer(
+        reader: at.heinz.deviceai.vision.ImageInputReader,
+        uri: android.net.Uri,
+        question: String,
+        positions: List<Long>,
+        cancellation: at.heinz.deviceai.cognitive.DeliberationCancellation,
+        note: String?
+    ): ImageStep {
+        val frames = reader.videoFrames(uri, positions, at.heinz.deviceai.localmodel.LocalImageInput.LOCAL_VIDEO_FRAME_EDGE_PX,
+            at.heinz.deviceai.vision.ImageInputReader.Encoding.PNG) {
+            runCatching { cancellation.throwIfCancelled() }.isFailure
+        }
+        cancellation.throwIfCancelled()
+        if (frames.isEmpty()) return ImageStep.Refused(at.heinz.deviceai.vision.ImageAnswerText.NO_FRAMES)
+        return localImageAnswer(at.heinz.deviceai.localmodel.LocalImageRequest(frames.map { it.second }, question,
+            at.heinz.deviceai.localmodel.LocalImageSource.VIDEO_FRAMES, frames.map { it.first }), cancellation, note)
+    }
+
+    /** The generation itself, through the gated runtime chain (memory, thermal, accelerator guards, STOP). */
+    private fun localImageAnswer(
+        request: at.heinz.deviceai.localmodel.LocalImageRequest,
+        cancellation: at.heinz.deviceai.cognitive.DeliberationCancellation,
+        note: String?
+    ): ImageStep {
+        val generated = generateLocal(cancellation) { callback -> localRuntime.streamImages(request, callback) }
+        cancellation.throwIfCancelled()
+        generated.failure?.let { return ImageStep.Refused(at.heinz.deviceai.vision.ImageAnswerText.failure(it)) }
+        if (generated.response.isBlank()) return ImageStep.Refused(at.heinz.deviceai.vision.ImageAnswerText.EMPTY_ANSWER)
+        return ImageStep.Answer(at.heinz.deviceai.vision.ImageAnswerText.answer(generated.response, note))
+    }
+
+    /**
+     * Long video: the cloud model only after the owner's „Ja“ for exactly this request (what goes where, how many
+     * frames, estimated cost); otherwise coarse on the device, or nothing. Without the cloud prerequisites the honest
+     * reason, and the on-device alternative when a model with image input is loaded.
+     */
+    private fun offerLongVideo(selection: ImageSelection, offer: ImageStep.OfferCloud) {
+        val uri = offer.uri
+        val keep = activeWorkArea == ContinuumWorkArea.START
+        val local = offer.plan.localFramesMillis
+        val refusal = cloudImageRefusal(selection.request)
+        val brain = claudeBrain
+        if (refusal != null || brain == null) {
+            val reason = refusal?.let(at.heinz.deviceai.vision.CloudImageAdmission::ownerMessage)
+                ?: at.heinz.deviceai.vision.CloudImageAdmission.ownerMessage(
+                    at.heinz.deviceai.vision.CloudImageAdmission.Refusal.NO_CONSENT)
+            if (local.isEmpty()) {
+                addAssistantMessage(reason + " " + (localRuntime.imageSupport.notice ?: ""), true, keepCockpit = keep,
+                    allowMaya = selection.allowMaya, persist = false)
+                return
+            }
+            addToolActivity("VIDEO · " + reason + " Grobe Auswertung auf dem Gerät.")
+            startCoarseVideo(selection, uri, local)
+            return
+        }
+        val model = brain.settings.model
+        val cost = at.heinz.deviceai.localmodel.ClaudeImageRequest.estimatedFramesCostNanoUsd(
+            offer.plan.cloudFramesMillis.size, offer.info.width, offer.info.height, selection.request,
+            offer.plan.cloudFramesMillis, model)
+        val generation = imageInputGeneration
+        val builder = AlertDialog.Builder(this)
+            .setTitle("Langes Video – Cloud-Modell fragen?")
+            .setMessage(at.heinz.deviceai.vision.CloudImageAdmission.approvalText(offer.plan.cloudFramesMillis.size,
+                offer.plan.durationMillis, model.label,
+                at.heinz.deviceai.localmodel.ClaudeImageRequest.costLabel(cost)))
+            .setPositiveButton("Ja, einmalig senden") { _, _ ->
+                imageCloudDialog = null
+                if (generation != imageInputGeneration || !currentImageSelection(selection)) return@setPositiveButton
+                startCloudVideo(selection, uri, offer.plan.cloudFramesMillis)
+            }
+            .setNegativeButton(if (local.isEmpty()) "Nein" else "Nein, grob auf dem Gerät") { _, _ ->
+                imageCloudDialog = null
+                if (generation != imageInputGeneration || !currentImageSelection(selection)) return@setNegativeButton
+                if (local.isEmpty()) addAssistantMessage(at.heinz.deviceai.vision.ImageAnswerText.CLOUD_DECLINED, true,
+                    keepCockpit = keep, allowMaya = selection.allowMaya, persist = false)
+                else startCoarseVideo(selection, uri, local)
+            }
+            .setNeutralButton("Abbrechen") { _, _ ->
+                imageCloudDialog = null
+                if (generation != imageInputGeneration || !currentImageSelection(selection)) return@setNeutralButton
+                addAssistantMessage(at.heinz.deviceai.vision.ImageAnswerText.CLOUD_DECLINED, true, keepCockpit = keep,
+                    allowMaya = selection.allowMaya, persist = false)
+            }
+            .setOnCancelListener { imageCloudDialog = null }
+        imageCloudDialog = runCatching { builder.show() }.getOrNull()
+    }
+
+    private fun startCoarseVideo(selection: ImageSelection, uri: android.net.Uri, positions: List<Long>) {
+        if (imageLaneBusy(selection)) return
+        runImageStep(selection) { cancellation ->
+            localVideoAnswer(at.heinz.deviceai.vision.ImageInputReader(contentResolver), uri, selection.request,
+                positions, cancellation, at.heinz.deviceai.vision.ImageAnswerText.COARSE_NOTE)
+        }
+    }
+
+    /** Another request holds the model lane: the owner hears that instead of a silent tap. */
+    private fun imageLaneBusy(selection: ImageSelection): Boolean {
+        if (!busy) return false
+        addAssistantMessage(at.heinz.deviceai.vision.ImageAnswerText.BUSY, true,
+            keepCockpit = activeWorkArea == ContinuumWorkArea.START, allowMaya = selection.allowMaya)
+        return true
+    }
+
+    /**
+     * After the owner's „Ja“: frames are read now (JPEG, cloud edge), the approval is bound to exactly this content
+     * and sent once through the gated chain; the cloud runtime checks it again (same content, unused, unexpired).
+     */
+    private fun startCloudVideo(selection: ImageSelection, uri: android.net.Uri, positions: List<Long>) {
+        if (imageLaneBusy(selection)) return
+        // The owner may have switched the internet off (or lost the network) while the question was open.
+        cloudImageRefusal(selection.request)?.let { refusal ->
+            addAssistantMessage(at.heinz.deviceai.vision.CloudImageAdmission.ownerMessage(refusal), true,
+                keepCockpit = activeWorkArea == ContinuumWorkArea.START, allowMaya = selection.allowMaya, persist = false)
+            return
+        }
+        addToolActivity("VIDEO · " + positions.size + " Einzelbilder gehen mit deiner Freigabe einmalig ans Cloud-Modell")
+        runImageStep(selection) { cancellation ->
+            val reader = at.heinz.deviceai.vision.ImageInputReader(contentResolver)
+            val frames = reader.videoFrames(uri, positions, at.heinz.deviceai.localmodel.ClaudeImageRequest.CLOUD_MAX_EDGE_PX,
+                at.heinz.deviceai.vision.ImageInputReader.Encoding.JPEG) {
+                runCatching { cancellation.throwIfCancelled() }.isFailure
+            }
+            cancellation.throwIfCancelled()
+            if (frames.isEmpty()) return@runImageStep ImageStep.Refused(at.heinz.deviceai.vision.ImageAnswerText.NO_FRAMES)
+            val request = at.heinz.deviceai.localmodel.LocalImageRequest(frames.map { it.second }, selection.request,
+                at.heinz.deviceai.localmodel.LocalImageSource.VIDEO_FRAMES, frames.map { it.first })
+            val approved = request.withApproval(at.heinz.deviceai.localmodel.ClaudeImageRequest.approve(request,
+                System.currentTimeMillis()))
+            localImageAnswer(approved, cancellation, null)
+        }
+    }
+
     /** Work journal: what was asked, which source, which state was really reached (CockpitWorkJournal). */
     private val workJournal by lazy { at.heinz.deviceai.cognitive.CockpitWorkJournal(filesDir) }
 
@@ -8353,6 +8681,15 @@ class AgentActivity : Activity() {
         // „Was soll ich Papa schreiben?“ is the message, not a greeting). Not its answer: the turn keeps its route.
         if (clarifiedAppName == null && clarifiedComputer == null && selectedBot == null && !neuralCoach.isActive() &&
             computerController?.active != true && ownerOpenQuestions.serve(request)) return
+        // Image input (Paket 8): „Schau dir dieses Bild an“, „Was ist auf dem Foto?“, „Werte dieses Video aus“ – Android's
+        // photo picker, then the on-device model; never a stage element, never the cloud without the owner's approval.
+        if (clarifiedAppName == null && clarifiedComputer == null && selectedBot == null && !neuralCoach.isActive() &&
+            computerController?.active != true) {
+            at.heinz.deviceai.vision.OwnerImageIntent.parse(request)?.let { intent ->
+                handleOwnerImageIntent(intent, request)
+                return
+            }
+        }
         if (clarifiedAppName == null && clarifiedComputer == null && selectedBot == null && !neuralCoach.isActive() &&
             computerController?.active != true && ownerTalk.handle(request)) return
         if (clarifiedAppName == null && clarifiedComputer == null && selectedBot == null && !neuralCoach.isActive() &&
@@ -16908,6 +17245,8 @@ class AgentActivity : Activity() {
         pendingDocumentFailure = null
         pendingDocumentDraft = false
         pendingDocumentRequest = ""
+        // STOP also ends a waiting picture question, its cloud question and any result still on its way.
+        clearImageInput()
         // STOP: a running document draft is recorded as aborted – never as done.
         val stoppedDraft = documentDraftTurn
         documentDraftTurn = null
@@ -18468,6 +18807,7 @@ class AgentActivity : Activity() {
         supersedeDocumentRequest()
         pendingDocumentSelection = null
         pendingReturnedDocument = null
+        clearImageInput()
         pendingDocumentFailure = null
         pendingDocumentDraft = false
         pendingDocumentRequest = ""
@@ -19825,6 +20165,20 @@ class AgentActivity : Activity() {
                         }, true, keepCockpit = workWindowHost.isShowing)
                     }
                 }
+            }
+            IMAGE_ANALYSIS_REQUEST, VIDEO_ANALYSIS_REQUEST -> {
+                val selection = pendingImageSelection ?: return
+                if (selection.requestCode != requestCode) return
+                pendingImageSelection = null
+                if (!currentImageSelection(selection)) return
+                val uri = data?.data
+                if (resultCode == RESULT_OK && uri != null) {
+                    val returned = ReturnedImage(uri, selection)
+                    if (foregroundLearningActive) analyzeSelectedImage(returned)
+                    else pendingReturnedImage = returned
+                } else addAssistantMessage(if (selection.video) at.heinz.deviceai.vision.ImageAnswerText.NO_VIDEO_CHOSEN
+                    else at.heinz.deviceai.vision.ImageAnswerText.NO_PHOTO_CHOSEN, true,
+                    keepCockpit = activeWorkArea == ContinuumWorkArea.START, allowMaya = selection.allowMaya)
             }
             PDF_DOCUMENT_REQUEST, in PDF_SELECTION_CODE_FIRST..PDF_SELECTION_CODE_LAST -> {
                 val selection = pendingDocumentSelection ?: return

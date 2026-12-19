@@ -48,7 +48,9 @@ object LocalModelHost {
                 contextCapacitySelector = { modelLimit ->
                     LocalModelContextWindow.choose(modelLimit, app.localModelResourceSnapshot(),
                         runCatching { power?.isPowerSaveMode }.getOrNull())
-                }, acceleration = acceleration)
+                }, acceleration = acceleration,
+                // Image input: the vision part's own crash-loop guard (Gemma is restored at every app start).
+                visionGuard = LocalVisionStartHost.guard(app))
             // The owner's "Gehirn" setting decides per call; the thermal and memory guards wrap only the
             // on-device runtime, because Claude computes nothing on the device. STOP reaches both.
             val brain = brain(app)
@@ -83,6 +85,9 @@ object LocalModelHost {
                 start(callback) { native.streamThinking(prompt, it) }
             override fun respondToTools(responses: List<LocalToolResponse>, callback: LocalInferenceCallback) =
                 start(callback) { native.respondToTools(responses, it) }
+            // Pictures are a generation like the others: same memory refusal before the native call.
+            override fun streamImages(request: LocalImageRequest, callback: LocalInferenceCallback) =
+                start(callback) { native.streamImages(request, it) }
         }
         val runtime = LocalModelThermalGuard.wrap(memoryGuarded, status)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) runCatching {

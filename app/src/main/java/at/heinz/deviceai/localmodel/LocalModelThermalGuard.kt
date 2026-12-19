@@ -73,6 +73,10 @@ object LocalModelThermalGuard {
         override fun respondToTools(responses: List<LocalToolResponse>, callback: LocalInferenceCallback) =
             guarded(callback) { delegate.respondToTools(responses, it) }
 
+        // Image questions heat the device like any generation: refused at SEVERE, stopped when it gets too hot.
+        override fun streamImages(request: LocalImageRequest, callback: LocalInferenceCallback) =
+            guarded(callback) { delegate.streamImages(request, it) }
+
         private fun guarded(callback: LocalInferenceCallback, start: (LocalInferenceCallback) -> Unit) {
             // Register before sampling Android.
             val run = Run()

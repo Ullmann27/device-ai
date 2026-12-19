@@ -59,6 +59,16 @@ internal class SelectableModelRuntime(
     override fun respondToTools(responses: List<LocalToolResponse>, callback: LocalInferenceCallback) =
         active.respondToTools(responses, callback)
 
+    /** Pictures stay on the device: the image input shown to the owner is always the on-device model's. */
+    override val imageSupport: LocalImageSupport get() = local.imageSupport
+
+    /**
+     * Routed by the request, not by the brain switch: only a request that carries the owner's approval for exactly
+     * this content goes to the cloud runtime (which checks that approval again); every other one stays on the device.
+     */
+    override fun streamImages(request: LocalImageRequest, callback: LocalInferenceCallback) =
+        if (request.cloudApproval != null) claude.streamImages(request, callback) else local.streamImages(request, callback)
+
     override fun cancel() {
         runCatching { claude.cancel() }
         local.cancel()

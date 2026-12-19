@@ -195,6 +195,37 @@ class ClaudeModelRuntime internal constructor(
     override fun streamThinking(prompt: String, callback: LocalInferenceCallback) =
         startPrompt(Kind.WORKER, prompt, callback)
 
+    /** Approvals already used once; an owner approval sends at most one request. */
+    private val imageApprovals = ClaudeImageApprovals()
+
+    /**
+     * Pictures to the cloud model – only with the owner's approval for exactly this request (checked again here:
+     * same content, unexpired, unused, within the cloud limits) and under the same consent, key and spending checks
+     * as every Claude turn. One user turn without history, tools, server tools or memory: the pictures and the
+     * question, nothing else. Without a valid approval nothing leaves the device.
+     */
+    override fun streamImages(request: LocalImageRequest, callback: LocalInferenceCallback) {
+        val run = begin(Kind.DIALOGUE, callback, request.question.length)
+        ClaudeImageRequest.refusal(request, imageApprovals, System.currentTimeMillis())
+            ?.let { return finish(run, LocalInferenceEvent.Failed(it)) }
+        ClaudeLocalOnlyGuard.promptRefusal(request.question)?.let { return finish(run, LocalInferenceEvent.Failed(it)) }
+        if (DeviceLocalOnlyText.carriedIn(request.question))
+            return finish(run, LocalInferenceEvent.Failed(ClaudeBrainFailure.LOCAL_ONLY_MESSAGE_CONTENT))
+        val current = settings()
+        preflight(current.model)?.let { return finish(run, LocalInferenceEvent.Failed(it)) }
+        val conversation = Conversation(
+            model = current.model,
+            effort = current.effortFor(false),
+            maxTokens = ClaudeImageRequest.MAX_OUTPUT_TOKENS.toLong(),
+            system = systemBlocks(listOf(ClaudeImageRequest.SYSTEM)),
+            tools = emptyList(),
+            messages = listOf(ClaudeImageRequest.message(request)),
+            pendingToolUses = emptyList(),
+            rounds = 0,
+            approximateCharacters = ClaudeImageRequest.approximateCharacters(request))
+        workers.execute { exchange(run, conversation) }
+    }
+
     override fun respondToTools(responses: List<LocalToolResponse>, callback: LocalInferenceCallback) {
         val payload = LocalToolContinuation.text(responses)
         val run = begin(Kind.TOOLS, callback, payload?.length ?: 0)
