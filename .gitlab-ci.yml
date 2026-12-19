@@ -35,7 +35,9 @@ variables:
   - |
     set -euo pipefail
     apt-get update -qq
-    apt-get install -y -qq --no-install-recommends unzip curl xz-utils ca-certificates > /dev/null
+    # Die Temurin-Images enthalten kein git; der Bau-Job prüft damit den ausgecheckten Commit.
+    apt-get install -y -qq --no-install-recommends unzip curl xz-utils ca-certificates git > /dev/null
+    git config --global --add safe.directory "$CI_PROJECT_DIR"
     mkdir -p "$ANDROID_HOME/cmdline-tools"
     curl -fsSL -o /tmp/cmdline-tools.zip "https://dl.google.com/android/repository/$CMDLINE_TOOLS_ZIP"
     unzip -q /tmp/cmdline-tools.zip -d "$ANDROID_HOME/cmdline-tools"
