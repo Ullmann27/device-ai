@@ -92,15 +92,15 @@ Reihenfolge = Bearbeitungsreihenfolge. Ein Paket mit „WARTET" wird übersprung
 
 | Nr. | Paket | Umfang | Zustand |
 |---|---|---|---|
-| 1 | Tafel | Große, animierte Schrittanzeige in der Kommando-03-Bühne auf Grundlage der vorhandenen Auftragsleiste (`#native-order-rail`); nur `native-layer.css`/`native-bridge.js`; Renderbilder Telefon und Fold | OFFEN |
-| 2 | Figur-Paketierung | Werkzeug, das eine Meshy-Datei mit Skelett und Bewegungen prüft (Knochen, Clips, Größe) und für Filament vorbereitet; Lader für eine Figur mit Skelett in der vorhandenen Raum-Bühne hinter dem bestehenden Cinema-Schalter | OFFEN (mit Figur 1 als Prüfdatei möglich) |
+| 1 | Tafel | Große, animierte Schrittanzeige in der Kommando-03-Bühne auf Grundlage der vorhandenen Auftragsleiste (`#native-order-rail`); nur `native-layer.css`/`native-bridge.js`; Renderbilder Telefon und Fold | TEILWEISE · Tafel des Holo-Decks (`[[TAFEL | …]]`, sprachsynchron) im Integrationszweig `claude/continuum-apk-integration-20261218` (#897, Stand `4aecc23b`, nicht in der Basis); eine Schrittanzeige aus `#native-order-rail` ist nicht gebaut · Abgleich offen |
+| 2 | Figur-Paketierung | Werkzeug, das eine Meshy-Datei mit Skelett und Bewegungen prüft (Knochen, Clips, Größe) und für Filament vorbereitet; Lader für eine Figur mit Skelett in der vorhandenen Raum-Bühne hinter dem bestehenden Cinema-Schalter | TEILWEISE · Figur-Spur in `avatar/stagecraft` (u. a. `MeshyClipCatalog.kt`, `MeshyShoppingList.kt`) im Integrationszweig #897; Prüfwerkzeug und Lader mit Figur 1 nicht abgeglichen |
 | 3 | Figur im Raum | Zustände Ruhe, Zuhören, Nachdenken, Sprechen, Begrüßen an die Meshy-Bewegungen binden | WARTET auf Figur-Entscheidung und Bewegungen |
-| 4 | WLAN-Geräte finden | Suche per SSDP und mDNS, Geräteliste mit Marke und Typ, Werkzeug `home_devices_scan` | OFFEN |
-| 5 | Fernseher steuern | Ein/Aus (Wake-on-LAN, Herstellerschnittstelle), Sender, Lautstärke, Tasten; je Marke ein Adapter; jede Aktion über die vorhandene Werkzeug-Freigabe | OFFEN nach Paket 4 |
-| 6 | Handy-Fähigkeiten | Musik steuern, Anruf starten, SMS senden, Wecker und Timer, Lautstärke, Navigation; jeweils mit Bestätigung | OFFEN |
+| 4 | WLAN-Geräte finden | Suche per SSDP und mDNS, Geräteliste mit Marke und Typ, Werkzeug `home_devices_scan` | VORHANDEN im Integrationszweig #897 (`smarthome/SsdpMessages.kt` u. a.); Umfang (mDNS, Werkzeugname) nicht abgeglichen · nicht gerätebestätigt |
+| 5 | Fernseher steuern | Ein/Aus (Wake-on-LAN, Herstellerschnittstelle), Sender, Lautstärke, Tasten; je Marke ein Adapter; jede Aktion über die vorhandene Werkzeug-Freigabe | VORHANDEN im Integrationszweig #897 (`smarthome/WakeOnLan.kt`, `smarthome/HomeTvAppControl.kt`) · nicht gerätebestätigt |
+| 6 | Handy-Fähigkeiten | Musik steuern, Anruf starten, SMS senden, Wecker und Timer, Lautstärke, Navigation; jeweils mit Bestätigung | VORHANDEN im Integrationszweig #897 (Paket `phone/`); Umfang gegen diese Liste nicht abgeglichen · nicht gerätebestätigt |
 | 7 | Weckwort | Dauerhaftes Lauschen auf „Hey Jarvis" mit lokalem Erkennungsmodell, Stromverbrauch begrenzt | WARTET (Lizenzfrage, Abschnitt 6) |
 | 8 | Bilder ins lokale Modell | Bildeingang für Gemma 4 E4B verdrahten; Video über Einzelbilder; lange Videos über das Cloud-Modell | OFFEN |
-| 9 | Dokumente | Moderne PDF-Vorlagen (Titelseite, Inhaltsverzeichnis, Diagramme), lange Dokumente abschnittsweise | OFFEN |
+| 9 | Dokumente | Moderne PDF-Vorlagen (Titelseite, Inhaltsverzeichnis, Diagramme), lange Dokumente abschnittsweise | TEILWEISE · Dokument-Studio im Integrationszweig #897; Abgleich offen |
 | 10 | Android Auto | Eigene Fahrzeugansicht mit Sprache und Fahrzeugwerten; echte Motordaten über OBD-II-Adapter | WARTET (Adapter und Fahrzeug, Abschnitt 6) |
 | 11 | Raum als Startansicht | Zusätzliches Stilprofil, kein Ersatz der vom Besitzer gewählten Kommando-03-Ansicht | WARTET auf Paket 3 |
 | 12 | Gedächtnis und Kontext | Größerer Kontext erst nach Messung am Gerät; Verknüpfung von Erinnerungen | OFFEN |
@@ -126,3 +126,6 @@ freihändiges Gespräch mit Unterbrechen, Auftragsleiste mit echten Schritten.
 - 17.12.2026: #881, #882 angelegt.
 - 18.12.2026: Meshy-Figur 1 mit Skelett erzeugt, geprüft, gesichert; Vorlage 3 erstellt; dieser Plan angelegt;
   täglicher Lauf eingerichtet (täglich 02:41 Uhr Wiener Zeit, erster Lauf 19.12.2026).
+- 19.12.2026 (täglicher Lauf): kein neues Paket begonnen. Die Arbeitsliste war nicht mehr aktuell: Mehrere Pakete sind im
+  Integrationszweig #897 bereits vorhanden (Zustände oben, nur nach vorhandenen Dateien, Umfang nicht abgeglichen).
+  Nächstes echtes OFFEN-Paket: Nr. 8 (Bilder ins lokale Modell).

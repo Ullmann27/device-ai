@@ -3,7 +3,7 @@
 ## Stand
 
 - Zweig `claude/continuum-waechter-20261218`, Arbeitsverzeichnis `/home/user/wt/waechter`.
-- Basis `e92a67f7` (APK-Integration), Kopf `0052f812` (8 Commits, gepusht, kein Merge).
+- Basis `e92a67f7` (APK-Integration), Kopf `b9660f8d` (gepusht, kein Merge). Erbauer bis `0052f812`, Gegenprüfung Recht bis `018e7d30`, Gegenprüfung Technik `56a9c291..b9660f8d`.
 - Entwurf: https://github.com/Ullmann27/device-ai/pull/914 (Ziel `claude/continuum-apk-integration-20261218`).
 - Spezifikation: `/tmp/claude-0/s/940099583528/scratchpad/beste-idee-spec.md`.
 - Paket `at.heinz.deviceai.duewatch`, Spur `OwnerIntentLane.DUE_WATCH`.
@@ -34,6 +34,12 @@ Grundsätze:
 - Wiederkehrende Erinnerungen (Koordinator-Entscheidung 2):
   - Die Spur nimmt den Satz an und sagt ehrlich, dass sie wiederkehrende Erinnerungen nicht führt.
   - Nur nach Ja öffnet sie den Kalender-Editor mit dem ersten Termin.
+- Nachtrag Gegenprüfung Technik (Einzelheiten unten):
+  - Erkenner: keine Verneinung, Bedingung, Ort, Rückblick, keine zwei Aufträge in einem Satz; Fristfall nur aus dem eigenen Bericht über ein Schreiben (keine Frage ohne „?“, kein Auftrag eines anderen Gebiets); „noch nicht abgeholt“ gilt nicht als abgeholt.
+  - Erinnerungen in Minuten oder Stunden: ein ehrlicher Satz (kein Wecker, Timer in der Uhr-App), nichts gemerkt.
+  - Jede Antwort geht mit leerer Anfrage (`OwnerDueLane.NO_CONTEXT`) an den Host: nichts davon kommt in den Modellkontext. Die Bühnen-Überschrift ist dadurch leer.
+  - Ganztägige Kalendervorschläge von UTC-Mitternacht bis UTC-Mitternacht.
+  - Gescheitertes Ändern/Löschen wird ehrlich gesagt; nach dem Editor keine Aussage über den Kalender.
 - Jede Rückfrage wartet nur auf den unmittelbar nächsten Zug des Besitzers im selben Chat (`host.ownerTurn`):
   - höchstens 2 Minuten, nach dem Öffnen des Kalenders 10 Minuten;
   - nimmt ein anderer Weg den Zug (Modell, frühere Spur), ist die Frage vorbei; ein späteres „Ja“ öffnet keinen Kalender und löscht nichts;
@@ -41,7 +47,16 @@ Grundsätze:
 
 ## Getestet
 
-Befehl:
+Stand nach der Gegenprüfung Technik (`b9660f8d`): 97 Testquellen (die 94 unten, `DueLegalReviewTest`,
+`AustrianDeadlinesCrossCheckTest`, `DueTechReviewTest`) und 91 Klassen, alle 91 in den Ergebnisdateien:
+
+    ERGEBNIS tests=1144 failures=0 errors=0 skipped=0
+    gradle rc=0
+
+- `git merge-tree` gegen die APK-Integration `8e991b53`: ohne Konflikt (nicht gebaut im zusammengeführten Stand).
+- Überschneidungsbericht unverändert „Überschneidungen (3)“; waechter nur bei der bekannten Wassertrinken-Zeile.
+
+Stand des Erbauers – Befehl:
 
     bauen.sh /home/user/wt/waechter meine-tests.txt <88 Klassen>
 
@@ -119,7 +134,7 @@ Bühne im echten Browser (Chromium, Playwright):
 
 ## Nicht geprüft (nur auf dem Gerät, Fold7)
 
-1. Samsung-Kalender: Der Editor zeigt Titel, Beschreibung und ganztägig am richtigen Tag, in Winter und Sommer. Bei falschem Tag den Beginn auf UTC-Mitternacht umstellen.
+1. Samsung-Kalender: Der Editor zeigt Titel, Beschreibung und ganztägig am richtigen Tag, in Winter und Sommer. Der Beginn steht seit der Gegenprüfung Technik auf UTC-Mitternacht (AOSP-Editor, CalendarContract). In Wien ist das 01:00 bzw. 02:00 Ortszeit, also derselbe Tag, ob der Kalender UTC oder Ortszeit liest. Ob Samsung dann einen zweiten Tag zeigt, nur auf dem Gerät.
 2. Timed-Vorhaben: 15-Minuten-Termin zur richtigen Uhrzeit; die Kalender-Erinnerung kommt auch bei geschlossener App.
 3. READ_CALENDAR: Der Dialog erscheint; die Rückprüfung findet den Marker in der Beschreibung. Auch nach frisch erteilter Freigabe kommt die Antwort (die Freigabe kommt vor onResume zurück, vgl. Brett 100).
 4. Rückkehr aus dem Kalender: Die Frage „gespeichert“ besteht noch, auch nach Auf- und Zuklappen.
@@ -131,6 +146,9 @@ Bühne im echten Browser (Chromium, Playwright):
    - Die Bühnen-Befunde oben (D3 auf dem Telefon, Tafel und blasse Zeitachse auf dem Fold, gekürzte Titel).
 7. Briefing: gesprochener Fristsatz und Kartenzeile; Begrüßungshinweis nur in „Aktiv“.
 8. Antwortzeit unter 300 ms (ohne Kalenderabfrage).
+9. Bühne ohne Überschrift für dieses Gebiet (Folge der Behebung zum Modellkontext): wirkt das richtig?
+10. „Stopp“ per Stimme während einer offenen Rückfrage oder während der Kalender gelesen wird.
+11. Der Satz zu Erinnerungen in Minuten oder Stunden, gesprochen.
 
 ## Quellen (RIS, geltende Fassungen, gelesen am 18.12.2026, Abfragen ohne persönliche Daten)
 
@@ -159,6 +177,9 @@ Adresse jeweils `https://ogd.ris.bka.gv.at/Dokumente/Bundesnormen/<NOR>/<NOR>.ht
 - § 13, § 16 ZustG und § 89a GOG kamen gegenüber § 16 der Spezifikation dazu (persönliche Übergabe; Zustelldienste
   auch für Gerichte).
 - Eigene Nachrechnung der Prüfvektoren: `/tmp/claude-0/s/940099583528/scratchpad/waechter-ref/ref.py` (nur Prüfhilfe).
+- Technik (Gegenprüfung Technik), ohne Gerät: Android `CalendarContract.Events` – ein ganztägiger Termin hat die Zeitzone
+  UTC und Beginn und Ende auf Mitternacht; der AOSP-Kalender liest ganztägige Zeiten aus `ACTION_INSERT` in UTC.
+  Samsung ist nicht geprüft.
 
 ## Anschlussstellen (geteilte Dateien, nur hinzugefügt)
 
@@ -175,6 +196,8 @@ Sieben bestehende Zeilen bekamen nur ein Komma oder eine Verlängerung.
 | `AgentActivity.kt` | Briefing-Adapter `override fun due(...)` über `DueBriefing.summary`; zweiter `OwnerSuggestionProvider` mit `DueBriefing.greeting` |
 | `OwnerContextSuggestions.kt` | ein Satz im Kommentar |
 | Tests | `AreaRecognizerOverlapTest` (when-Zweig `DUE_WATCH -> "waechter"`, sechs Sätze); `ClaudeAbilityCatalogueTest` (Zweig `due_watch` und Schlüssel) |
+
+Die Gegenprüfungen Recht und Technik haben keine geteilte Datei geändert (nur `duewatch/` und dessen Testdaten).
 
 Nicht eingetragen: `understanding/AreaOrders.kt`.
 - Die Weiche fragt registrierte Spuren schon über `ownerAreaLanes.winner(it)` (AgentActivity, `otherLaneTakes`).
@@ -209,9 +232,19 @@ An den Besitzer:
 An den Koordinator:
 1. Der Katalog hat jetzt 7 452 von 7 500 Zeichen. Bei weiteren Fähigkeiten muss die Grenze steigen.
 2. Das Prüfskript `holo-deck.checks.mjs` erwartet D1–D4 für fremde Wiedergaben. Soll es über eine Umgebungsvariable abschaltbar werden?
-3. Der Schluss des PR-Texts wird auf dem Weg zu GitHub ersetzt (wie Brett 094): gesendet wurde die verlangte Zeile mit „Generated with Claude Code“ und der Sitzungs-Adresse; gespeichert sind die Sitzungs-Adresse und ein angehängtes „Generated by Claude Code“.
+3. Der Schluss des PR-Texts wird auf dem Weg zu GitHub ersetzt (wie Brett 094): gesendet wurde die verlangte Zeile mit „Generated with Claude Code“ und der Sitzungs-Adresse; gespeichert sind die Sitzungs-Adresse und ein angehängtes „Generated by Claude Code“. Bei der Gegenprüfung Technik wieder so (zwei Versuche, `-f body=…` und `--input`).
 4. Die Bühnen-Befunde: D3 auf dem Telefon nach zwei bis drei Punkten abgeschnitten; Tafel-Überschriften im Zwei-Spalten-Raster des Fold.
 5. `ownerAreaLanes.reset()` wird beim Chatwechsel nie gerufen (Brett 093). Die Spur bindet deshalb selbst: offene Fragen an Chat und Zug; den wartenden Fall, den letzten Rechenweg und den Satz „keine Rechtsberatung“ an den Chat.
+6. Gegenprüfung Technik: Eine Spur-Antwort mit Anfrage landet als Zug des Besitzers im Modellkontext
+   (`addNonModelReply` → `LocalContextRetentionPolicy.apply` → `recordNonModel`). waechter übergibt deshalb eine leere
+   Anfrage; dann fehlt die Bühnen-Überschrift. Wunsch: eine Host-Art, die eine Überschrift zeigt, aber nichts festhält
+   (oder eine `NonModelReplyKind`, die die Anfrage nicht aufnimmt). Andere Spuren mit vertraulichen Sätzen haben
+   denselben Weg.
+7. Ein „Stopp“ per Stimme beendet offene Rückfragen der Spuren nicht und verwirft späte `runJob`-Ergebnisse nicht
+   (gemeinsamer Ablauf).
+8. Die gemeinsame Satzliste in `AreaRecognizerOverlapTest` ist nicht erweitert; zwei Sätze, die auch dokumente und handy
+   erkennen, stehen im Gebietstest („Öffne das PDF mit dem Beschluss, den ich bekommen habe“, „Schreib Anna eine SMS: Ich habe
+   einen Beschluss bekommen“). waechter nimmt sie jetzt nicht mehr.
 
 An verstehen: DUE_SOON steht neben THINK_ALONG und fährt nie im Modellzug mit.
 
@@ -242,3 +275,38 @@ Offen:
 - Bühne: Die Tafel des Fold stellt ab fünf Zeilen zeilenweise zwei Spalten; bei S1 steht „Ergebnis“ über der Hemmungszeile. Auf dem Telefon zeigt D3 nur zwei Punkte. Beides liegt in der geteilten Bühne.
 
 Pflichtlauf (96 Testquellen, 90 Klassen): `ERGEBNIS tests=1132 failures=0 errors=0 skipped=0`, gradle rc=0.
+
+## Gegenprüfung Technik (18.12.2026, Stand b9660f8d)
+
+Unabhängige Prüfung am Stand 018e7d30: Erkenner (a), Rückfragen (b), Merkbuch (c), Kalender (d), Bühne (e),
+Anschlüsse und Weg in den Modellkontext (f), ehrliche Sätze (g), Gegenprobe (h). Jeder Mangel zuerst rot in
+`DueTechReviewTest` (am alten Stand tests=12, failures=11, gradle rc=1), dann in vier Commits behoben:
+
+- hoch: Sätze zu Fristen und Vorhaben kamen über die Anfrage jeder Antwort in den Modellkontext und in den gespeicherten
+  Gesprächsverlauf. Jetzt leere Anfrage (`NO_CONTEXT`), Test mit dem echten `LocalConversationContext`.
+- mittel: Verneinte Erinnerungen und Notizen wurden gemerkt („nicht an die Vignette“).
+- mittel: Bedingung, Ort, Rückblick wurden Vorhaben (16 Sätze, etwa „wenn ich in Linz bin“); vage Zeiten im Titel.
+- mittel: Zwei Aufträge oder zwei Tage in einem Satz wurden ein Vorhaben.
+- mittel: 35 fremde Sätze begannen einen Fristfall (Aufträge anderer Gebiete, Fragen ohne „?“, Verneinungen).
+- mittel: „noch nicht abgeholt“ galt als abgeholt; „ab Montag“ wurde der vergangene Montag.
+- mittel: Ganztägiger Kalendervorschlag begann um Mitternacht Ortszeit (für 04.01.2027 also 2027-01-03T23:00Z); jetzt
+  UTC-Mitternacht.
+- niedrig: Gescheiterte Änderung sagte „in meiner Liste steht es nicht“; jetzt „meine Liste ist unverändert“.
+- niedrig: `DueFileStore.delete` übersah eine nicht löschbare Datei; „Gelöscht“ kam trotzdem.
+- niedrig: „nein“/„passt schon“ nach dem Editor behauptete „kein Kalendereintrag“.
+- niedrig: „in zehn Minuten“ fragte „Wann?“; jetzt ein ehrlicher Satz, nichts gemerkt.
+
+Gegenprobe: neun Regeln absichtlich falsch, `ERGEBNIS tests=109 failures=14 errors=0 skipped=0`, gradle rc=1; jede
+falsche Regel wurde rot (Zug-Bindung, kaputtes Buch, Nein öffnet Kalender, Verneinung, Modellkontext, UTC, fremde
+Sätze, „noch nicht abgeholt“, Löschfehler). Danach zurückgestellt.
+
+Bild (Chromium, Fold und Telefon, selbst angesehen): D2 „17 Tage, bis Mo 04.01.2027“, D3 mit vier Punkten (Telefon:
+zwei), Tafel 8/8 mit Paragraphen; Liste lang 7/7 mit richtigen Resttagen; oben „Dein Raum · Deine Intelligenz“ statt
+des Satzes des Besitzers. Bilder: `/tmp/claude-0/s/940099583528/scratchpad/waechter-bilder/technik-*.png`.
+
+Offen (niedrig, nicht behoben): kein `fsync` beim Schreiben; Zeitzone beim Bau festgehalten; `"v": 1.5` gilt als
+Version 1; G12 bietet gemeinsames Ansehen ohne Weg dazu; Sätze Dritter und Sätze in geraden Anführungszeichen beginnen
+einen Fall; „Stopp“ (gemeinsam); Abwägung: „Kam heute ein Brief vom Gericht“ ohne „?“ gilt als Frage, „falls ich es
+vergesse“ als Bedingung.
+
+Pflichtlauf (97 Testquellen, 91 Klassen): `ERGEBNIS tests=1144 failures=0 errors=0 skipped=0`, gradle rc=0.
