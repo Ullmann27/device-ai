@@ -1,13 +1,18 @@
 # Continuum Lokal – Code 74 (0.3.73) über GitLab bauen und nach Besitzerfreigabe originalsignieren.
 #
-# bauen:            läuft bei jedem Push des Zweigs claude/continuum-apk-integration-20261218. Ergebnis ist eine
-#                   unsignierte APK als internes Zwischenergebnis: nicht installierbar, kein Update.
+# bauen:             läuft bei jedem Push des Zweigs claude/continuum-apk-integration-20261218. Ergebnis ist eine
+#                    unsignierte APK als internes Zwischenergebnis: nicht installierbar, kein Update.
 # originalsignieren: manueller Job. Er läuft nur, wenn der Besitzer ihn in GitLab für genau diese Pipeline und damit
-#                   für genau diesen Commit startet. Er braucht die CI/CD-Variablen CONTINUUM_LOCAL_SIGNING_P12_BASE64
-#                   und CONTINUUM_LOCAL_SIGNING_PASSWORD. Nur der Besitzer trägt sie ein: geschützt, maskiert und mit dem
-#                   Umgebungsbereich continuum-original-signing, damit nur dieser Job sie erhält. Vor dem Signieren
-#                   prüft der Job den Fingerabdruck des Originalzertifikats. Schlüssel und Passwort werden nie gedruckt,
-#                   kopiert oder als Artefakt abgelegt.
+#                    für genau diesen Commit startet. Den Originalschlüssel hinterlegt nur der Besitzer, wahlweise
+#                    a) als Datei unter Einstellungen > CI/CD > Secure files (genau eine .p12- oder .pfx-Datei) oder
+#                    b) als CI/CD-Variable CONTINUUM_LOCAL_SIGNING_P12_BASE64 (Base64-Text der P12-Datei).
+#                    Dazu kommt die CI/CD-Variable CONTINUUM_LOCAL_SIGNING_PASSWORD (maskiert; ohne "Protect variable",
+#                    solange dieser Zweig nicht geschützt ist). Vor dem Signieren prüft der Job den Fingerabdruck des
+#                    Originalzertifikats. Schlüssel und Passwort werden nie gedruckt, kopiert oder als Artefakt abgelegt.
+# Paketlager:        Beide Jobs legen eine kurze Statusmeldung ohne Geheimnisse im Paketlager dieses privaten Projekts
+#                    ab (Paket continuum-ci-status, Version = Commit-SHA, Datei = Jobname). Der Signier-Job legt dort
+#                    nach bestandener Prüfung auch die originalsignierte APK mit Prüfsummen ab (Paket continuum-local).
+#                    So lassen sich Ergebnis und APK mit einem Lesezugang zum Paketlager abholen, ohne API-Schlüssel.
 # Die Werkzeugstände entsprechen dem GitHub-Workflow continuum-einfach-apk.yml: Gradle 8.11.1, JDK 21 zum Bauen,
 # JDK 17 zum Signieren, Build-Tools 35.0.0, Node 24.22.2.
 
@@ -30,13 +35,43 @@ variables:
   CMDLINE_TOOLS_ZIP: "commandlinetools-linux-13114758_latest.zip"
   NODE_VERSION: "24.22.2"
   GIT_DEPTH: "1"
+  STATUS_PAKET: "continuum-ci-status"
+  RELEASE_PAKET: "continuum-local"
+
+# Statusmeldung ins Paketlager. Sie enthält Jobdaten, den zuletzt erreichten Schritt und nur beim Bau-Job das Ende des
+# Bauprotokolls; der Signier-Job schreibt nie Protokollzeilen hinein. Ein Fehler beim Ablegen lässt keinen Job
+# scheitern. curl ist in den Temurin-Images enthalten.
+.status_funktionen: &status_funktionen
+  - |
+    schritt() {
+      printf '%s\n' "$1" > "$CI_PROJECT_DIR/.ci-schritt"
+      echo "== $1"
+    }
+    status_melden() {
+      datei="$CI_PROJECT_DIR/.ci-status-$CI_JOB_NAME.txt"
+      {
+        printf 'job=%s\nstatus=%s\npipeline=%s\njob_id=%s\ncommit=%s\nzeit=%s\nrunner=%s\ncpus=%s\n' \
+          "$CI_JOB_NAME" "$1" "$CI_PIPELINE_ID" "$CI_JOB_ID" "$CI_COMMIT_SHA" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+          "${CI_RUNNER_DESCRIPTION:-unbekannt}" "$(nproc 2>/dev/null || echo unbekannt)"
+        grep -E '^(MemTotal|MemAvailable):' /proc/meminfo 2>/dev/null || true
+        printf 'schritt=%s\n' "$(cat "$CI_PROJECT_DIR/.ci-schritt" 2>/dev/null || echo start)"
+        if [ "$CI_JOB_NAME" = "bauen" ] && [ -f "$CI_PROJECT_DIR/bau.log" ]; then
+          echo "--- letzte Zeilen des Bauprotokolls"
+          tail -n 150 "$CI_PROJECT_DIR/bau.log"
+        fi
+      } > "$datei" 2>/dev/null
+      curl -sS --fail --retry 3 --max-time 120 --header "JOB-TOKEN: $CI_JOB_TOKEN" --upload-file "$datei" \
+        "$CI_API_V4_URL/projects/$CI_PROJECT_ID/packages/generic/$STATUS_PAKET/$CI_COMMIT_SHA/$CI_JOB_NAME.txt" \
+        > /dev/null || echo "Statusmeldung konnte nicht im Paketlager abgelegt werden." >&2
+    }
 
 .android_werkzeuge: &android_werkzeuge
   - |
     set -euo pipefail
     apt-get update -qq
-    # Die Temurin-Images enthalten kein git; der Bau-Job prüft damit den ausgecheckten Commit.
-    apt-get install -y -qq --no-install-recommends unzip curl xz-utils ca-certificates git > /dev/null
+    # Die Temurin-Images enthalten kein git; der Bau-Job prüft damit den ausgecheckten Commit. jq liest im
+    # Signier-Job die Liste der Secure files.
+    apt-get install -y -qq --no-install-recommends unzip curl xz-utils ca-certificates git jq > /dev/null
     git config --global --add safe.directory "$CI_PROJECT_DIR"
     mkdir -p "$ANDROID_HOME/cmdline-tools"
     curl -fsSL -o /tmp/cmdline-tools.zip "https://dl.google.com/android/repository/$CMDLINE_TOOLS_ZIP"
@@ -48,41 +83,57 @@ bauen:
   stage: bauen
   image: eclipse-temurin:21-jdk-noble
   timeout: 100m
+  interruptible: true
   script:
+    # Der Bau sieht keine Signaturwerte, auch wenn sie eingetragen sind.
+    - unset CONTINUUM_LOCAL_SIGNING_P12_BASE64 CONTINUUM_LOCAL_SIGNING_PASSWORD CONTINUUM_LOCAL_SIGNING_FILE CONTINUUM_MENTOR_SIGNING_FILE CONTINUUM_MENTOR_SIGNING_PASSWORD
+    - *status_funktionen
+    - status_melden running
+    - schritt "Werkzeuge installieren"
     - *android_werkzeuge
     - |
       set -euo pipefail
-      test "$(git rev-parse HEAD)" = "$CI_COMMIT_SHA"
-      "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-36" "build-tools;35.0.0" > /dev/null
-      curl -fsSL "https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-x64.tar.xz" | tar -xJ -C /opt
-      export PATH="/opt/node-v${NODE_VERSION}-linux-x64/bin:$PATH"
-      node --version
-      # Der Bau sieht keine Signaturwerte, auch wenn sie falsch eingetragen wären.
-      unset CONTINUUM_LOCAL_SIGNING_P12_BASE64 CONTINUUM_LOCAL_SIGNING_PASSWORD
-      unset CONTINUUM_LOCAL_SIGNING_FILE CONTINUUM_MENTOR_SIGNING_FILE CONTINUUM_MENTOR_SIGNING_PASSWORD
-      chmod +x gradlew
-      ./gradlew --no-daemon --max-workers=1 --console=plain \
-        -Dorg.gradle.jvmargs='-Xmx2200m -XX:MaxMetaspaceSize=768m -XX:+UseSerialGC -XX:ActiveProcessorCount=2' \
-        -Pkotlin.compiler.execution.strategy=in-process \
-        -PdeviceAiMentorPreview=true -PcontinuumOwnerArm64=true \
-        -PcontinuumStandaloneVersionCode="$APK_CODE" -PcontinuumLocalRenderUnsigned=true \
-        :app:assembleRelease
-      apk=app/build/outputs/apk/release/app-release-unsigned.apk
-      test -s "$apk"
-      mkdir -p ausgabe
-      cp "$apk" ausgabe/Continuum-Unsigned.apk
-      printf 'source_sha=%s\npackage=%s\nversionCode=%s\nversionName=%s\n' \
-        "$CI_COMMIT_SHA" "$APK_PACKAGE" "$APK_CODE" "$APK_VERSION" > ausgabe/SOURCE.txt
-      tools="$ANDROID_HOME/build-tools/35.0.0"
-      "$tools/aapt2" dump badging ausgabe/Continuum-Unsigned.apk > ausgabe/BADGING.txt
-      grep -Fq "package: name='$APK_PACKAGE' versionCode='$APK_CODE' versionName='$APK_VERSION'" ausgabe/BADGING.txt
-      grep -Fxq "native-code: 'arm64-v8a'" ausgabe/BADGING.txt
-      if "$tools/apksigner" verify ausgabe/Continuum-Unsigned.apk > /dev/null 2>&1; then
-        echo "Unerwarteter Signaturzustand der unsignierten APK" >&2
-        exit 1
-      fi
-      (cd ausgabe && sha256sum Continuum-Unsigned.apk > SHA256SUMS-unsigniert.txt)
-      cat ausgabe/SOURCE.txt ausgabe/SHA256SUMS-unsigniert.txt
+      {
+        schritt "Commit prüfen"
+        if [ "$(git rev-parse HEAD)" != "$CI_COMMIT_SHA" ]; then
+          echo "Der ausgecheckte Commit weicht von $CI_COMMIT_SHA ab." >&2
+          exit 1
+        fi
+        schritt "Android-SDK und Node laden"
+        "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-36" "build-tools;35.0.0" > /dev/null
+        curl -fsSL "https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-x64.tar.xz" | tar -xJ -C /opt
+        export PATH="/opt/node-v${NODE_VERSION}-linux-x64/bin:$PATH"
+        node --version
+        schritt "Gradle-Bau"
+        chmod +x gradlew
+        ./gradlew --no-daemon --max-workers=1 --console=plain \
+          -Dorg.gradle.jvmargs='-Xmx2200m -XX:MaxMetaspaceSize=768m -XX:+UseSerialGC -XX:ActiveProcessorCount=2' \
+          -Pkotlin.compiler.execution.strategy=in-process \
+          -PdeviceAiMentorPreview=true -PcontinuumOwnerArm64=true \
+          -PcontinuumStandaloneVersionCode="$APK_CODE" -PcontinuumLocalRenderUnsigned=true \
+          :app:assembleRelease
+        schritt "unsignierte APK prüfen"
+        apk=app/build/outputs/apk/release/app-release-unsigned.apk
+        test -s "$apk"
+        mkdir -p ausgabe
+        cp "$apk" ausgabe/Continuum-Unsigned.apk
+        printf 'source_sha=%s\npackage=%s\nversionCode=%s\nversionName=%s\n' \
+          "$CI_COMMIT_SHA" "$APK_PACKAGE" "$APK_CODE" "$APK_VERSION" > ausgabe/SOURCE.txt
+        tools="$ANDROID_HOME/build-tools/35.0.0"
+        "$tools/aapt2" dump badging ausgabe/Continuum-Unsigned.apk > ausgabe/BADGING.txt
+        grep -Fq "package: name='$APK_PACKAGE' versionCode='$APK_CODE' versionName='$APK_VERSION'" ausgabe/BADGING.txt
+        grep -Fxq "native-code: 'arm64-v8a'" ausgabe/BADGING.txt
+        if "$tools/apksigner" verify ausgabe/Continuum-Unsigned.apk > /dev/null 2>&1; then
+          echo "Unerwarteter Signaturzustand der unsignierten APK" >&2
+          exit 1
+        fi
+        (cd ausgabe && sha256sum Continuum-Unsigned.apk > SHA256SUMS-unsigniert.txt)
+        cat ausgabe/SOURCE.txt ausgabe/SHA256SUMS-unsigniert.txt
+        schritt "fertig: unsignierte APK gebaut und geprüft"
+      } 2>&1 | tee "$CI_PROJECT_DIR/bau.log"
+  after_script:
+    - *status_funktionen
+    - status_melden "$CI_JOB_STATUS"
   artifacts:
     name: "continuum-code74-unsigniert-$CI_COMMIT_SHORT_SHA"
     paths:
@@ -101,28 +152,28 @@ originalsignieren:
     name: continuum-original-signing
   timeout: 40m
   script:
+    - *status_funktionen
+    - status_melden running
+    - schritt "Werkzeuge installieren"
     - *android_werkzeuge
     - |
       set -Eeuo pipefail
       set +x
       umask 077
+      api="$CI_API_V4_URL/projects/$CI_PROJECT_ID"
+      schritt "Build-Tools laden"
       "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "build-tools;35.0.0" > /dev/null
+      schritt "unsignierte APK aus dem Bau-Job prüfen"
       grep -Fxq "source_sha=$CI_COMMIT_SHA" ausgabe/SOURCE.txt
       grep -Fxq "package=$APK_PACKAGE" ausgabe/SOURCE.txt
       (cd ausgabe && sha256sum -c SHA256SUMS-unsigniert.txt)
-      if [ -z "${CONTINUUM_LOCAL_SIGNING_P12_BASE64:-}" ] || [ -z "${CONTINUUM_LOCAL_SIGNING_PASSWORD:-}" ]; then
-        echo "Signaturvariablen fehlen. Der Besitzer trägt sie in GitLab unter Einstellungen > CI/CD > Variablen ein." >&2
-        exit 1
-      fi
       dir="$(mktemp -d)"
       trap 'rm -rf "$dir"' EXIT
-      # Variable vom Typ Datei: der Wert ist ein Pfad. Typ Variable: der Wert ist der Base64-Text selbst.
-      if [ "${#CONTINUUM_LOCAL_SIGNING_P12_BASE64}" -lt 4096 ] && [ -f "$CONTINUUM_LOCAL_SIGNING_P12_BASE64" ]; then
-        base64 --decode "$CONTINUUM_LOCAL_SIGNING_P12_BASE64" > "$dir/original.p12"
-      else
-        printf '%s' "$CONTINUUM_LOCAL_SIGNING_P12_BASE64" | base64 --decode > "$dir/original.p12"
+      schritt "Passwort-Variable lesen"
+      if [ -z "${CONTINUUM_LOCAL_SIGNING_PASSWORD:-}" ]; then
+        schritt "FEHLT: CI/CD-Variable CONTINUUM_LOCAL_SIGNING_PASSWORD. Ist Protect variable angehakt, sieht dieser ungeschützte Zweig sie nicht."
+        exit 1
       fi
-      unset CONTINUUM_LOCAL_SIGNING_P12_BASE64
       if [ "${#CONTINUUM_LOCAL_SIGNING_PASSWORD}" -lt 4096 ] && [ -f "$CONTINUUM_LOCAL_SIGNING_PASSWORD" ]; then
         SIGN_PASS="$(cat "$CONTINUUM_LOCAL_SIGNING_PASSWORD")"
       else
@@ -130,16 +181,52 @@ originalsignieren:
       fi
       export SIGN_PASS
       unset CONTINUUM_LOCAL_SIGNING_PASSWORD
-      keytool -list -v -storetype PKCS12 -alias continuum-local \
-        -keystore "$dir/original.p12" -storepass:env SIGN_PASS > "$dir/keyinfo.txt" 2>/dev/null
-      grep -Fq "Entry type: PrivateKeyEntry" "$dir/keyinfo.txt"
+      schritt "Originalschlüssel laden"
+      if [ -n "${CONTINUUM_LOCAL_SIGNING_P12_BASE64:-}" ]; then
+        # Variable vom Typ Datei: der Wert ist ein Pfad. Typ Variable: der Wert ist der Base64-Text selbst.
+        if [ "${#CONTINUUM_LOCAL_SIGNING_P12_BASE64}" -lt 4096 ] && [ -f "$CONTINUUM_LOCAL_SIGNING_P12_BASE64" ]; then
+          base64 --decode "$CONTINUUM_LOCAL_SIGNING_P12_BASE64" > "$dir/original.p12"
+        else
+          printf '%s' "$CONTINUUM_LOCAL_SIGNING_P12_BASE64" | base64 --decode > "$dir/original.p12"
+        fi
+        quelle="CI/CD-Variable CONTINUUM_LOCAL_SIGNING_P12_BASE64"
+      else
+        curl -sS --fail --header "JOB-TOKEN: $CI_JOB_TOKEN" "$api/secure_files?per_page=100" > "$dir/secure-files.json"
+        jq '[.[] | select(.name | test("\\.(p12|pfx)$"; "i"))]' "$dir/secure-files.json" > "$dir/p12-dateien.json"
+        anzahl="$(jq 'length' "$dir/p12-dateien.json")"
+        if [ "$anzahl" != "1" ]; then
+          schritt "FEHLT: genau eine .p12- oder .pfx-Datei unter Einstellungen > CI/CD > Secure files (gefunden: $anzahl)."
+          exit 1
+        fi
+        datei_id="$(jq -r '.[0].id' "$dir/p12-dateien.json")"
+        datei_name="$(jq -r '.[0].name' "$dir/p12-dateien.json")"
+        soll="$(jq -r '.[0].checksum' "$dir/p12-dateien.json")"
+        curl -sS --fail --header "JOB-TOKEN: $CI_JOB_TOKEN" -o "$dir/original.p12" \
+          "$api/secure_files/$datei_id/download"
+        if [ "$(sha256sum "$dir/original.p12" | cut -d' ' -f1)" != "$soll" ]; then
+          schritt "ABBRUCH: Prüfsumme der Secure-File-Datei $datei_name stimmt nicht."
+          exit 1
+        fi
+        quelle="Secure file $datei_name"
+      fi
+      unset CONTINUUM_LOCAL_SIGNING_P12_BASE64
+      schritt "Schlüssel öffnen und Fingerabdruck prüfen ($quelle)"
+      if ! keytool -list -v -storetype PKCS12 -alias continuum-local \
+          -keystore "$dir/original.p12" -storepass:env SIGN_PASS > "$dir/keyinfo.txt" 2>/dev/null \
+          || ! grep -Fq "Entry type: PrivateKeyEntry" "$dir/keyinfo.txt"; then
+        schritt "ABBRUCH: $quelle lässt sich mit dem Passwort nicht öffnen, oder der Alias continuum-local fehlt."
+        exit 1
+      fi
       cert="$(sed -n 's/^[[:space:]]*SHA256: //p' "$dir/keyinfo.txt" | head -n1 | tr -d ':' | tr '[:upper:]' '[:lower:]')"
       if [ "$cert" != "$ORIGINAL_CERT_SHA256" ]; then
+        schritt "ABBRUCH: $quelle ist nicht der Originalschlüssel (Zertifikat $cert). Keine Signatur."
         echo "Der eingetragene Schlüssel ist nicht der Originalschlüssel. Abbruch ohne Signatur." >&2
         exit 1
       fi
+      schritt "signieren und prüfen"
       tools="$ANDROID_HOME/build-tools/35.0.0"
-      out="release/Continuum-Code${APK_CODE}.apk"
+      name="Continuum-Code${APK_CODE}.apk"
+      out="release/$name"
       "$tools/zipalign" -P 16 -f 4 ausgabe/Continuum-Unsigned.apk "$dir/aligned.apk"
       mkdir -p release
       "$tools/apksigner" sign --ks "$dir/original.p12" \
@@ -154,11 +241,26 @@ originalsignieren:
       "$tools/aapt2" dump badging "$out" > release/BADGING.txt
       grep -Fq "package: name='$APK_PACKAGE' versionCode='$APK_CODE' versionName='$APK_VERSION'" release/BADGING.txt
       grep -Fxq "native-code: 'arm64-v8a'" release/BADGING.txt
-      (cd release && sha256sum "Continuum-Code${APK_CODE}.apk" > SHA256SUMS.txt)
-      printf 'repo=%s\nsource_sha=%s\npipeline=%s\npackage=%s\nversionCode=%s\nversionName=%s\noriginal_certificate_sha256=%s\nFold7=NOT_RUN\n' \
-        "$CI_PROJECT_PATH" "$CI_COMMIT_SHA" "$CI_PIPELINE_ID" "$APK_PACKAGE" "$APK_CODE" "$APK_VERSION" "$cert" \
-        > release/BUILD-INFO.txt
+      (cd release && sha256sum "$name" > SHA256SUMS.txt)
+      printf 'repo=%s\nsource_sha=%s\npipeline=%s\njob=%s\npackage=%s\nversionCode=%s\nversionName=%s\noriginal_certificate_sha256=%s\nkey_source=%s\nFold7=NOT_RUN\n' \
+        "$CI_PROJECT_PATH" "$CI_COMMIT_SHA" "$CI_PIPELINE_ID" "$CI_JOB_ID" "$APK_PACKAGE" "$APK_CODE" "$APK_VERSION" \
+        "$cert" "$quelle" > release/BUILD-INFO.txt
       cat release/SHA256SUMS.txt release/BUILD-INFO.txt
+      schritt "APK ins Paketlager legen"
+      version="code${APK_CODE}-${CI_COMMIT_SHA}"
+      fehlt=""
+      for f in "$name" SHA256SUMS.txt BUILD-INFO.txt BADGING.txt; do
+        curl -sS --fail --retry 3 --max-time 900 --header "JOB-TOKEN: $CI_JOB_TOKEN" --upload-file "release/$f" \
+          "$api/packages/generic/$RELEASE_PAKET/$version/$f" > /dev/null || fehlt="$fehlt $f"
+      done
+      if [ -n "$fehlt" ]; then
+        schritt "fertig: signiert und geprüft; Paketlager-Ablage fehlgeschlagen für:$fehlt (APK liegt in den Job-Artefakten)"
+      else
+        schritt "fertig: signiert, geprüft und im Paketlager unter $RELEASE_PAKET/$version"
+      fi
+  after_script:
+    - *status_funktionen
+    - status_melden "$CI_JOB_STATUS"
   artifacts:
     name: "Continuum-Code74-originalsigniert-$CI_COMMIT_SHORT_SHA"
     paths:
